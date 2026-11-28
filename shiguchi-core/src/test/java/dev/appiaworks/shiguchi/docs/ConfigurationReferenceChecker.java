@@ -27,8 +27,8 @@ import java.util.regex.Pattern;
 public final class ConfigurationReferenceChecker {
 
     /** Names the reference pages print in the property style that are not properties: a context key, a metric. */
-    private static final Set<String> NOT_PROPERTIES =
-            Set.of("shiguchi.graphql.cost", "shiguchi.graphql.response.cache");
+    private static final Set<String> NOT_PROPERTIES = Set.of(
+            "shiguchi.graphql.cost", "shiguchi.graphql.response.cache", "shiguchi.graphql.dataloader.cache.refresh");
 
     private static final String REFERENCE_PATH = "docs/reference/configuration.md";
 
