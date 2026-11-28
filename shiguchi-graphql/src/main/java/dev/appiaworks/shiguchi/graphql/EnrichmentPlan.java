@@ -70,14 +70,21 @@ public final class EnrichmentPlan {
     private final List<Join> joins;
     private final MissingKey onMissingKey;
     private final int maxBatch;
+    private final boolean trackDependencies;
 
     private EnrichmentPlan(
-            Descriptor type, List<String> includes, List<Join> joins, MissingKey onMissingKey, int maxBatch) {
+            Descriptor type,
+            List<String> includes,
+            List<Join> joins,
+            MissingKey onMissingKey,
+            int maxBatch,
+            boolean trackDependencies) {
         this.type = type;
         this.includes = includes;
         this.joins = joins;
         this.onMissingKey = onMissingKey;
         this.maxBatch = maxBatch;
+        this.trackDependencies = trackDependencies;
     }
 
     /**
@@ -167,6 +174,19 @@ public final class EnrichmentPlan {
         return maxBatch;
     }
 
+    /** Whether results list each item's {@link EnrichResult#dependencies() dependencies}. */
+    public boolean tracksDependencies() {
+        return trackDependencies;
+    }
+
+    /**
+     * This plan with {@link Builder#trackDependencies() dependency tracking} on: for a plan made by
+     * {@link #fromSelection(Descriptor, String)} or {@link Enricher#fromSelection(String, String)}.
+     */
+    public EnrichmentPlan withDependencies() {
+        return trackDependencies ? this : new EnrichmentPlan(type, includes, joins, onMissingKey, maxBatch, true);
+    }
+
     /** The plan as a selection-like string, for logs: {@code Order[id, total] customer{Customer[name]}}. */
     @Override
     public String toString() {
@@ -214,6 +234,7 @@ public final class EnrichmentPlan {
         private final List<PendingJoin> joins = new ArrayList<>();
         private MissingKey onMissingKey = MissingKey.SKIP;
         private int maxBatch;
+        private boolean trackDependencies;
         private boolean includeAll;
 
         private record PendingJoin(String name, Consumer<Builder> child, BatchLoader loader, String keyField) {}
@@ -283,12 +304,22 @@ public final class EnrichmentPlan {
             return this;
         }
 
-        /** The plan, every field and relationship checked against the descriptors. */
-        public EnrichmentPlan build() {
-            return build(onMissingKey, maxBatch);
+        /**
+         * Makes every result list, per item, the entities it was built from ({@link
+         * EnrichResult#dependencies()}): what to re-enrich when one of them changes. Off by default; it
+         * costs a set per item. Applies to the whole plan.
+         */
+        public Builder trackDependencies() {
+            this.trackDependencies = true;
+            return this;
         }
 
-        private EnrichmentPlan build(MissingKey rootMissing, int rootMaxBatch) {
+        /** The plan, every field and relationship checked against the descriptors. */
+        public EnrichmentPlan build() {
+            return build(onMissingKey, maxBatch, trackDependencies);
+        }
+
+        private EnrichmentPlan build(MissingKey rootMissing, int rootMaxBatch, boolean track) {
             List<String> kept = new ArrayList<>(includes.size());
             for (String field : includes) kept.add(jsonName(field));
             List<Join> built = new ArrayList<>(joins.size());
@@ -310,7 +341,7 @@ public final class EnrichmentPlan {
                             list,
                             null,
                             pending.loader(),
-                            child.build(rootMissing, rootMaxBatch)));
+                            child.build(rootMissing, rootMaxBatch, track)));
                     continue;
                 }
                 Relationship rel = relationship(pending.name());
@@ -328,14 +359,15 @@ public final class EnrichmentPlan {
                         rel.idList(),
                         rel.loaderName(),
                         null,
-                        child.build(rootMissing, rootMaxBatch)));
+                        child.build(rootMissing, rootMaxBatch, track)));
             }
             return new EnrichmentPlan(
                     type,
                     includeAll || (kept.isEmpty() && built.isEmpty()) ? null : List.copyOf(kept),
                     List.copyOf(built),
                     rootMissing,
-                    rootMaxBatch);
+                    rootMaxBatch,
+                    track);
         }
 
         private String typeName() {

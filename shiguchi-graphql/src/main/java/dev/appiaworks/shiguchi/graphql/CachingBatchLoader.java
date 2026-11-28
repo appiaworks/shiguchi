@@ -1,7 +1,5 @@
 package dev.appiaworks.shiguchi.graphql;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
 import io.grpc.Metadata;
@@ -9,6 +7,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 
 /**
@@ -16,24 +16,28 @@ import reactor.core.publisher.Mono;
  *
  * <p>Entities are cached by id alone, whoever asked for them, so this is only for types whose
  * entities are the same for every caller. Ids the backend did not return are not cached, and a
- * failed batch caches nothing.
+ * failed batch caches nothing. With {@code refresh-after}, a stale entity is still served and its id
+ * is reloaded in the background, batched with the other stale ids of the same load and skipped when
+ * a reload of it is already running; a failed reload keeps the old entity until its TTL.
  */
 public class CachingBatchLoader implements BatchOutcome.Loader {
 
+    private static final Logger log = LoggerFactory.getLogger(CachingBatchLoader.class);
+
     private final BatchLoader delegate;
-    private final Cache<String, Map<String, Object>> cache;
+    private final DataLoaderCaches.Store store;
 
     public CachingBatchLoader(BatchLoader delegate, DataLoaderConfig.TypeCache config) {
         this(delegate, config, Ticker.systemTicker());
     }
 
     CachingBatchLoader(BatchLoader delegate, DataLoaderConfig.TypeCache config, Ticker ticker) {
+        this(delegate, DataLoaderCaches.standalone(config, ticker));
+    }
+
+    CachingBatchLoader(BatchLoader delegate, DataLoaderCaches.Store store) {
         this.delegate = delegate;
-        this.cache = Caffeine.newBuilder()
-                .maximumSize(config.getMaxSize())
-                .expireAfterWrite(config.getTtl())
-                .ticker(ticker)
-                .build();
+        this.store = store;
     }
 
     @Override
@@ -49,22 +53,52 @@ public class CachingBatchLoader implements BatchOutcome.Loader {
     public Mono<BatchOutcome> loadOutcome(List<String> keys, Metadata metadata) {
         Map<String, Map<String, Object>> hits = new LinkedHashMap<>();
         List<String> misses = new ArrayList<>();
+        List<String> stale = null;
         for (String key : keys) {
-            Map<String, Object> cached = cache.getIfPresent(key);
-            if (cached != null) {
-                hits.put(key, cached);
-            } else {
+            DataLoaderCaches.Hit hit = store.get(key);
+            if (hit == null) {
                 misses.add(key);
+                continue;
+            }
+            hits.put(key, hit.entity());
+            if (hit.stale()) {
+                if (stale == null) stale = new ArrayList<>();
+                stale.add(key);
             }
         }
+        if (stale != null) refresh(stale, metadata);
         if (misses.isEmpty()) {
             return Mono.just(BatchOutcome.ok(hits));
         }
         return BatchOutcome.of(delegate, misses, metadata).map(loaded -> {
-            cache.putAll(loaded.entities());
+            store.putAll(loaded.entities());
             Map<String, Map<String, Object>> result = new LinkedHashMap<>(hits);
             result.putAll(loaded.entities());
             return new BatchOutcome(result, loaded.failures());
         });
+    }
+
+    /** Reloads the stale ids no other reload is fetching, in the background, with the reader's metadata. */
+    private void refresh(List<String> stale, Metadata metadata) {
+        List<String> claimed = store.claimRefresh(stale);
+        if (claimed.isEmpty()) return;
+        BatchOutcome.of(delegate, claimed, metadata)
+                .onErrorResume(e -> Mono.just(BatchOutcome.failed(claimed, e)))
+                .subscribe(
+                        loaded -> {
+                            store.putAll(loaded.entities());
+                            int failed = claimed.size() - loaded.entities().size();
+                            if (!loaded.failures().isEmpty() && log.isDebugEnabled()) {
+                                log.debug(
+                                        "Background refresh failed for {} cached entities; keeping the old values",
+                                        loaded.failures().size(),
+                                        loaded.failures().values().iterator().next());
+                            }
+                            store.refreshed(claimed, loaded.entities().size(), failed);
+                        },
+                        e -> {
+                            log.debug("Background refresh failed; keeping the old values", e);
+                            store.refreshed(claimed, 0, claimed.size());
+                        });
     }
 }

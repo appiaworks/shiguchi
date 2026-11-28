@@ -135,11 +135,18 @@ class EnrichmentPlanTest {
     private static final Metadata.Key<String> PRINCIPAL =
             Metadata.Key.of("x-principal", Metadata.ASCII_STRING_MARSHALLER);
     private static final String BAD = "author-666";
+    /** AuthorsByIds leaves this id out of its reply (not found). */
+    private static final String MISSING_AUTHOR = "author-404";
+    /** AuthorsByIds fails any call carrying this id. */
+    private static final String FAILING_AUTHOR = "author-500";
+    /** Name of each author id, as AuthorsByIds returns it; a test may rename one. */
+    private static final Map<String, String> AUTHOR_NAME = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static Server backend;
     private static Path pbFile;
     private static Baseline gql; // max-batch-size 0, no error cap (like PlainEngine)
     private static Baseline gqlCapped50; // max-batch-size 50 + the production per-request error cap
+    private static Baseline gqlCached; // cache.Author + cache.Publisher, built on first use
     private static EnrichmentExecutor
             executor; // plan engine over gql's pipeline (max-batch-size 0: no double chunking)
 
@@ -154,7 +161,7 @@ class EnrichmentPlanTest {
 
     @AfterAll
     static void stop() throws Exception {
-        for (Baseline b : new Baseline[] {gql, gqlCapped50}) if (b != null) b.channel.shutdownNow();
+        for (Baseline b : new Baseline[] {gql, gqlCapped50, gqlCached}) if (b != null) b.channel.shutdownNow();
         if (backend != null) backend.shutdownNow();
         if (pbFile != null) Files.deleteIfExists(pbFile);
     }
@@ -167,6 +174,7 @@ class EnrichmentPlanTest {
         BOOK_HEADERS.clear();
         PUBLISHER_OF.clear();
         PUBLISHER_NAME.clear();
+        AUTHOR_NAME.clear();
     }
 
     // ================================================================== tests
@@ -430,6 +438,251 @@ class EnrichmentPlanTest {
                 .isEqualTo(gql.data("{ enrichAuthors { id name books { id title author { name } } } }", items, "t"));
     }
 
+    // ================================================================== caches and dependencies
+
+    /** Author and Publisher cached; one pipeline shared by GraphQL and the plan executor. */
+    private static Baseline cachedBaseline() {
+        if (gqlCached == null) {
+            try {
+                gqlCached = Baseline.build(pbFile, backend.getPort(), 0, false, c -> {
+                    for (String type : List.of("Author", "Publisher")) {
+                        DataLoaderConfig.TypeCache tc = new DataLoaderConfig.TypeCache();
+                        tc.setTtl(java.time.Duration.ofMinutes(10));
+                        tc.setMaxSize(10_000);
+                        c.getCache().put(type, tc);
+                    }
+                });
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        gqlCached.caches.evictAll("Author");
+        gqlCached.caches.evictAll("Publisher");
+        return gqlCached;
+    }
+
+    private static final String THREE_LEVELS =
+            "{ enrichAuthors { id books { id author { name publisher { name } } } } }";
+
+    private static EnrichmentPlan threeLevels() {
+        return EnrichmentPlan.of(AUTHOR)
+                .include("id")
+                .join(
+                        "books",
+                        b -> b.include("id")
+                                .join("author", a -> a.include("name").join("publisher", p -> p.include("name"))))
+                .build();
+    }
+
+    private static List<Map<String, Object>> authors(int from, int to) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (int n = from; n <= to; n++) items.add(map(author(n)));
+        return items;
+    }
+
+    private static Map<String, Object> book(String id, String authorId) {
+        Map<String, Object> book = new LinkedHashMap<>();
+        book.put("id", id);
+        book.put("authorId", authorId);
+        book.put("title", "Title " + id);
+        return book;
+    }
+
+    @Test
+    @Order(20)
+    @DisplayName("GIVEN cache.Author and cache.Publisher WHEN the same batch is enriched twice SHOULD make 0 calls"
+            + " for them the second time, and fetch only the misses of a wider batch")
+    void given_cachedTypes_when_enrichedTwice_should_makeZeroCalls() {
+        Baseline cached = cachedBaseline();
+        EnrichmentExecutor exec = new EnrichmentExecutor(cached.loaders);
+        List<Map<String, Object>> items = authors(1, 12);
+
+        EnrichResult first = exec.enrich(threeLevels(), items, md("t")).block();
+        assertThat(AUTHOR_CALLS).hasSize(1);
+        assertThat(PUBLISHER_CALLS).hasSize(1);
+        assertThat(first.items()).isEqualTo(gql.data(THREE_LEVELS, items, "t"));
+
+        BOOK_CALLS.clear();
+        AUTHOR_CALLS.clear();
+        PUBLISHER_CALLS.clear();
+        EnrichResult second = exec.enrich(threeLevels(), items, md("t")).block();
+        assertThat(AUTHOR_CALLS).isEmpty();
+        assertThat(PUBLISHER_CALLS).isEmpty();
+        assertThat(BOOK_CALLS).hasSize(1); // grouped (one-to-many) loads are never cached
+        assertThat(second.items()).isEqualTo(first.items());
+
+        // 13..15 are new (all have books); their publishers pub-1, pub-2, pub-0 are cached
+        AUTHOR_CALLS.clear();
+        exec.enrich(threeLevels(), authors(1, 15), md("t")).block();
+        assertThat(AUTHOR_CALLS).hasSize(1);
+        assertThat(AUTHOR_CALLS.get(0)).containsExactlyInAnyOrder("author-13", "author-14", "author-15");
+        assertThat(PUBLISHER_CALLS).isEmpty();
+    }
+
+    @Test
+    @Order(21)
+    @DisplayName("GIVEN a not-found and a failing key WHEN enriched twice over a cache SHOULD ask for both again")
+    void given_failedAndMissingKeys_when_enrichedTwice_should_notCacheThem() {
+        EnrichmentExecutor exec = new EnrichmentExecutor(cachedBaseline().loaders);
+        List<Map<String, Object>> books =
+                List.of(book("b1", "author-1"), book("b2", MISSING_AUTHOR), book("b3", FAILING_AUTHOR));
+        EnrichmentPlan plan = EnrichmentPlan.of(BOOK)
+                .include("id")
+                .join("author", a -> a.include("name"))
+                .maxBatch(1) // isolate the failing key in its own call
+                .build();
+
+        EnrichResult first = exec.enrich(plan, books, md("t")).block();
+        assertThat(first.failures().keySet()).containsExactly(2);
+        assertThat(first.items().get(1).get("author")).isNull();
+        assertThat(AUTHOR_CALLS).hasSize(3);
+
+        AUTHOR_CALLS.clear();
+        EnrichResult second = exec.enrich(plan, books, md("t")).block();
+        assertThat(AUTHOR_CALLS).containsExactlyInAnyOrder(List.of(MISSING_AUTHOR), List.of(FAILING_AUTHOR));
+        assertThat(second.failures().keySet()).containsExactly(2);
+        assertThat(second.items().get(0).get("author")).isEqualTo(Map.of("name", "Author 1"));
+    }
+
+    @Test
+    @Order(22)
+    @DisplayName("GIVEN a GraphQL query warmed the cache WHEN the same data is enriched by plan SHOULD make 0 calls")
+    void given_graphQlWarmedCache_when_enrichedByPlan_should_makeZeroCalls() {
+        Baseline cached = cachedBaseline();
+        List<Map<String, Object>> items = authors(1, 12);
+        List<Map<String, Object>> viaGql = cached.data(THREE_LEVELS, items, "t");
+        assertThat(AUTHOR_CALLS).isNotEmpty();
+        assertThat(PUBLISHER_CALLS).isNotEmpty();
+
+        AUTHOR_CALLS.clear();
+        PUBLISHER_CALLS.clear();
+        EnrichResult viaPlan = new EnrichmentExecutor(cached.loaders)
+                .enrich(threeLevels(), items, md("t"))
+                .block();
+        assertThat(AUTHOR_CALLS).isEmpty();
+        assertThat(PUBLISHER_CALLS).isEmpty();
+        assertThat(viaPlan.items()).isEqualTo(viaGql);
+    }
+
+    @Test
+    @Order(23)
+    @DisplayName(
+            "GIVEN DataLoaderCaches.put WHEN enriched SHOULD use the put entity with 0 calls; after evict SHOULD refetch")
+    void given_putEntity_when_enriched_should_useItUntilEvicted() {
+        Baseline cached = cachedBaseline();
+        EnrichmentExecutor exec = new EnrichmentExecutor(cached.loaders);
+        EnrichmentPlan plan = EnrichmentPlan.of(BOOK)
+                .include("id")
+                .join("author", a -> a.include("name"))
+                .build();
+        List<Map<String, Object>> books = List.of(book("b1", "author-1"), book("b2", "author-2"));
+
+        assertThat(cached.caches.put("Author", "author-1", map(author("author-1", "Pushed"))))
+                .isTrue();
+        assertThat(cached.caches.put("Author", "author-2", author("author-2", "From message")))
+                .isTrue();
+        EnrichResult r = exec.enrich(plan, books, md("t")).block();
+        assertThat(AUTHOR_CALLS).isEmpty();
+        assertThat(r.items().get(0).get("author")).isEqualTo(Map.of("name", "Pushed"));
+        assertThat(r.items().get(1).get("author")).isEqualTo(Map.of("name", "From message"));
+
+        assertThat(cached.caches.evict("Author", "author-1")).isTrue();
+        EnrichResult after = exec.enrich(plan, books, md("t")).block();
+        assertThat(AUTHOR_CALLS).containsExactly(List.of("author-1"));
+        assertThat(after.items().get(0).get("author")).isEqualTo(Map.of("name", "Author 1"));
+    }
+
+    @Test
+    @Order(24)
+    @DisplayName(
+            "GIVEN trackDependencies WHEN Book -> Author -> Publisher is enriched SHOULD list every entity per item,"
+                    + " shared, missing and failed keys included")
+    void given_trackDependencies_when_enriched_should_listDependencies() {
+        List<Map<String, Object>> books = List.of(
+                book("b1", "author-1"),
+                book("b2", "author-1"), // shares author-1
+                book("b3", "author-2"),
+                book("b4", MISSING_AUTHOR),
+                book("b5", FAILING_AUTHOR));
+        EnrichmentPlan.Builder builder = EnrichmentPlan.of(BOOK)
+                .include("id")
+                .join("author", a -> a.include("name").join("publisher", p -> p.include("name")))
+                .maxBatch(1);
+        EnrichResult untracked =
+                executor.enrich(builder.build(), books, md("t")).block();
+        assertThat(untracked.dependencies()).isEmpty();
+
+        EnrichResult r = executor.enrich(builder.trackDependencies().build(), books, md("t"))
+                .block();
+        Set<EntityRef> one = Set.of(new EntityRef("Author", "author-1"), new EntityRef("Publisher", "pub-1"));
+        assertThat(r.dependencies().get(0)).isEqualTo(one);
+        assertThat(r.dependencies().get(1)).isEqualTo(one);
+        assertThat(r.dependencies().get(2))
+                .isEqualTo(Set.of(new EntityRef("Author", "author-2"), new EntityRef("Publisher", "pub-2")));
+        assertThat(r.dependencies().get(3)).isEqualTo(Set.of(new EntityRef("Author", MISSING_AUTHOR)));
+        assertThat(r.dependencies().get(4)).isEqualTo(Set.of(new EntityRef("Author", FAILING_AUTHOR)));
+        assertThat(r.failures().keySet()).containsExactly(4);
+        assertThat(r.dependencies().keySet()).containsExactly(0, 1, 2, 3, 4);
+        assertThat(EnrichmentPlan.of(BOOK)
+                        .include("id")
+                        .build()
+                        .withDependencies()
+                        .tracksDependencies())
+                .isTrue();
+
+        // one-to-many: the group (loader name + parent key) and every child loaded
+        EnrichResult g = executor.enrich(
+                        EnrichmentPlan.of(AUTHOR)
+                                .include("id")
+                                .join("books", b -> b.include("id"))
+                                .trackDependencies()
+                                .build(),
+                        List.of(map(author(1)), map(author(3))),
+                        md("t"))
+                .block();
+        assertThat(g.dependencies().get(1))
+                .contains(
+                        new EntityRef("Book", "book-3-1"),
+                        new EntityRef("Book", "book-3-2"),
+                        new EntityRef("Book", "book-3-3"))
+                .anySatisfy(ref -> {
+                    assertThat(ref.type()).startsWith("Book#");
+                    assertThat(ref.id()).isEqualTo("author-3");
+                })
+                .hasSize(4);
+    }
+
+    @Test
+    @Order(25)
+    @DisplayName("GIVEN Publisher joined at two levels WHEN enriched SHOULD match GraphQL; with a cache SHOULD load"
+            + " each publisher once")
+    void given_sameTypeAtTwoLevels_when_enriched_should_matchGraphQl() {
+        EnrichmentPlan plan = EnrichmentPlan.of(AUTHOR)
+                .include("id")
+                .join("publisher", p -> p.include("name"))
+                .join(
+                        "books",
+                        b -> b.include("id")
+                                .join("author", a -> a.include("id").join("publisher", p -> p.include("name"))))
+                .build();
+        String query = "{ enrichAuthors { id publisher { name } books { id author { id publisher { name } } } } }";
+        List<Map<String, Object>> items = authors(1, 9);
+
+        EnrichResult r = executor.enrich(plan, items, md("t")).block();
+        assertThat(PUBLISHER_CALLS).hasSize(2); // one batched call per level
+        assertThat(r.failures()).isEmpty();
+        List<Map<String, Object>> viaGql = gql.data(query, items, "t");
+        assertThat(r.items()).isEqualTo(viaGql);
+        assertThat(r.items().toString()).isEqualTo(viaGql.toString());
+
+        PUBLISHER_CALLS.clear();
+        EnrichResult c = new EnrichmentExecutor(cachedBaseline().loaders)
+                .enrich(plan, items, md("t"))
+                .block();
+        assertThat(PUBLISHER_CALLS).hasSize(1); // the second level hits what the first cached
+        assertThat(c.items()).isEqualTo(r.items());
+    }
+
     static final class Baseline {
         final GraphQL graphQl;
         final BatchLoaderPipeline pipeline;
@@ -461,9 +714,19 @@ class EnrichmentPlanTest {
             return new Baseline(graphQl, pipeline, populator, channel, other, cap);
         }
 
+        /** Set by {@link #build(Path, int, int, boolean, java.util.function.Consumer)}: the pipeline's caches. */
+        DataLoaderCaches caches;
+
         static Baseline build(Path pb, int port, int maxBatchSize, boolean cap) throws Exception {
+            return build(pb, port, maxBatchSize, cap, c -> {});
+        }
+
+        static Baseline build(
+                Path pb, int port, int maxBatchSize, boolean cap, java.util.function.Consumer<DataLoaderConfig> custom)
+                throws Exception {
             GatewayProperties props = new GatewayProperties();
             props.getGraphql().getDataLoader().setMaxBatchSize(maxBatchSize);
+            custom.accept(props.getGraphql().getDataLoader());
             ServiceDefinition svc = new ServiceDefinition();
             svc.setName("library");
             svc.setMode(GatewayMode.PB_FILE);
@@ -500,7 +763,8 @@ class EnrichmentPlanTest {
             GrpcBatchDataLoaderRegistrar grpcLoaders = new GrpcBatchDataLoaderRegistrar(registry, dispatcher, props);
             grpcLoaders.scan();
             DataLoaderConfig dlConfig = props.getGraphql().getDataLoader();
-            BatchLoaderPipeline pipeline = new BatchLoaderPipeline(grpcLoaders, null, dlConfig, List.of());
+            DataLoaderCaches caches = new DataLoaderCaches(dlConfig);
+            BatchLoaderPipeline pipeline = new BatchLoaderPipeline(grpcLoaders, null, dlConfig, List.of(), caches);
 
             GraphQlContributor enrich = new GraphQlContributor() {
                 @Override
@@ -538,13 +802,15 @@ class EnrichmentPlanTest {
                     .coercing(new VoidScalar())
                     .build());
             GraphQLSchema schema = new SchemaGenerator().makeExecutableSchema(types, wiring.build());
-            return new Baseline(
+            Baseline baseline = new Baseline(
                     GraphQL.newGraphQL(schema).build(),
                     pipeline,
                     new GrpcMetadataPopulator(props),
                     channel,
                     EnrichmentExecutor.Loaders.of(pipeline),
                     cap);
+            baseline.caches = caches;
+            return baseline;
         }
 
         @SuppressWarnings("unchecked")
@@ -852,10 +1118,19 @@ class EnrichmentPlanTest {
                             @SuppressWarnings("unchecked")
                             List<String> ids = (List<String>) request.getField(AUTHOR_IDS.findFieldByName("ids"));
                             AUTHOR_CALLS.add(List.copyOf(ids));
+                            if (ids.contains(FAILING_AUTHOR)) {
+                                observer.onError(Status.UNAVAILABLE
+                                        .withDescription("authors down for " + FAILING_AUTHOR)
+                                        .asRuntimeException());
+                                return;
+                            }
                             DynamicMessage.Builder reply = DynamicMessage.newBuilder(AUTHORS);
-                            for (String id : ids)
+                            for (String id : ids) {
+                                if (id.equals(MISSING_AUTHOR)) continue; // not found: left out of the reply
                                 reply.addRepeatedField(
-                                        AUTHORS.findFieldByName("items"), author(id, "Author " + num(id)));
+                                        AUTHORS.findFieldByName("items"),
+                                        author(id, AUTHOR_NAME.getOrDefault(id, "Author " + num(id))));
+                            }
                             observer.onNext(reply.build());
                             observer.onCompleted();
                         }))

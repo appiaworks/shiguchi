@@ -50,6 +50,7 @@ public class BatchLoaderPipeline {
     private final GrpcBatchDataLoaderRegistrar grpcRegistrar;
     private final RestBatchDataLoaderRegistrar restRegistrar;
     private final DataLoaderConfig config;
+    private final DataLoaderCaches caches;
 
     private final Map<String, Layered> layers = new ConcurrentHashMap<>();
     private final Set<String> warnedDuplicates = ConcurrentHashMap.newKeySet();
@@ -59,7 +60,10 @@ public class BatchLoaderPipeline {
     /** One-to-many loaders declared as beans, by {@code Type#by:field}. */
     private final Map<String, GroupedOutcome.Loader> beanGrouped = new LinkedHashMap<>();
 
-    /** A type's chunking (and caching) layer, kept for as long as the raw loader it wraps is the current one. */
+    /**
+     * A type's chunking (and caching) layer, kept for as long as the raw loader it wraps is the current one.
+     * The cache itself lives in {@link DataLoaderCaches} and outlives the layer.
+     */
     private record Layered(BatchLoader raw, BatchLoader loader) {}
 
     @Autowired
@@ -67,12 +71,14 @@ public class BatchLoaderPipeline {
             GrpcBatchDataLoaderRegistrar grpcRegistrar,
             Optional<RestBatchDataLoaderRegistrar> restRegistrar,
             GatewayProperties properties,
-            ObjectProvider<BatchLoaderDefinition> definitions) {
+            ObjectProvider<BatchLoaderDefinition> definitions,
+            DataLoaderCaches caches) {
         this(
                 grpcRegistrar,
                 restRegistrar.orElse(null),
                 properties.getGraphql().getDataLoader(),
-                definitions.orderedStream().toList());
+                definitions.orderedStream().toList(),
+                caches);
     }
 
     BatchLoaderPipeline(
@@ -87,9 +93,19 @@ public class BatchLoaderPipeline {
             RestBatchDataLoaderRegistrar restRegistrar,
             DataLoaderConfig config,
             List<BatchLoaderDefinition> definitions) {
+        this(grpcRegistrar, restRegistrar, config, definitions, new DataLoaderCaches(config));
+    }
+
+    BatchLoaderPipeline(
+            GrpcBatchDataLoaderRegistrar grpcRegistrar,
+            RestBatchDataLoaderRegistrar restRegistrar,
+            DataLoaderConfig config,
+            List<BatchLoaderDefinition> definitions,
+            DataLoaderCaches caches) {
         this.grpcRegistrar = grpcRegistrar;
         this.restRegistrar = restRegistrar;
         this.config = config;
+        this.caches = caches;
         for (BatchLoaderDefinition definition : definitions) {
             String name = definition.name();
             boolean duplicate = definition.isGrouped()
@@ -324,7 +340,7 @@ public class BatchLoaderPipeline {
     }
 
     private BatchLoader layer(String type, BatchLoader raw) {
-        DataLoaderConfig.TypeCache cacheConfig = config.getCache().get(type);
+        DataLoaderCaches.Store store = caches.store(type);
         return layers.compute(type, (t, current) -> {
                     if (current != null && current.raw() == raw) return current;
                     BatchOutcome.Loader chunking = (keys, md) -> Mono.deferContextual(ctx -> chunkedOutcome(
@@ -332,7 +348,7 @@ public class BatchLoaderPipeline {
                             effectiveChunk(chunkSize(type), ctx),
                             config.getMaxConcurrentBatches(),
                             chunk -> BatchOutcome.of(raw, chunk, md)));
-                    BatchLoader loader = cacheConfig == null ? chunking : new CachingBatchLoader(chunking, cacheConfig);
+                    BatchLoader loader = store == null ? chunking : new CachingBatchLoader(chunking, store);
                     return new Layered(raw, loader);
                 })
                 .loader();

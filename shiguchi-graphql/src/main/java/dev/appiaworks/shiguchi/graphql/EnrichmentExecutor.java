@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -75,9 +76,9 @@ final class EnrichmentExecutor {
                 raw.add(toMap(plan, batch.get(i), i));
                 owners.add(IntBag.of(i));
             }
-            Failures failures = new Failures();
+            Failures failures = new Failures(plan.tracksDependencies());
             return level(plan, plan, raw, owners, plan.typeName(), md, failures)
-                    .map(items -> new EnrichResult(freezeAll(items), failures.frozen()));
+                    .map(items -> new EnrichResult(freezeAll(items), failures.frozen(), failures.dependencies()));
         });
     }
 
@@ -99,9 +100,34 @@ final class EnrichmentExecutor {
                 + (item == null ? "null" : item.getClass().getName()));
     }
 
-    /** The failures by root index; synchronized, joins of one level complete on several threads. */
+    /**
+     * The failures, and the dependencies when tracked, by root index; synchronized, joins of one level
+     * complete on several threads.
+     */
     static final class Failures {
         private final Map<Integer, List<Throwable>> byIndex = new HashMap<>();
+        private final Map<Integer, Set<EntityRef>> deps;
+
+        Failures(boolean trackDependencies) {
+            this.deps = trackDependencies ? new HashMap<>() : null;
+        }
+
+        boolean tracking() {
+            return deps != null;
+        }
+
+        synchronized void depend(IntBag owners, EntityRef ref) {
+            for (int k = 0; k < owners.n; k++) {
+                deps.computeIfAbsent(owners.a[k], x -> new LinkedHashSet<>()).add(ref);
+            }
+        }
+
+        synchronized Map<Integer, Set<EntityRef>> dependencies() {
+            if (deps == null) return Map.of();
+            TreeMap<Integer, Set<EntityRef>> sorted = new TreeMap<>();
+            deps.forEach((i, set) -> sorted.put(i, Collections.unmodifiableSet(set)));
+            return Collections.unmodifiableSortedMap(sorted);
+        }
 
         synchronized void add(IntBag owners, Throwable e) {
             for (int k = 0; k < owners.n; k++) {
@@ -215,6 +241,10 @@ final class EnrichmentExecutor {
         }
         JoinResult result = new JoinResult(j, keys);
         if (keyOwners.isEmpty()) return Mono.just(result);
+        if (failures.tracking()) {
+            String refType = j.custom() != null ? j.name() : j.loaderName();
+            keyOwners.forEach((key, o) -> failures.depend(o, new EntityRef(refType, key)));
+        }
         List<String> distinct = new ArrayList<>(keyOwners.keySet());
         int size = root.maxBatch();
         if (j.many()) {
@@ -278,6 +308,11 @@ final class EnrichmentExecutor {
             if (o == null || result.failed.contains(e.getKey())) continue;
             if (j.many()) {
                 for (Map<String, Object> c : (List<Map<String, Object>>) e.getValue()) {
+                    if (failures.tracking() && j.child().type() != null && usable(c.get("id"))) {
+                        failures.depend(
+                                o,
+                                new EntityRef(j.child().typeName(), c.get("id").toString()));
+                    }
                     children.add(c);
                     childOwners.add(o);
                     childKey.add(e.getKey());
