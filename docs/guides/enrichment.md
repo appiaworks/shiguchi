@@ -295,7 +295,7 @@ EnrichmentView view = EnrichmentView.builder(enricher, plan)
         .rootDeletes(deletedOrderIds)                   // Flux<String>
         .changes("Customer", customerChanges)           // Flux<Change>: upsert(id, entity[, version]) or delete(id[, version])
         .changes("Region", regionChanges)
-        .versionField("ShopOrder", "updated_at")        // optional: numbers or RFC 3339 timestamps
+        .versionField("ShopOrder", "updatedAt")         // optional, JSON name: numbers or RFC 3339 timestamps
         .versionField("Customer", "version")
         .index(new RedisDependencyIndex(redis))         // default: in memory
         .build();
@@ -320,8 +320,9 @@ view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline
   fails. A root the loader no longer returns is skipped and counted.
 - **Versions.** `Enriched.version()` is the highest version among the root and every entity it was
   built from, and at least the version of the change that triggered it, so a sink can drop an older
-  write that arrives late. Version fields have to be in the plan's `include`s. Use the type name, or
-  the join name for a `joinWith` join.
+  write that arrives late. A version field is named by its JSON name (`updatedAt`, not
+  `updated_at`) and has to be in the plan's `include`s. Key it by the type name, or the join name for
+  a `joinWith` join.
 - **Fan-out.** An entity that more than `maxFanOut` roots (default 100 000) were built from is not
   re-enriched inline: the view emits an `Overflow` on `overflow()` and moves on.
 - **Tombstones.** A root delete removes the root from the index and the store and emits
