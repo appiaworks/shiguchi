@@ -1,0 +1,21 @@
+# The headless Spring context each TaskManager starts for the enrich operator. The backend's host
+# and port come from the job (EnrichFlinkJob.springProperties), passed as command-line arguments
+# so they win over this file.
+spring:
+  main:
+    web-application-type: none
+    banner-mode: off
+
+shiguchi:
+  ui:
+    enabled: false
+  openapi:
+    enabled: false
+  graphql:
+    data-loader:
+      max-batch-size: 500
+      # Customers loaded by one batch serve every later batch on this TaskManager.
+      cache:
+        Customer:
+          ttl: 10m
+          max-size: 100000

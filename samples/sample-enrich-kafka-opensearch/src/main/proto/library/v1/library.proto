@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package sample.library.v1;
+
+import "shiguchi/graphql.proto";
+
+option java_package = "dev.appiaworks.shiguchi.sample.enrich.kafka.proto";
+option java_multiple_files = true;
+
+// A book, as it arrives on the `books` topic: it names its author by id only.
+message Book {
+  string id = 1 [(shiguchi.field) = { id: true }];
+  string title = 2;
+  // resolves_type gives Book a relationship field named `author` (author_id without `_id`),
+  // loaded through the loader_for: "Author" method below. That is the name the plan joins.
+  string author_id = 3 [(shiguchi.field) = { id: true, resolves_type: "Author" }];
+}
+
+message Author {
+  // batch_key: the field the loader indexes GetAuthors results by.
+  string id = 1 [(shiguchi.field) = { id: true, batch_key: true }];
+  string name = 2;
+}
+
+message GetBookRequest {
+  string id = 1;
+}
+
+message GetAuthorsRequest {
+  repeated string ids = 1;
+}
+
+message Authors {
+  repeated Author items = 1;
+}
+
+service Library {
+  // Declares Book to the schema (a type must be reachable from a loaded service to be planned).
+  rpc GetBook(GetBookRequest) returns (Book) {
+    option (shiguchi.graphql) = { name: "book" type: QUERY };
+  }
+  // The batch loader for Author: every author an enrichment batch needs, in one call.
+  rpc GetAuthors(GetAuthorsRequest) returns (Authors) {
+    option (shiguchi.graphql) = {
+      name: "authors"
+      type: QUERY
+      loader_for: "Author"
+      loader_ids_field: "ids"
+      loader_result_field: "items"
+    };
+  }
+}

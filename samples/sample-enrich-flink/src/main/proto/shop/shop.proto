@@ -1,0 +1,45 @@
+// The customer backend the Flink job enriches orders from. Order.customer_id resolves to a Customer
+// (the GraphQL relationship field "customer"), and GetCustomers is the batch loader for Customer:
+// one call with every distinct id of a batch.
+syntax = "proto3";
+
+package shop;
+
+import "shiguchi/graphql.proto";
+
+option java_package = "dev.appiaworks.shiguchi.sample.enrich.flink.proto";
+option java_multiple_files = true;
+
+message Customer {
+  string id = 1 [(shiguchi.field) = { id: true, batch_key: true }];
+  string name = 2;
+  string tier = 3;
+}
+
+// The record type the stream carries. No RPC returns it: the Enricher finds it by name among the
+// message types of the loaded services.
+message Order {
+  string id = 1 [(shiguchi.field) = { id: true }];
+  string customer_id = 2 [(shiguchi.field) = { id: true, resolves_type: "Customer" }];
+  double amount = 3;
+}
+
+message GetCustomersRequest {
+  repeated string ids = 1;
+}
+
+message Customers {
+  repeated Customer items = 1;
+}
+
+service CustomerService {
+  rpc GetCustomers(GetCustomersRequest) returns (Customers) {
+    option (shiguchi.graphql) = {
+      name: "customers"
+      type: QUERY
+      loader_for: "Customer"
+      loader_ids_field: "ids"
+      loader_result_field: "items"
+    };
+  }
+}

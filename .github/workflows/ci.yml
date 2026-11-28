@@ -189,7 +189,11 @@ jobs:
           # resolved by id from mavenLocal). Its tests run the sample; no network service needed.
           # sample-jpa-backend:check is the same for shiguchi-backend-support(-jpa): a real Hibernate
           # on in-memory H2 behind the gateway, through the published artifacts.
-          ./gradlew -p samples sample-discovery-gateway:bootJar sample-protobuf-java-extras:check sample-jpa-backend:check -PgatewayVersion="$GATEWAY_VERSION"
+          # The sample-enrich-* checks run the Enricher headless (Kafka/OpenSearch faked, an SQS
+          # event fixture, a Flink MiniCluster) against an in-process gRPC backend: no Docker.
+          ./gradlew -p samples sample-discovery-gateway:bootJar sample-protobuf-java-extras:check sample-jpa-backend:check \
+            sample-enrich-kafka-opensearch:check sample-enrich-lambda:check sample-enrich-flink:check \
+            -PgatewayVersion="$GATEWAY_VERSION"
 
       - name: Boot it
         if: success() && github.event_name != 'push' && steps.code.outputs.run == 'true'

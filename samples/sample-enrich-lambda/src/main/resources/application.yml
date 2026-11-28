@@ -1,0 +1,29 @@
+spring:
+  main:
+    # A Lambda function serves no HTTP: one headless context per execution environment.
+    web-application-type: none
+    banner-mode: "off"
+
+shiguchi:
+  ui:
+    enabled: false
+  openapi:
+    enabled: false
+  graphql:
+    enabled: true
+    data-loader:
+      # The default provider (SHIGUCHI): an in-process cache per type. It lives as long as the
+      # execution environment, so warm invocations reuse it. See the README for sharing it across
+      # environments through a Spring CacheManager (Redis).
+      cache:
+        Customer:
+          ttl: 10m
+  services:
+    - name: shop
+      host: ${BACKEND_HOST:localhost}
+      port: ${BACKEND_PORT:9090}
+      # STATIC reads the schema from the generated stubs: building the context makes no call to the
+      # backend, so the SnapStart snapshot can be taken without one.
+      mode: STATIC
+      static-service-classes:
+        - dev.appiaworks.shiguchi.sample.enrich.lambda.proto.ShopServiceGrpc

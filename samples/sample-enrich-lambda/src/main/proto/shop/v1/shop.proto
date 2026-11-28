@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package sample.shop.v1;
+
+import "shiguchi/graphql.proto";
+
+option java_package = "dev.appiaworks.shiguchi.sample.enrich.lambda.proto";
+option java_multiple_files = true;
+
+// The backend the Lambda enriches against. The function never calls ListOrders: orders arrive on
+// SQS. It is here so Order is a type of the schema the Enricher reads its plans from. GetCustomers is
+// the batch loader every `customer` join goes through, one call per batch of distinct keys.
+service ShopService {
+  rpc ListOrders(ListOrdersRequest) returns (Orders) {
+    option (shiguchi.graphql) = {name: "orders", type: QUERY};
+  }
+  rpc GetCustomers(GetCustomersRequest) returns (Customers) {
+    option (shiguchi.graphql) = {
+      name: "customers"
+      type: QUERY
+      loader_for: "Customer"
+      loader_ids_field: "ids"
+      loader_result_field: "items"
+    };
+  }
+}
+
+message Customer {
+  string id = 1 [(shiguchi.field) = {id: true, batch_key: true}];
+  string name = 2;
+  string tier = 3;
+}
+
+// The shape of an SQS message body: {"id": "...", "customerId": "..."}. customer_id names the
+// Customer it points at, which gives Order a `customer` join.
+message Order {
+  string id = 1;
+  string customer_id = 2 [(shiguchi.field) = {id: true, resolves_type: "Customer"}];
+}
+
+message ListOrdersRequest {}
+
+message Orders {
+  repeated Order items = 1;
+}
+
+message GetCustomersRequest {
+  repeated string ids = 1;
+}
+
+message Customers {
+  repeated Customer items = 1;
+}
