@@ -34,14 +34,26 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>Enrich with the one plan, one {@link Enricher#enrich} call per tenant (the Kafka header
  *       {@code tenant} goes to the backend as gRPC metadata {@code x-tenant}). Within a call, every
  *       author the batch names is loaded in one {@code GetAuthors}, minus those in the cache.
- *   <li>Each item with a failure (by index in {@link EnrichResult#failures()}) goes to {@code
+ *   <li>When any failure is transient (a gRPC {@code UNAVAILABLE}, {@code DEADLINE_EXCEEDED},
+ *       {@code RESOURCE_EXHAUSTED} or {@code ABORTED}: the backend is down, not the record bad), the
+ *       whole batch throws {@link TransientFailureException}, so an outage is retried rather than
+ *       dead-lettered and committed.
+ *   <li>Each other item with a failure (by index in {@link EnrichResult#failures()}) goes to {@code
  *       books-dlq} with the error in the {@code dlq-error} header; the rest become documents with a
- *       {@code deps} array, written in one {@link DocumentSink#bulk} call.
+ *       {@code deps} array, written in one {@link DocumentSink#bulk} call. A document OpenSearch
+ *       rejects for good (a mapping error, say) is dead-lettered too, so one bad document cannot
+ *       stall the partition.
  * </ol>
  *
  * <p>It throws when the bulk or a dead-letter send fails: the caller then does not commit, and the
  * batch is read again (at-least-once). Documents are indexed by book id, so a replay overwrites
  * rather than duplicates.
+ *
+ * <p><b>Tenants and the cache.</b> The {@code Author} cache is keyed by author id alone; the tenant
+ * header is not part of the key. The sample assumes an author id names the same author for every
+ * tenant ({@code x-tenant} is for routing and accounting at the backend). If a backend can return a
+ * different author for the same id per tenant, make the ids tenant-qualified ({@code acme/auth-1}) or
+ * turn the cache off; otherwise one tenant's author is served to another.
  */
 public class BookBatchProcessor {
 
@@ -51,6 +63,13 @@ public class BookBatchProcessor {
     public static final String DLQ_ERROR_HEADER = "dlq-error";
     static final Metadata.Key<String> X_TENANT = Metadata.Key.of("x-tenant", Metadata.ASCII_STRING_MARSHALLER);
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
+
+    /** Thrown when a failure in the batch is transient: the batch is not committed and is read again. */
+    public static final class TransientFailureException extends RuntimeException {
+        TransientFailureException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
 
     /** What one batch came to. */
     public record Outcome(int indexed, int deadLettered) {}
@@ -82,6 +101,7 @@ public class BookBatchProcessor {
 
     public Outcome process(List<ConsumerRecord<String, String>> records) {
         List<DocumentSink.Document> documents = new ArrayList<>();
+        List<ConsumerRecord<String, String>> documentRecords = new ArrayList<>();
         List<ProducerRecord<String, String>> deadLetters = new ArrayList<>();
 
         // Parse, and group the good records by tenant: metadata is per enrich call.
@@ -112,25 +132,38 @@ public class BookBatchProcessor {
             // finish within max.poll.interval.ms.
             EnrichResult result = enricher.enrich(plan, items, metadata).block(enrichTimeout);
 
+            for (List<EnrichmentException> failures : result.failures().values()) {
+                if (GrpcFailures.anyTransient(failures)) {
+                    throw new TransientFailureException(
+                            "Transient enrichment failure, batch will be retried: " + describe(failures),
+                            failures.getFirst());
+                }
+            }
             for (int j = 0; j < items.size(); j++) {
                 ConsumerRecord<String, String> record = records.get(indexes.get(j));
-                List<Throwable> failures = result.failures().get(j);
+                List<EnrichmentException> failures = result.failures().get(j);
                 if (failures != null && !failures.isEmpty()) {
                     deadLetters.add(deadLetter(record, describe(failures)));
                 } else {
                     documents.add(document(
                             result.items().get(j), result.dependencies().getOrDefault(j, Set.of())));
+                    documentRecords.add(record);
                 }
             }
         }
 
+        int indexed = documents.size();
         if (!documents.isEmpty()) {
-            sink.bulk(documents);
+            for (DocumentSink.Rejected rejected : sink.bulk(documents)) {
+                deadLetters.add(deadLetter(
+                        documentRecords.get(rejected.index()),
+                        "index rejected (" + rejected.status() + "): " + rejected.reason()));
+                indexed--;
+            }
         }
         send(deadLetters);
-        log.info(
-                "Batch of {}: {} indexed, {} dead-lettered", records.size(), documents.size(), deadLetters.size());
-        return new Outcome(documents.size(), deadLetters.size());
+        log.info("Batch of {}: {} indexed, {} dead-lettered", records.size(), indexed, deadLetters.size());
+        return new Outcome(indexed, deadLetters.size());
     }
 
     private Map<String, Object> parse(String value) {
@@ -158,21 +191,17 @@ public class BookBatchProcessor {
         source.put(
                 "deps",
                 dependencies.stream()
-                        .map(ref -> ref.type() + ":" + ref.id())
+                        .map(ref -> ref.name() + ":" + ref.id())
                         .sorted()
                         .toList());
         return new DocumentSink.Document((String) item.get("id"), source);
     }
 
-    private static String describe(List<Throwable> failures) {
+    private static String describe(List<EnrichmentException> failures) {
         List<String> parts = new ArrayList<>();
-        for (Throwable failure : failures) {
-            if (failure instanceof EnrichmentException e) {
-                Throwable cause = e.getCause() != null ? e.getCause() : e;
-                parts.add(e.path() + " key=" + e.key() + ": " + cause.getMessage());
-            } else {
-                parts.add(String.valueOf(failure.getMessage()));
-            }
+        for (EnrichmentException e : failures) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            parts.add(e.path() + " key=" + e.key() + ": " + cause.getMessage());
         }
         return String.join("; ", parts);
     }

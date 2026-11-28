@@ -7,6 +7,7 @@ import com.amazonaws.services.lambda.runtime.events.SQSBatchResponse.BatchItemFa
 import com.amazonaws.services.lambda.runtime.events.SQSEvent;
 import com.amazonaws.services.lambda.runtime.events.SQSEvent.SQSMessage;
 import dev.appiaworks.shiguchi.graphql.EnrichResult;
+import dev.appiaworks.shiguchi.graphql.EnrichmentException;
 import io.grpc.Metadata;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -85,7 +86,7 @@ public class EnrichOrdersHandler implements RequestHandler<SQSEvent, SQSBatchRes
                         .enrich(runtime.plan(), orders, new Metadata())
                         .block(TIMEOUT);
                 for (int i = 0; i < orders.size(); i++) {
-                    List<Throwable> errors = result.failures().get(i);
+                    List<EnrichmentException> errors = result.failures().get(i);
                     if (errors == null || errors.isEmpty()) {
                         sink.write(messageIds.get(i), result.items().get(i));
                     } else {

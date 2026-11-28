@@ -1,6 +1,7 @@
 package dev.appiaworks.shiguchi.sample.enrich.flink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -9,13 +10,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.flink.api.common.JobExecutionResult;
+import org.apache.flink.api.common.eventtime.Watermark;
+import org.apache.flink.api.common.eventtime.WatermarkGenerator;
+import org.apache.flink.api.common.eventtime.WatermarkOutput;
+import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.configuration.RestartStrategyOptions;
 import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.ProcessFunction;
+import org.apache.flink.streaming.api.functions.sink.v2.DiscardingSink;
 import org.apache.flink.test.junit5.MiniClusterExtension;
 import org.apache.flink.util.CloseableIterator;
+import org.apache.flink.util.Collector;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -155,6 +165,88 @@ class EnrichFlinkJobTest {
         assertThat(SharedSpringContext.acquisitions()).isEqualTo(acquisitions + PARALLELISM);
         assertThat(SharedSpringContext.references()).isZero();
         assertThat(SharedSpringContext.isOpen()).isFalse();
+    }
+
+    @Test
+    @DisplayName("GIVEN timestamped orders and a watermark after each WHEN they are batched SHOULD keep each order's timestamp and emit none behind a watermark")
+    void GIVEN_timestamped_orders_WHEN_they_are_batched_SHOULD_keep_timestamps_and_emit_none_late() throws Exception {
+        List<Order> orders = new ArrayList<>();
+        for (int i = 1; i <= 6; i++) orders.add(new Order("order-" + i, "cust-" + (i % 3 + 1), i));
+
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(PARALLELISM);
+        // One watermark right after each order (its timestamp less 1 ms), so watermarks pass while
+        // orders sit in a batch that the size of 100 never fills.
+        WatermarkStrategy<Order> perOrder = WatermarkStrategy.<Order>forGenerator(context -> new WatermarkAfterEach())
+                .withTimestampAssigner((order, previous) -> (long) (order.amount * 1000));
+        DataStream<Order> source = env.fromData(orders)
+                .setParallelism(1)
+                .assignTimestampsAndWatermarks(perOrder)
+                .setParallelism(1);
+        DataStream<String> checked = EnrichFlinkJob.enrich(
+                        source,
+                        EnrichFlinkJob.springProperties("localhost", backend.port()),
+                        100,
+                        NO_TIMER_FLUSH,
+                        PARALLELISM)
+                .process(new EventTimeCheck());
+
+        List<String> seen = new ArrayList<>();
+        try (CloseableIterator<String> out = checked.collectAsync()) {
+            JobClient client = env.executeAsync("enrich-event-time-test");
+            out.forEachRemaining(seen::add);
+            client.getJobExecutionResult().get();
+        }
+
+        assertThat(seen)
+                .containsExactlyInAnyOrder(
+                        "order-1@1000", "order-2@2000", "order-3@3000", "order-4@4000", "order-5@5000", "order-6@6000");
+    }
+
+    @Test
+    @DisplayName("GIVEN a batch whose customer store is down WHEN it is enriched SHOULD fail the job instead of sending the orders to the side output")
+    void GIVEN_a_batch_whose_customer_store_is_down_WHEN_it_is_enriched_SHOULD_fail_the_job() {
+        List<Order> orders = List.of(
+                new Order("good", "cust-1", 1.0), new Order("down", DemoCustomerBackend.DOWN_ID, 2.0));
+
+        Configuration configuration = new Configuration();
+        configuration.set(RestartStrategyOptions.RESTART_STRATEGY, "disable");
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(configuration);
+        env.setParallelism(PARALLELISM);
+        SingleOutputStreamOperator<String> enriched = EnrichFlinkJob.enrich(
+                env.fromData(orders).setParallelism(1),
+                EnrichFlinkJob.springProperties("localhost", backend.port()),
+                10,
+                NO_TIMER_FLUSH,
+                PARALLELISM);
+        enriched.sinkTo(new DiscardingSink<>());
+        enriched.getSideOutput(EnrichOperator.FAILED).sinkTo(new DiscardingSink<>());
+
+        assertThatThrownBy(() -> env.execute("enrich-transient-test"))
+                .hasStackTraceContaining("Transient enrichment failure")
+                .hasStackTraceContaining(DemoCustomerBackend.DOWN_ID);
+    }
+
+    /** Emits a watermark of the order's timestamp less 1 ms right after each order. */
+    private static final class WatermarkAfterEach implements WatermarkGenerator<Order> {
+        @Override
+        public void onEvent(Order order, long timestamp, WatermarkOutput output) {
+            output.emitWatermark(new Watermark(timestamp - 1));
+        }
+
+        @Override
+        public void onPeriodicEmit(WatermarkOutput output) {}
+    }
+
+    /** Passes on {@code id@timestamp}, or {@code id@late} when the order lost its timestamp or trails the watermark. */
+    private static final class EventTimeCheck extends ProcessFunction<String, String> {
+        @Override
+        public void processElement(String json, Context context, Collector<String> out) {
+            String id = (String) JSON.readValue(json, Map.class).get("id");
+            Long timestamp = context.timestamp();
+            boolean late = timestamp == null || timestamp < context.timerService().currentWatermark();
+            out.collect(id + "@" + (late ? "late" : timestamp));
+        }
     }
 
     private static String sameSubtaskAs(String customerId) {

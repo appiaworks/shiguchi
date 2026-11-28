@@ -8,10 +8,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -29,6 +32,8 @@ class OpenSearchDocumentSinkTest {
     private HttpServer server;
     private volatile int status = 200;
     private volatile String reply = "{}";
+    /** Replies served first, one per request, before falling back to {@link #status} and {@link #reply}. */
+    private final Deque<Map.Entry<Integer, String>> scripted = new ConcurrentLinkedDeque<>();
     private OpenSearchDocumentSink sink;
 
     @BeforeEach
@@ -41,15 +46,18 @@ class OpenSearchDocumentSinkTest {
                     exchange.getRequestURI().toString(),
                     exchange.getRequestHeaders().getFirst("Content-Type"),
                     body));
-            byte[] out = reply.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(status, out.length);
+            Map.Entry<Integer, String> next = scripted.poll();
+            byte[] out = (next == null ? reply : next.getValue()).getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(next == null ? status : next.getKey(), out.length);
             try (OutputStream stream = exchange.getResponseBody()) {
                 stream.write(out);
             }
         });
         server.start();
         sink = new OpenSearchDocumentSink(
-                new SampleProperties.OpenSearch("http://127.0.0.1:" + server.getAddress().getPort(), "books"), json);
+                new SampleProperties.OpenSearch("http://127.0.0.1:" + server.getAddress().getPort(), "books"),
+                json,
+                Duration.ofMillis(1));
     }
 
     @AfterEach
@@ -82,13 +90,56 @@ class OpenSearchDocumentSinkTest {
     }
 
     @Test
-    @DisplayName("GIVEN OpenSearch reports a failed document WHEN bulk is called SHOULD throw")
-    void GIVEN_bulk_reply_with_errors_WHEN_bulk_SHOULD_throw() {
-        reply = "{\"errors\":true,\"items\":[{\"index\":{\"_id\":\"b-1\",\"status\":400,"
-                + "\"error\":{\"type\":\"mapper_parsing_exception\",\"reason\":\"bad field\"}}}]}";
+    @DisplayName("GIVEN a reply with a 400, a 409 and a 429 item WHEN bulk is called SHOULD reject the 400, accept the 409 and resend only the 429")
+    void GIVEN_mixed_item_failures_WHEN_bulk_SHOULD_reject_permanent_and_retry_transient() {
+        scripted.add(Map.entry(200, "{\"errors\":true,\"items\":["
+                + "{\"index\":{\"_id\":\"b-1\",\"status\":400,\"error\":{\"reason\":\"bad field\"}}},"
+                + "{\"index\":{\"_id\":\"b-2\",\"status\":409,\"error\":{\"reason\":\"version conflict\"}}},"
+                + "{\"index\":{\"_id\":\"b-3\",\"status\":429,\"error\":{\"reason\":\"queue full\"}}}]}"));
+        reply = "{\"errors\":false,\"items\":[{\"index\":{\"_id\":\"b-3\",\"status\":201}}]}";
+
+        List<DocumentSink.Rejected> rejected = sink.bulk(List.of(
+                new DocumentSink.Document("b-1", Map.of("id", "b-1")),
+                new DocumentSink.Document("b-2", Map.of("id", "b-2")),
+                new DocumentSink.Document("b-3", Map.of("id", "b-3"))));
+
+        assertThat(rejected).containsExactly(new DocumentSink.Rejected(0, 400, "bad field"));
+        assertThat(requests).hasSize(2);
+        String[] retried = requests.get(1).body().split("\n");
+        assertThat(retried).hasSize(2);
+        assertThat(json.readTree(retried[0]).path("index").path("_id").asString()).isEqualTo("b-3");
+    }
+
+    @Test
+    @DisplayName("GIVEN OpenSearch answers 503 every time WHEN bulk is called SHOULD try three times and throw")
+    void GIVEN_persistent_503_WHEN_bulk_SHOULD_throw_after_three_attempts() {
+        status = 503;
+        reply = "{\"error\":\"unavailable\"}";
 
         assertThatThrownBy(() -> sink.bulk(List.of(new DocumentSink.Document("b-1", Map.of("id", "b-1")))))
-                .hasMessageContaining("b-1: bad field");
+                .hasMessageContaining("after 3 attempts");
+        assertThat(requests).hasSize(OpenSearchDocumentSink.ATTEMPTS);
+    }
+
+    @Test
+    @DisplayName("GIVEN an update by query that hit version conflicts WHEN updateByQuery is called SHOULD run it again and sum the updates")
+    void GIVEN_version_conflicts_WHEN_updateByQuery_SHOULD_rerun() {
+        scripted.add(Map.entry(200, "{\"updated\":2,\"version_conflicts\":1,\"failures\":[]}"));
+        reply = "{\"updated\":1,\"version_conflicts\":0,\"failures\":[]}";
+
+        long updated = sink.updateByQuery("Author:auth-1", AuthorUpdatesLoop.RENAME_SCRIPT, Map.of("name", "N"));
+
+        assertThat(updated).isEqualTo(3);
+        assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("GIVEN an update by query reply with failures WHEN updateByQuery is called SHOULD throw")
+    void GIVEN_update_by_query_failures_WHEN_updateByQuery_SHOULD_throw() {
+        reply = "{\"updated\":1,\"failures\":[{\"cause\":{\"reason\":\"script error\"}}]}";
+
+        assertThatThrownBy(() -> sink.updateByQuery("Author:auth-1", AuthorUpdatesLoop.RENAME_SCRIPT, Map.of("name", "N")))
+                .hasMessageContaining("incomplete");
     }
 
     @Test

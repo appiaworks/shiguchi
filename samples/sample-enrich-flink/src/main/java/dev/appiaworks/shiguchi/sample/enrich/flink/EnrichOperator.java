@@ -2,6 +2,7 @@ package dev.appiaworks.shiguchi.sample.enrich.flink;
 
 import dev.appiaworks.shiguchi.graphql.EnrichResult;
 import dev.appiaworks.shiguchi.graphql.Enricher;
+import dev.appiaworks.shiguchi.graphql.EnrichmentException;
 import dev.appiaworks.shiguchi.graphql.EnrichmentPlan;
 import io.grpc.Metadata;
 import java.time.Duration;
@@ -15,6 +16,7 @@ import org.apache.flink.api.common.accumulators.IntCounter;
 import org.apache.flink.streaming.api.operators.AbstractStreamOperator;
 import org.apache.flink.streaming.api.operators.BoundedOneInput;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
+import org.apache.flink.streaming.api.watermark.Watermark;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 import org.apache.flink.util.OutputTag;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -27,13 +29,21 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>The buffer is flushed when it holds {@code batchSize} orders, when {@code flushInterval} has
  * passed since its first order (a processing-time timer, so a slow stream is not held back), at the
- * end of a bounded input, and before a checkpoint barrier, so it never needs to be part of the state.
+ * end of a bounded input, before a checkpoint barrier, so it never needs to be part of the state, and
+ * before a watermark is passed on.
+ *
+ * <p>Event time survives the batching: each order keeps its timestamp, and the enriched order is
+ * emitted with it. Flushing before forwarding a watermark means no order comes out behind a
+ * watermark that has passed its timestamp, so windows downstream do not see it as late.
  *
  * <p>A stream operator rather than a {@code RichFlatMapFunction}: a user function has no end-of-input
  * hook and cannot register timers without keyed state, and the buffer needs both.
  *
- * <p>Enriched orders go downstream as JSON; an order whose enrichment failed goes to {@link #FAILED}
- * with the reason.
+ * <p>Enriched orders go downstream as JSON; an order whose enrichment failed for good goes to {@link
+ * #FAILED} with the reason. A transient failure (a gRPC {@code UNAVAILABLE}, {@code
+ * DEADLINE_EXCEEDED}, {@code RESOURCE_EXHAUSTED} or {@code ABORTED}: the backend is down, not the order
+ * bad) fails the task instead, so Flink restarts it from the last checkpoint and the orders are
+ * enriched again rather than written off.
  */
 public class EnrichOperator extends AbstractStreamOperator<String>
         implements OneInputStreamOperator<Order, String>, BoundedOneInput {
@@ -59,7 +69,7 @@ public class EnrichOperator extends AbstractStreamOperator<String>
     private transient Enricher enricher;
     private transient EnrichmentPlan plan;
     private transient JsonMapper json;
-    private transient List<Order> buffer;
+    private transient List<Buffered> buffer;
     private transient ScheduledFuture<?> flushTimer;
     private transient IntCounter batches;
     private transient IntCounter enriched;
@@ -116,13 +126,21 @@ public class EnrichOperator extends AbstractStreamOperator<String>
 
     @Override
     public void processElement(StreamRecord<Order> element) throws Exception {
-        buffer.add(element.getValue());
+        // Copy what is needed: Flink may reuse the StreamRecord once this returns.
+        buffer.add(new Buffered(element.getValue(), element.hasTimestamp(), element.getTimestamp()));
         if (buffer.size() >= batchSize) {
             flush();
         } else if (buffer.size() == 1 && flushIntervalMillis > 0) {
             long due = getProcessingTimeService().getCurrentProcessingTime() + flushIntervalMillis;
             flushTimer = getProcessingTimeService().registerTimer(due, time -> flush());
         }
+    }
+
+    /** Send the buffer before the watermark, so no buffered order is emitted behind it. */
+    @Override
+    public void processWatermark(Watermark mark) throws Exception {
+        flush();
+        super.processWatermark(mark);
     }
 
     /** End of a bounded input: send what is left. */
@@ -160,29 +178,45 @@ public class EnrichOperator extends AbstractStreamOperator<String>
     private void flush() {
         cancelTimer();
         if (buffer == null || buffer.isEmpty()) return;
-        List<Order> batch = buffer;
+        List<Buffered> batch = buffer;
         buffer = new ArrayList<>(batchSize);
 
         List<Map<String, Object>> items = new ArrayList<>(batch.size());
-        for (Order order : batch) items.add(order.toItem());
+        for (Buffered buffered : batch) items.add(buffered.order().toItem());
         // Blocking is fine here: this is the task's own thread, not a Reactor event loop.
         EnrichResult result = enricher.enrich(plan, items, new Metadata()).block(ENRICH_TIMEOUT);
         batches.add(1);
 
+        for (List<EnrichmentException> errors : result.failures().values()) {
+            if (GrpcFailures.anyTransient(errors)) {
+                // Fail the task: Flink restarts from the last checkpoint and this batch is read again.
+                throw new IllegalStateException(
+                        "Transient enrichment failure, restarting from the last checkpoint: " + describe(errors),
+                        errors.getFirst());
+            }
+        }
         for (int i = 0; i < batch.size(); i++) {
-            List<Throwable> errors = result.failures().get(i);
+            Buffered buffered = batch.get(i);
+            List<EnrichmentException> errors = result.failures().get(i);
             if (errors == null || errors.isEmpty()) {
-                output.collect(new StreamRecord<>(json.writeValueAsString(result.items().get(i))));
+                output.collect(buffered.record(json.writeValueAsString(result.items().get(i))));
                 enriched.add(1);
             } else {
-                output.collect(FAILED, new StreamRecord<>(new FailedOrder(batch.get(i), describe(errors))));
+                output.collect(FAILED, buffered.record(new FailedOrder(buffered.order(), describe(errors))));
                 failed.add(1);
             }
         }
     }
 
-    private static String describe(List<Throwable> errors) {
+    private static String describe(List<EnrichmentException> errors) {
         return errors.stream().map(Throwable::getMessage).collect(Collectors.joining("; "));
+    }
+
+    /** A buffered order with its event time, if it had one. */
+    private record Buffered(Order order, boolean hasTimestamp, long timestamp) {
+        <T> StreamRecord<T> record(T value) {
+            return hasTimestamp ? new StreamRecord<>(value, timestamp) : new StreamRecord<>(value);
+        }
     }
 
     private void cancelTimer() {

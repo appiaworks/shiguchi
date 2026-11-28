@@ -32,8 +32,10 @@ import org.springframework.stereotype.Service;
  * <ul>
  *   <li>{@code auth-1}, {@code auth-2} and {@code auth-3} exist; any other id is simply not returned,
  *       which leaves the record's {@code author} null (as in GraphQL), not failed.
- *   <li>An id starting with {@code broken-} fails the whole call with {@code UNAVAILABLE}, to show the
- *       dead-letter path.
+ *   <li>An id starting with {@code broken-} fails the whole call with {@code INTERNAL}, a permanent
+ *       failure, to show the dead-letter path.
+ *   <li>An id starting with {@code down-} fails the whole call with {@code UNAVAILABLE}, a transient
+ *       failure, to show an outage retried rather than dead-lettered.
  * </ul>
  *
  * <p>It logs, and keeps, every {@code GetAuthors} call with the {@code x-tenant} it carried, so the
@@ -65,6 +67,12 @@ public class AuthorBackend extends LibraryGrpc.LibraryImplBase {
         log.info("GetAuthors {} (tenant {})", ids, tenant);
         for (String id : ids) {
             if (id.startsWith("broken-")) {
+                out.onError(Status.INTERNAL
+                        .withDescription("author record corrupt: " + id)
+                        .asRuntimeException());
+                return;
+            }
+            if (id.startsWith("down-")) {
                 out.onError(Status.UNAVAILABLE
                         .withDescription("author store unavailable for " + id)
                         .asRuntimeException());

@@ -29,9 +29,17 @@ orders ──partitionCustom(customerId)──▶ EnrichOperator (parallelism 2)
 - **Per-type cache.** `shiguchi.graphql.data-loader.cache.Customer` (`ttl: 10m`, `max-size: 100000`)
   in [`application.yml`](src/main/resources/application.yml): a customer loaded by one batch serves
   every later batch on the same TaskManager.
-- **Failures to a side output.** An order whose enrichment failed goes to `EnrichOperator.FAILED` as a
-  `FailedOrder` carrying the error; the rest of the batch is emitted normally. A failed backend call
-  fails every key it asked for, and failures are not cached.
+- **Permanent failures to a side output.** An order whose enrichment failed for good goes to
+  `EnrichOperator.FAILED` as a `FailedOrder` carrying the error; the rest of the batch is emitted
+  normally. A failed backend call fails every key it asked for, and failures are not cached.
+- **Transient failures fail the task.** A gRPC `UNAVAILABLE`, `DEADLINE_EXCEEDED`,
+  `RESOURCE_EXHAUSTED` or `ABORTED` means the backend is down, not that the order is bad. The operator
+  throws instead, and Flink restarts the task from the last checkpoint under its restart strategy, so
+  an outage does not write every order off to the side output. The demo backend fails `cust-bad` with
+  `INTERNAL` (permanent) and `cust-down` with `UNAVAILABLE` (transient).
+- **Event time is kept.** Each buffered order keeps its timestamp, and its enriched order is emitted
+  with it. The buffer is flushed before a watermark is passed on, so no order comes out behind a
+  watermark that has passed it, and event-time windows downstream do not drop it as late.
 
 ## One Spring context per TaskManager (ref-counted)
 
@@ -90,7 +98,9 @@ contract):
 `./gradlew -p samples sample-enrich-flink:test` runs the job on a MiniCluster (one TaskManager, two
 slots) against an in-process backend on a random port, and checks the enriched output, the batching
 (backend calls at most one per batch, distinct ids per call, no customer loaded twice), the cache,
-the side output, and that the context is created once and closed by the last subtask. No Docker.
+the side output, that a transient failure fails the job, that timestamps survive the batching with no
+order emitted behind a watermark, and that the context is created once and closed by the last subtask.
+No Docker.
 
 ## Packaging for a cluster
 

@@ -24,6 +24,14 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>Offsets are committed after the whole batch; a failed update rewinds and propagates, as in
  * {@link BooksLoop}. Both steps are idempotent, so a replay is harmless.
+ *
+ * <p><b>The race it leaves open.</b> The two loops run on separate threads. A book batch that read
+ * the old author (from the cache or the backend) before step 1, and whose {@code _bulk} lands after
+ * step 2, indexes the old name, and nothing corrects it until the author changes again. The update
+ * by query uses {@code conflicts=proceed} and runs again for the documents it skipped (see {@link
+ * OpenSearchDocumentSink#updateByQuery}), which covers a bulk landing <em>during</em> it, not after.
+ * Where that window matters, run the update again after the longest batch time, or key both topics
+ * so one author's books and updates go through one consumer in order.
  */
 public class AuthorUpdatesLoop {
 

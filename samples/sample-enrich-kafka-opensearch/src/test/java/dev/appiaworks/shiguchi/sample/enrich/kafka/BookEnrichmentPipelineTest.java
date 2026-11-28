@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -176,6 +177,36 @@ class BookEnrichmentPipelineTest {
     }
 
     @Test
+    @DisplayName("GIVEN a batch whose author store is down WHEN it is processed SHOULD neither dead-letter nor commit and SHOULD rewind for a retry")
+    void GIVEN_transient_backend_failure_WHEN_processed_SHOULD_retry_the_batch_not_dead_letter() {
+        addBooks("acme", "auth-1", "down-1", "auth-2");
+
+        assertThatThrownBy(() -> loop.pollOnce(Duration.ZERO))
+                .isInstanceOf(BookBatchProcessor.TransientFailureException.class)
+                .hasMessageContaining("down-1");
+
+        assertThat(dlq.history()).isEmpty();
+        assertThat(sink.bulks).isEmpty();
+        assertThat(consumer.committed(Set.of(BOOKS)).get(BOOKS)).isNull();
+        assertThat(consumer.position(BOOKS)).isZero();
+    }
+
+    @Test
+    @DisplayName("GIVEN OpenSearch rejects one document for good WHEN the batch is processed SHOULD dead-letter that record, index the rest and commit")
+    void GIVEN_rejected_document_WHEN_processed_SHOULD_dead_letter_it_and_commit() {
+        addBooks("acme", "auth-1", "auth-2", "auth-3");
+        sink.rejections = documents -> List.of(new DocumentSink.Rejected(1, 400, "mapper_parsing_exception"));
+
+        BookBatchProcessor.Outcome outcome = loop.pollOnce(Duration.ZERO);
+
+        assertThat(outcome).isEqualTo(new BookBatchProcessor.Outcome(2, 1));
+        assertThat(dlq.history()).extracting(ProducerRecord::key).containsExactly("b-1");
+        assertThat(header(dlq.history().getFirst(), BookBatchProcessor.DLQ_ERROR_HEADER))
+                .isEqualTo("index rejected (400): mapper_parsing_exception");
+        assertThat(consumer.committed(Set.of(BOOKS)).get(BOOKS)).isEqualTo(new OffsetAndMetadata(3));
+    }
+
+    @Test
     @DisplayName("GIVEN a batch WHEN the bulk succeeds SHOULD commit the offsets only after the bulk")
     void GIVEN_batch_WHEN_bulk_succeeds_SHOULD_commit_after_bulk() {
         addBooks("acme", "auth-1", "auth-2", "auth-3");
@@ -296,15 +327,17 @@ class BookEnrichmentPipelineTest {
         final List<List<Document>> bulks = new ArrayList<>();
         final List<Update> updates = new ArrayList<>();
         Runnable onBulk = () -> {};
+        Function<List<Document>, List<Rejected>> rejections = documents -> List.of();
         OffsetAndMetadata committedDuringBulk;
 
         @Override
         public void ensureIndex() {}
 
         @Override
-        public void bulk(List<Document> documents) {
+        public List<Rejected> bulk(List<Document> documents) {
             onBulk.run();
             bulks.add(List.copyOf(documents));
+            return rejections.apply(documents);
         }
 
         @Override

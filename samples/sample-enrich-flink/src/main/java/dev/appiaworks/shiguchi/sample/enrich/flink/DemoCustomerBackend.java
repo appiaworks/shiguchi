@@ -18,13 +18,17 @@ import java.util.concurrent.TimeUnit;
 /**
  * The customer service the job enriches from, in-process on a random port: {@code GetCustomers}
  * returns the customers it knows among the ids asked for, and fails the whole call when one of them
- * is {@link #FAILING_ID}. Server reflection is on, which is how the gateway (DYNAMIC mode) reads its
+ * is {@link #FAILING_ID} ({@code INTERNAL}, permanent) or {@link #DOWN_ID} ({@code UNAVAILABLE},
+ * transient). Server reflection is on, which is how the gateway (DYNAMIC mode) reads its
  * schema. Every call's ids are recorded.
  */
 public final class DemoCustomerBackend implements AutoCloseable {
 
     /** The id whose lookup fails, to show the side output. */
     public static final String FAILING_ID = "cust-bad";
+
+    /** The id whose lookup fails as if the store were down, to show a transient failure. */
+    public static final String DOWN_ID = "cust-down";
 
     private static final Map<String, Customer> CUSTOMERS = Map.of(
             "cust-1", customer("cust-1", "Ada Lovelace", "GOLD"),
@@ -79,6 +83,12 @@ public final class DemoCustomerBackend implements AutoCloseable {
         @Override
         public void getCustomers(GetCustomersRequest request, StreamObserver<Customers> response) {
             calls.add(List.copyOf(request.getIdsList()));
+            if (request.getIdsList().contains(DOWN_ID)) {
+                response.onError(Status.UNAVAILABLE
+                        .withDescription("customer store unavailable")
+                        .asRuntimeException());
+                return;
+            }
             if (request.getIdsList().contains(FAILING_ID)) {
                 // INTERNAL rather than UNAVAILABLE: the failure is the record's, retrying would not help.
                 response.onError(Status.INTERNAL
