@@ -1,26 +1,41 @@
 package dev.appiaworks.shiguchi.graphql;
 
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
-import java.util.HashSet;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.Limit;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
+import org.springframework.data.redis.core.ScanOptions;
+import org.springframework.data.redis.core.script.RedisScript;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
- * A {@link DependencyIndex} in Redis, shared by every instance of a pipeline. Per fingerprint it keeps
- * {@code <prefix>:<fp>:deps:<rootId>}, a set of the {@code type|id} a root was built from; {@code
- * <prefix>:<fp>:rev:<type>|<id>}, a sorted set (all scores 0, paged by {@code ZRANGEBYLEX}) of the
- * roots built from that entity; and {@code <prefix>:<fp>:roots}, the sorted set of every root.
+ * A {@link DependencyIndex} in Redis, shared by every instance of a pipeline and by every view on
+ * the same plan. Per fingerprint it keeps, under {@code <prefix>:{<fp>}}:
  *
- * <p>A {@link #replace} is several commands, not a transaction: a crash between them can leave a
- * root listed under an entity it no longer depends on, which costs one needless re-enrichment, or
- * miss an entity it now depends on until the root is enriched again. Two instances must not replace
- * the same root at once; partition the roots between instances (the Kafka partitioning by key does).
+ * <ul>
+ *   <li>{@code :deps:<rootId>}, the set of entities a root was built from;
+ *   <li>{@code :rev:<entity>}, the sorted set (all scores 0, paged by {@code ZRANGEBYLEX}) of the
+ *       roots built from that entity;
+ *   <li>{@code :roots}, the sorted set of every root;
+ *   <li>{@code :ver}, a hash of each root's version;
+ *   <li>{@code :tomb:<rootId>}, a removed root's tombstone holding the delete's version, expiring
+ *       after the {@link #RedisDependencyIndex(ReactiveStringRedisTemplate, String, Duration) tombstone
+ *       TTL}.
+ * </ul>
+ *
+ * <p>An entity is encoded as its {@link EntityRef.Kind kind}'s initial, the name's length, a colon,
+ * the name, and the id ({@code E8:Customer42}), so no name or id can be mistaken for another.
+ *
+ * <p>Each {@link #replaceAll replace} and {@link #remove} of one root is one Lua script, atomic and
+ * version-conditional; a batch sends its scripts concurrently. {@link #drop} scans and unlinks a
+ * fingerprint's keys. On Redis Cluster, the {@code {<fp>}} hash tag puts all of one fingerprint's keys
+ * in one slot, which the scripts need (they reach keys derived from the ones they are given), so one
+ * plan's index lives on one shard.
  */
 @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "1.0.0")
 public final class RedisDependencyIndex implements DependencyIndex {
@@ -28,78 +43,177 @@ public final class RedisDependencyIndex implements DependencyIndex {
     /** The key prefix when none is given. */
     public static final String DEFAULT_PREFIX = "shiguchi:enrich";
 
+    /** How long a tombstone outlives its delete by default. */
+    public static final Duration DEFAULT_TOMBSTONE_TTL = Duration.ofHours(24);
+
+    private static final String OLDER = """
+            local function older(a, b)
+              if #a ~= #b then return #a < #b end
+              return a < b
+            end
+            """;
+
+    /** KEYS: deps, roots, ver, tomb. ARGV: rootId, version ('' = none), revive ('1'), rev prefix, members... */
+    private static final RedisScript<Long> REPLACE = RedisScript.of(OLDER + """
+            local root, v, revive, rev = ARGV[1], ARGV[2], ARGV[3] == '1', ARGV[4]
+            local tomb = redis.call('GET', KEYS[4])
+            if tomb then
+              local newer = v == '' or tomb == '' or older(tomb, v)
+              if not revive or not newer then return 0 end
+              redis.call('DEL', KEYS[4])
+            end
+            local stored = redis.call('HGET', KEYS[3], root)
+            if stored and v ~= '' and older(v, stored) then return 0 end
+            if v ~= '' then redis.call('HSET', KEYS[3], root, v) end
+            local nextSet = {}
+            for i = 5, #ARGV do nextSet[ARGV[i]] = true end
+            for _, m in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+              if not nextSet[m] then redis.call('ZREM', rev .. m, root) end
+            end
+            redis.call('DEL', KEYS[1])
+            for i = 5, #ARGV do
+              redis.call('ZADD', rev .. ARGV[i], 0, root)
+              redis.call('SADD', KEYS[1], ARGV[i])
+            end
+            redis.call('ZADD', KEYS[2], 0, root)
+            return 1
+            """, Long.class);
+
+    /** KEYS: deps, roots, ver, tomb. ARGV: rootId, version ('' = none), ttl millis, rev prefix. */
+    private static final RedisScript<Long> REMOVE = RedisScript.of(OLDER + """
+            local root, v, ttl, rev = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+            local tomb = redis.call('GET', KEYS[4])
+            local stored = redis.call('HGET', KEYS[3], root)
+            local floor = nil
+            if tomb and tomb ~= '' then floor = tomb end
+            if stored and (floor == nil or older(floor, stored)) then floor = stored end
+            if v ~= '' and floor and older(v, floor) then return 0 end
+            for _, m in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+              redis.call('ZREM', rev .. m, root)
+            end
+            redis.call('DEL', KEYS[1])
+            redis.call('ZREM', KEYS[2], root)
+            redis.call('HDEL', KEYS[3], root)
+            local kept = v
+            if kept == '' then kept = floor or '' end
+            redis.call('SET', KEYS[4], kept, 'PX', ttl)
+            return 1
+            """, Long.class);
+
+    private static final int CONCURRENCY = 64;
+
     private final ReactiveStringRedisTemplate redis;
     private final String prefix;
+    private final long tombstoneTtlMillis;
 
+    /** An index under {@link #DEFAULT_PREFIX} with {@link #DEFAULT_TOMBSTONE_TTL}. */
     public RedisDependencyIndex(ReactiveStringRedisTemplate redis) {
         this(redis, DEFAULT_PREFIX);
     }
 
+    /** An index under {@code prefix} with {@link #DEFAULT_TOMBSTONE_TTL}. */
     public RedisDependencyIndex(ReactiveStringRedisTemplate redis, String prefix) {
+        this(redis, prefix, DEFAULT_TOMBSTONE_TTL);
+    }
+
+    /**
+     * An index under {@code prefix} whose tombstones live {@code tombstoneTtl}: longer than a delete
+     * can race a re-enrich of the same root.
+     */
+    public RedisDependencyIndex(ReactiveStringRedisTemplate redis, String prefix, Duration tombstoneTtl) {
         this.redis = Objects.requireNonNull(redis, "redis");
         this.prefix = Objects.requireNonNull(prefix, "prefix");
+        if (tombstoneTtl == null || tombstoneTtl.isNegative() || tombstoneTtl.toMillis() < 1) {
+            throw new IllegalArgumentException("tombstoneTtl must be at least 1 ms");
+        }
+        this.tombstoneTtlMillis = tombstoneTtl.toMillis();
     }
 
-    private String depsKey(String fp, String rootId) {
-        return prefix + ':' + fp + ":deps:" + rootId;
+    private String base(String fp) {
+        return prefix + ":{" + fp + "}";
     }
 
-    private String revKey(String fp, String member) {
-        return prefix + ':' + fp + ":rev:" + member;
+    private List<String> keys(String fp, String rootId) {
+        String base = base(fp);
+        return List.of(base + ":deps:" + rootId, base + ":roots", base + ":ver", base + ":tomb:" + rootId);
     }
 
-    private String rootsKey(String fp) {
-        return prefix + ':' + fp + ":roots";
+    private String revPrefix(String fp) {
+        return base(fp) + ":rev:";
     }
 
-    private static String member(EntityRef ref) {
-        return ref.type() + '|' + ref.id();
+    /** The unambiguous encoding of {@code ref}: kind initial, name length, colon, name, id. */
+    static String member(EntityRef ref) {
+        return ref.kind().name().charAt(0) + Integer.toString(ref.name().length()) + ':' + ref.name() + ref.id();
     }
 
-    @Override
-    public Mono<Void> replace(String fingerprint, String rootId, Set<EntityRef> dependencies) {
-        Set<String> next = new HashSet<>();
-        for (EntityRef ref : dependencies) next.add(member(ref));
-        String deps = depsKey(fingerprint, rootId);
-        return redis.opsForSet().members(deps).collectList().flatMap(previous -> {
-            Flux<Long> unlink = Flux.fromIterable(previous)
-                    .filter(m -> !next.contains(m))
-                    .concatMap(m -> redis.opsForZSet().remove(revKey(fingerprint, m), rootId));
-            Flux<Boolean> link =
-                    Flux.fromIterable(next).concatMap(m -> redis.opsForZSet().add(revKey(fingerprint, m), rootId, 0));
-            Mono<?> rewrite = redis.delete(deps)
-                    .then(next.isEmpty() ? Mono.empty() : redis.opsForSet().add(deps, next.toArray(String[]::new)));
-            return unlink.thenMany(link)
-                    .then(rewrite)
-                    .then(redis.opsForZSet().add(rootsKey(fingerprint), rootId, 0))
-                    .then();
-        });
+    private static String version(Long version) {
+        if (version != null && version < 0) throw new IllegalArgumentException("versions are non-negative: " + version);
+        return version == null ? "" : version.toString();
     }
 
     @Override
-    public Mono<Void> remove(String fingerprint, String rootId) {
-        String deps = depsKey(fingerprint, rootId);
-        return redis.opsForSet()
-                .members(deps)
-                .concatMap(m -> redis.opsForZSet().remove(revKey(fingerprint, m), rootId))
-                .then(redis.delete(deps))
-                .then(redis.opsForZSet().remove(rootsKey(fingerprint), rootId))
-                .then();
+    public Mono<List<Boolean>> replaceAll(String fingerprint, List<Replace> replaces) {
+        return Flux.fromIterable(replaces)
+                .flatMapSequential(r -> replace(fingerprint, r), CONCURRENCY)
+                .collectList();
+    }
+
+    private Mono<Boolean> replace(String fingerprint, Replace r) {
+        List<String> args = new ArrayList<>(4 + r.dependencies().size());
+        args.add(r.rootId());
+        args.add(version(r.version()));
+        args.add(r.revive() ? "1" : "0");
+        args.add(revPrefix(fingerprint));
+        for (EntityRef ref : r.dependencies()) args.add(member(ref));
+        return redis.execute(REPLACE, keys(fingerprint, r.rootId()), args)
+                .next()
+                .map(applied -> applied == 1L)
+                .defaultIfEmpty(false);
+    }
+
+    @Override
+    public Mono<Boolean> remove(String fingerprint, String rootId, Long version) {
+        List<String> args =
+                List.of(rootId, version(version), Long.toString(tombstoneTtlMillis), revPrefix(fingerprint));
+        return redis.execute(REMOVE, keys(fingerprint, rootId), args)
+                .next()
+                .map(applied -> applied == 1L)
+                .defaultIfEmpty(false);
     }
 
     @Override
     public Mono<Long> dependentCount(String fingerprint, EntityRef ref) {
-        return redis.opsForZSet().size(revKey(fingerprint, member(ref))).defaultIfEmpty(0L);
+        return redis.opsForZSet().size(revPrefix(fingerprint) + member(ref)).defaultIfEmpty(0L);
     }
 
     @Override
     public Mono<Page> dependents(String fingerprint, EntityRef ref, String cursor, int limit) {
-        return page(revKey(fingerprint, member(ref)), cursor, limit);
+        return page(revPrefix(fingerprint) + member(ref), cursor, limit);
     }
 
     @Override
     public Mono<Page> rootIds(String fingerprint, String cursor, int limit) {
-        return page(rootsKey(fingerprint), cursor, limit);
+        return page(base(fingerprint) + ":roots", cursor, limit);
+    }
+
+    @Override
+    public Mono<Void> drop(String fingerprint) {
+        String pattern =
+                base(fingerprint)
+                                .replace("[", "\\[")
+                                .replace("]", "\\]")
+                                .replace("*", "\\*")
+                                .replace("?", "\\?") + ":*";
+        return redis.scan(ScanOptions.scanOptions().match(pattern).count(1000).build())
+                .buffer(500)
+                .concatMap(batch -> redis.unlink(batch.toArray(String[]::new)))
+                .then();
+    }
+
+    @Override
+    public Mono<String> recordFingerprint(String viewName, String fingerprint) {
+        return redis.opsForValue().getAndSet(prefix + ":view:" + viewName, fingerprint);
     }
 
     private Mono<Page> page(String key, String cursor, int limit) {

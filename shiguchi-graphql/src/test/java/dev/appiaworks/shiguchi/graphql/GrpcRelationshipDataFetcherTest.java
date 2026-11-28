@@ -333,8 +333,9 @@ class GrpcRelationshipDataFetcherTest {
 
     @Test
     @DisplayName(
-            "Given on-error NULL and one failing id of a repeated field, when get called, should drop only that id")
-    void given_repeatedIds_and_oneLoadFails_when_getUnderNull_should_dropOnlyThatId() throws Exception {
+            "GIVEN on-error NULL and one failing id of a repeated field WHEN fetched SHOULD return null, not a partial"
+                    + " list")
+    void GIVEN_repeatedIdsAndOneLoadFails_WHEN_fetchedUnderNull_SHOULD_returnNull() throws Exception {
         DataFetchingEnvironment env = envWithSource(Map.of("characterIds", java.util.List.of(1L, 2L)));
         DataLoader<String, Object> loader = loaderFor(env);
         CompletableFuture<Object> failing = new CompletableFuture<>();
@@ -343,7 +344,7 @@ class GrpcRelationshipDataFetcherTest {
         when(loader.load(eq("1"))).thenReturn(CompletableFuture.completedFuture(one));
         when(loader.load(eq("2"))).thenReturn(failing);
 
-        assertThat(listFetcher(DataLoaderConfig.OnError.NULL).get(env).get()).isEqualTo(java.util.List.of(one));
+        assertThat(listFetcher(DataLoaderConfig.OnError.NULL).get(env).get()).isNull();
     }
 
     @Test

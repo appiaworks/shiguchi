@@ -309,7 +309,7 @@ class EnrichmentPlanTest {
         assertThat(d.failures().keySet()).containsExactly(0, 2);
         assertThat(d.failures().get(0)).hasSize(1);
         assertThat(d.failures().get(2)).hasSize(1);
-        assertThat(((EnrichmentException) d.failures().get(0).get(0)).path()).isEqualTo("Author.books.x");
+        assertThat(d.failures().get(0).get(0).path()).isEqualTo("Author.books.x");
 
         // (c) whole-chunk failure, 10 000 items/100 distinct, chunk 50: plan vs GraphQL (production cap copy)
         EnrichResult c = executor.enrich(
@@ -614,13 +614,13 @@ class EnrichmentPlanTest {
 
         EnrichResult r = executor.enrich(builder.trackDependencies().build(), books, md("t"))
                 .block();
-        Set<EntityRef> one = Set.of(new EntityRef("Author", "author-1"), new EntityRef("Publisher", "pub-1"));
+        Set<EntityRef> one = Set.of(EntityRef.entity("Author", "author-1"), EntityRef.entity("Publisher", "pub-1"));
         assertThat(r.dependencies().get(0)).isEqualTo(one);
         assertThat(r.dependencies().get(1)).isEqualTo(one);
         assertThat(r.dependencies().get(2))
-                .isEqualTo(Set.of(new EntityRef("Author", "author-2"), new EntityRef("Publisher", "pub-2")));
-        assertThat(r.dependencies().get(3)).isEqualTo(Set.of(new EntityRef("Author", MISSING_AUTHOR)));
-        assertThat(r.dependencies().get(4)).isEqualTo(Set.of(new EntityRef("Author", FAILING_AUTHOR)));
+                .isEqualTo(Set.of(EntityRef.entity("Author", "author-2"), EntityRef.entity("Publisher", "pub-2")));
+        assertThat(r.dependencies().get(3)).isEqualTo(Set.of(EntityRef.entity("Author", MISSING_AUTHOR)));
+        assertThat(r.dependencies().get(4)).isEqualTo(Set.of(EntityRef.entity("Author", FAILING_AUTHOR)));
         assertThat(r.failures().keySet()).containsExactly(4);
         assertThat(r.dependencies().keySet()).containsExactly(0, 1, 2, 3, 4);
         assertThat(EnrichmentPlan.of(BOOK)
@@ -642,11 +642,12 @@ class EnrichmentPlanTest {
                 .block();
         assertThat(g.dependencies().get(1))
                 .contains(
-                        new EntityRef("Book", "book-3-1"),
-                        new EntityRef("Book", "book-3-2"),
-                        new EntityRef("Book", "book-3-3"))
+                        EntityRef.entity("Book", "book-3-1"),
+                        EntityRef.entity("Book", "book-3-2"),
+                        EntityRef.entity("Book", "book-3-3"))
                 .anySatisfy(ref -> {
-                    assertThat(ref.type()).startsWith("Book#");
+                    assertThat(ref.kind()).isEqualTo(EntityRef.Kind.GROUP);
+                    assertThat(ref.name()).startsWith("Book#");
                     assertThat(ref.id()).isEqualTo("author-3");
                 })
                 .hasSize(4);
@@ -681,6 +682,32 @@ class EnrichmentPlanTest {
                 .block();
         assertThat(PUBLISHER_CALLS).hasSize(1); // the second level hits what the first cached
         assertThat(c.items()).isEqualTo(r.items());
+    }
+
+    @Test
+    @Order(26)
+    @DisplayName("GIVEN a joinWith on a repeated key field set to FAIL on missing keys WHEN an item has no ids SHOULD"
+            + " join an empty list, not fail")
+    void given_idListJoinWithFail_when_itemHasNoIds_should_joinEmptyList() {
+        List<List<String>> calls = new CopyOnWriteArrayList<>();
+        BatchLoader authors = (keys, md) -> {
+            calls.add(List.copyOf(keys));
+            Map<String, Map<String, Object>> found = new LinkedHashMap<>();
+            for (String k : keys) found.put(k, Map.of("id", k));
+            return Mono.just(found);
+        };
+        EnrichmentPlan plan = EnrichmentPlan.of(AUTHOR_IDS)
+                .joinWith("authors", authors, "ids")
+                .onMissingKey(EnrichmentPlan.MissingKey.FAIL)
+                .build();
+
+        EnrichResult r = executor.enrich(plan, List.of(Map.of(), Map.of("ids", List.of("a1"))), md("t"))
+                .block();
+
+        assertThat(r.failures()).isEmpty();
+        assertThat(r.items().get(0).get("authors")).isEqualTo(List.of());
+        assertThat(r.items().get(1).get("authors")).isEqualTo(List.of(Map.of("id", "a1")));
+        assertThat(calls).containsExactly(List.of("a1"));
     }
 
     static final class Baseline {

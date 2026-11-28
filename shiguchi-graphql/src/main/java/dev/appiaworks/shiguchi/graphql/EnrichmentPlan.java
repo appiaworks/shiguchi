@@ -63,7 +63,8 @@ public final class EnrichmentPlan {
             boolean idList,
             String loaderName,
             BatchLoader custom,
-            EnrichmentPlan child) {}
+            EnrichmentPlan child,
+            String childKey) {}
 
     private final Descriptor type;
     private final List<String> includes; // null = every field of the source
@@ -341,7 +342,8 @@ public final class EnrichmentPlan {
                             list,
                             null,
                             pending.loader(),
-                            child.build(rootMissing, rootMaxBatch, track)));
+                            child.build(rootMissing, rootMaxBatch, track),
+                            null));
                     continue;
                 }
                 Relationship rel = relationship(pending.name());
@@ -359,7 +361,12 @@ public final class EnrichmentPlan {
                         rel.idList(),
                         rel.loaderName(),
                         null,
-                        child.build(rootMissing, rootMaxBatch, track)));
+                        child.build(rootMissing, rootMaxBatch, track),
+                        rel.many()
+                                ? resolver.batchKey(related)
+                                        .map(RelationshipSource.BatchKey::jsonName)
+                                        .orElse(RelationshipResolver.DEFAULT_BATCH_KEY)
+                                : null));
             }
             return new EnrichmentPlan(
                     type,

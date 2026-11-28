@@ -105,7 +105,7 @@ final class EnrichmentExecutor {
      * complete on several threads.
      */
     static final class Failures {
-        private final Map<Integer, List<Throwable>> byIndex = new HashMap<>();
+        private final Map<Integer, List<EnrichmentException>> byIndex = new HashMap<>();
         private final Map<Integer, Set<EntityRef>> deps;
 
         Failures(boolean trackDependencies) {
@@ -129,16 +129,16 @@ final class EnrichmentExecutor {
             return Collections.unmodifiableSortedMap(sorted);
         }
 
-        synchronized void add(IntBag owners, Throwable e) {
+        synchronized void add(IntBag owners, EnrichmentException e) {
             for (int k = 0; k < owners.n; k++) {
                 // an item reaching one key twice (two of its products, one vendor) gets its failure once
-                List<Throwable> list = byIndex.computeIfAbsent(owners.a[k], x -> new ArrayList<>(1));
+                List<EnrichmentException> list = byIndex.computeIfAbsent(owners.a[k], x -> new ArrayList<>(1));
                 if (!list.contains(e)) list.add(e);
             }
         }
 
-        synchronized Map<Integer, List<Throwable>> frozen() {
-            TreeMap<Integer, List<Throwable>> sorted = new TreeMap<>();
+        synchronized Map<Integer, List<EnrichmentException>> frozen() {
+            TreeMap<Integer, List<EnrichmentException>> sorted = new TreeMap<>();
             byIndex.forEach((i, list) -> sorted.put(i, List.copyOf(list)));
             return Collections.unmodifiableSortedMap(sorted);
         }
@@ -231,6 +231,9 @@ final class EnrichmentExecutor {
                 String k = v.toString();
                 keys[i] = k;
                 owner(keyOwners, k, owners.get(i));
+            } else if (j.idList()) {
+                // an absent id list is an empty one, never a missing key
+                keys[i] = null;
             } else if (v == null || isBlank(v)) {
                 if (root.onMissingKey() == EnrichmentPlan.MissingKey.FAIL) {
                     failures.add(
@@ -242,8 +245,7 @@ final class EnrichmentExecutor {
         JoinResult result = new JoinResult(j, keys);
         if (keyOwners.isEmpty()) return Mono.just(result);
         if (failures.tracking()) {
-            String refType = j.custom() != null ? j.name() : j.loaderName();
-            keyOwners.forEach((key, o) -> failures.depend(o, new EntityRef(refType, key)));
+            keyOwners.forEach((key, o) -> failures.depend(o, ref(j, key)));
         }
         List<String> distinct = new ArrayList<>(keyOwners.keySet());
         int size = root.maxBatch();
@@ -259,6 +261,13 @@ final class EnrichmentExecutor {
             load = loaders.byId(j.loaderName(), distinct, md, size);
         }
         return load.flatMap(o -> attach(root, j, result, o.entities(), o.failures(), keyOwners, path, md, failures));
+    }
+
+    /** What a key of {@code j} is tracked as: a joinWith key, a one-to-many group, or an entity by id. */
+    private static EntityRef ref(Join j, String key) {
+        if (j.custom() != null) return EntityRef.custom(j.name(), key);
+        if (j.many()) return EntityRef.group(j.loaderName(), key);
+        return EntityRef.entity(j.loaderName(), key);
     }
 
     private static boolean usable(Object v) {
@@ -308,10 +317,9 @@ final class EnrichmentExecutor {
             if (o == null || result.failed.contains(e.getKey())) continue;
             if (j.many()) {
                 for (Map<String, Object> c : (List<Map<String, Object>>) e.getValue()) {
-                    if (failures.tracking() && j.child().type() != null && usable(c.get("id"))) {
-                        failures.depend(
-                                o,
-                                new EntityRef(j.child().typeName(), c.get("id").toString()));
+                    Object childId = j.childKey() == null ? null : c.get(j.childKey());
+                    if (failures.tracking() && j.child().type() != null && usable(childId)) {
+                        failures.depend(o, EntityRef.entity(j.child().typeName(), childId.toString()));
                     }
                     children.add(c);
                     childOwners.add(o);

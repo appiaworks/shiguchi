@@ -8,6 +8,7 @@ import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import dev.appiaworks.shiguchi.config.DataLoaderConfig;
 import io.grpc.Metadata;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
@@ -18,17 +19,21 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
+import reactor.util.concurrent.Queues;
 
 class EnrichmentViewTest {
 
     private static final Descriptor ORDER = orderDescriptor();
     private static final Duration COALESCE = Duration.ofSeconds(1);
+    /** A change waits one window to be gathered and one in its root's lane. */
+    private static final Duration PROPAGATE = COALESCE.multipliedBy(2);
 
     /** The backends: orders, customers and regions by id, each load recorded. */
     private final Map<String, Map<String, Object>> orders = new ConcurrentHashMap<>();
@@ -47,14 +52,19 @@ class EnrichmentViewTest {
 
     @BeforeEach
     void setUp() {
-        roots = Sinks.many().unicast().onBackpressureBuffer();
-        rootDeletes = Sinks.many().unicast().onBackpressureBuffer();
-        customerChanges = Sinks.many().unicast().onBackpressureBuffer();
-        regionChanges = Sinks.many().unicast().onBackpressureBuffer();
+        roots = sink();
+        rootDeletes = sink();
+        customerChanges = sink();
+        regionChanges = sink();
         region("r1", "North", 4);
         region("r2", "South", 1);
         customer("c1", "Ada", "r1", 5);
         customer("c2", "Bob", "r2", 1);
+    }
+
+    /** A sink a second view can subscribe after the first one cancels. */
+    private static <T> Sinks.Many<T> sink() {
+        return Sinks.many().multicast().onBackpressureBuffer(Queues.SMALL_BUFFER_SIZE, false);
     }
 
     // ------------------------------------------------------------------ fixture
@@ -87,7 +97,7 @@ class EnrichmentViewTest {
                 .build();
     }
 
-    private void region(String id, String name, long version) {
+    private void region(String id, String name, Object version) {
         regions.put(id, Map.of("id", id, "name", name, "version", version));
     }
 
@@ -95,7 +105,7 @@ class EnrichmentViewTest {
         customers.put(id, Map.of("id", id, "name", name, "regionId", regionId, "version", version));
     }
 
-    private Map<String, Object> order(String id, String customerId, long version) {
+    private Map<String, Object> order(String id, String customerId, Object version) {
         Map<String, Object> order = new LinkedHashMap<>();
         order.put("id", id);
         order.put("customerId", customerId);
@@ -155,11 +165,15 @@ class EnrichmentViewTest {
 
     /** Order -> customer (joinWith) -> region (joinWith): two levels below the root. */
     private EnrichmentPlan plan() {
+        return plan(loader(customers, customerCalls), "id", "title", "version");
+    }
+
+    private EnrichmentPlan plan(BatchLoader customerLoader, String... rootFields) {
         return EnrichmentPlan.of(ORDER)
-                .include("id", "title", "version")
+                .include(rootFields)
                 .joinWith(
                         "customer",
-                        loader(customers, customerCalls),
+                        customerLoader,
                         "customerId",
                         c -> c.include("name", "version")
                                 .joinWith(
@@ -175,8 +189,8 @@ class EnrichmentViewTest {
                 .rootLoader(loader(orders, orderCalls))
                 .roots(roots.asFlux())
                 .rootDeletes(rootDeletes.asFlux())
-                .changes("customer", customerChanges.asFlux())
-                .changes("region", regionChanges.asFlux())
+                .changes(EntityRef.Kind.CUSTOM, "customer", customerChanges.asFlux())
+                .changes(EntityRef.Kind.CUSTOM, "region", regionChanges.asFlux())
                 .index(index)
                 .versionField("Order", "version")
                 .versionField("customer", "version")
@@ -194,10 +208,20 @@ class EnrichmentViewTest {
         return customer == null ? null : (String) ((Map<String, Object>) customer.get("region")).get("name");
     }
 
+    @SuppressWarnings("unchecked")
+    private static String customerName(Enriched e) {
+        Map<String, Object> customer = (Map<String, Object>) e.item().get("customer");
+        return customer == null ? null : (String) customer.get("name");
+    }
+
     private void clearCalls() {
         orderCalls.clear();
         customerCalls.clear();
         regionCalls.clear();
+    }
+
+    private static double count(SimpleMeterRegistry meters, String name) {
+        return meters.get("shiguchi.enrich.view." + name).counter().count();
     }
 
     // ------------------------------------------------------------------ tests
@@ -206,7 +230,7 @@ class EnrichmentViewTest {
     @DisplayName("GIVEN roots built from a region two levels down WHEN the region changes SHOULD refetch and re-enrich"
             + " exactly the roots built from it, with one load per level")
     void GIVEN_regionTwoLevelsDown_WHEN_itChanges_SHOULD_reenrichItsRootsOnly() {
-        EnrichmentView view = view(plan()).build();
+        EnrichmentView view = view(plan()).partitions(1).build();
         List<Enriched> out = new ArrayList<>();
         StepVerifier.withVirtualTime(() -> view.output())
                 .then(() -> emitRoots(order("o1", "c1", 1), order("o2", "c1", 1), order("o3", "c2", 1)))
@@ -220,15 +244,15 @@ class EnrichmentViewTest {
                             .containsExactly("North", "North", "South");
                     out.clear();
                     clearCalls();
-                    region("r1", "Northeast", 7);
+                    region("r1", "Northeast", 7L);
                     regionChanges.tryEmitNext(Change.upsert("r1", regions.get("r1"), 7));
                 })
-                .thenAwait(COALESCE)
+                .thenAwait(PROPAGATE)
                 .expectNextCount(2)
                 .then(() -> {
                     assertThat(out).extracting(Enriched::rootId).containsExactlyInAnyOrder("o1", "o2");
                     assertThat(out).extracting(EnrichmentViewTest::regionName).containsOnly("Northeast");
-                    assertThat(out).extracting(Enriched::version).containsOnly(7L);
+                    assertThat(out).extracting(Enriched::version).containsOnly(1L);
                     assertThat(orderCalls).hasSize(1);
                     assertThat(orderCalls.get(0)).containsExactlyInAnyOrder("o1", "o2");
                     assertThat(customerCalls).hasSize(1);
@@ -239,7 +263,8 @@ class EnrichmentViewTest {
     }
 
     @Test
-    @DisplayName("GIVEN a burst of changes on one entity within the coalescing window SHOULD re-enrich each root once")
+    @DisplayName("GIVEN a burst of changes on one entity within the coalescing window SHOULD re-enrich each root once,"
+            + " and skip a change older than one already applied")
     void GIVEN_burstOfChanges_WHEN_coalesced_SHOULD_reenrichOnce() {
         EnrichmentView view = view(plan()).build();
         StepVerifier.withVirtualTime(() -> view.output())
@@ -251,12 +276,226 @@ class EnrichmentViewTest {
                     for (int v = 10; v < 15; v++)
                         customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1"), v));
                 })
-                .thenAwait(COALESCE)
-                .assertNext(e -> assertThat(e.version()).isEqualTo(14L))
+                .thenAwait(PROPAGATE)
+                .assertNext(e -> assertThat(e.version()).isEqualTo(1L))
+                .expectNoEvent(Duration.ofSeconds(5))
+                .then(() -> {
+                    assertThat(orderCalls).hasSize(1);
+                    customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1"), 3));
+                })
                 .expectNoEvent(Duration.ofSeconds(5))
                 .then(() -> assertThat(orderCalls).hasSize(1))
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN a dependency that changes while its root is being enriched WHEN the result lands SHOULD"
+            + " re-enrich it so the output carries the change")
+    void GIVEN_changeDuringInFlightEnrich_WHEN_resultLands_SHOULD_reflectTheChange() {
+        AtomicBoolean raced = new AtomicBoolean();
+        BatchLoader racing = (keys, md) -> {
+            customerCalls.add(List.copyOf(keys));
+            Map<String, Map<String, Object>> snapshot = new LinkedHashMap<>();
+            for (String k : keys) {
+                Map<String, Object> v = customers.get(k);
+                if (v != null) snapshot.put(k, v);
+            }
+            if (raced.compareAndSet(false, true)) {
+                customer("c1", "Ada Lovelace", "r1", 6);
+                customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1"), 6));
+            }
+            return Mono.just(snapshot);
+        };
+        EnrichmentView view = view(plan(racing, "id", "title", "version")).build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1)))
+                .thenAwait(COALESCE)
+                .assertNext(e -> {
+                    assertThat(e.rootId()).isEqualTo("o1");
+                    assertThat(customerName(e)).isEqualTo("Ada Lovelace");
+                })
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+        assertThat(customerCalls).hasSizeGreaterThanOrEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("GIVEN a root another view deletes while this one re-enriches it WHEN the re-enrich lands SHOULD"
+            + " lose to the tombstone and emit nothing")
+    void GIVEN_crossViewDeleteDuringReenrich_WHEN_itLands_SHOULD_loseToTheTombstone() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        String fp = EnrichmentView.fingerprint(plan());
+        AtomicBoolean deleted = new AtomicBoolean();
+        BatchLoader orderLoader = (keys, md) -> {
+            orderCalls.add(List.copyOf(keys));
+            if (deleted.compareAndSet(false, true)) index.remove(fp, "o1", 5L).block();
+            Map<String, Map<String, Object>> found = new LinkedHashMap<>();
+            for (String k : keys) if (orders.containsKey(k)) found.put(k, orders.get(k));
+            return Mono.just(found);
+        };
+        EnrichmentView view =
+                view(plan()).rootLoader(orderLoader).meterRegistry(meters).build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1)))
+                .thenAwait(COALESCE)
+                .expectNextCount(1)
+                .then(() -> customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1"), 6)))
+                .thenAwait(PROPAGATE)
+                .expectNoEvent(Duration.ofSeconds(5))
+                .then(() -> {
+                    assertThat(orderCalls).hasSize(1);
+                    assertThat(count(meters, "stale")).isEqualTo(1.0);
+                    assertThat(index.rootIds(fp, null, 10).block().ids()).isEmpty();
+                    assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
+                                    .block())
+                            .isZero();
+                })
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN a root deleted on this view while it is re-enriched WHEN both land SHOULD emit the re-enrich"
+            + " and then the delete")
+    void GIVEN_deleteDuringReenrich_WHEN_bothLand_SHOULD_endDeleted() {
+        AtomicBoolean deleted = new AtomicBoolean();
+        BatchLoader orderLoader = (keys, md) -> {
+            if (deleted.compareAndSet(false, true)) rootDeletes.tryEmitNext("o1");
+            Map<String, Map<String, Object>> found = new LinkedHashMap<>();
+            for (String k : keys) if (orders.containsKey(k)) found.put(k, orders.get(k));
+            return Mono.just(found);
+        };
+        EnrichmentView view = view(plan()).rootLoader(orderLoader).build();
+        String fp = view.fingerprint();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1)))
+                .thenAwait(COALESCE)
+                .expectNextCount(1)
+                .then(() -> customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1"), 6)))
+                .thenAwait(PROPAGATE)
+                .assertNext(e -> assertThat(e.ok()).isTrue())
+                .thenAwait(COALESCE)
+                .expectNext(Enriched.deleted("o1", null))
+                .then(() ->
+                        assertThat(index.rootIds(fp, null, 10).block().ids()).isEmpty())
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN bad roots and an index that fails for one root WHEN processed SHOULD skip or fail just those"
+            + " roots and keep the output alive")
+    void GIVEN_badRootsAndIndexError_WHEN_processed_SHOULD_keepOutputAlive() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        DependencyIndex failing = new DependencyIndex() {
+            @Override
+            public Mono<List<Boolean>> replaceAll(String fingerprint, List<Replace> replaces) {
+                for (Replace r : replaces) {
+                    if (r.rootId().equals("bad")) return Mono.error(new IllegalStateException("index down for bad"));
+                }
+                return index.replaceAll(fingerprint, replaces);
+            }
+
+            @Override
+            public Mono<Boolean> remove(String fingerprint, String rootId, Long version) {
+                return index.remove(fingerprint, rootId, version);
+            }
+
+            @Override
+            public Mono<Long> dependentCount(String fingerprint, EntityRef ref) {
+                return index.dependentCount(fingerprint, ref);
+            }
+
+            @Override
+            public Mono<Page> dependents(String fingerprint, EntityRef ref, String cursor, int limit) {
+                return index.dependents(fingerprint, ref, cursor, limit);
+            }
+
+            @Override
+            public Mono<Page> rootIds(String fingerprint, String cursor, int limit) {
+                return index.rootIds(fingerprint, cursor, limit);
+            }
+
+            @Override
+            public Mono<Void> drop(String fingerprint) {
+                return index.drop(fingerprint);
+            }
+
+            @Override
+            public Mono<String> recordFingerprint(String viewName, String fingerprint) {
+                return index.recordFingerprint(viewName, fingerprint);
+            }
+        };
+        EnrichmentView view =
+                view(plan()).index(failing).partitions(1).meterRegistry(meters).build();
+        List<Enriched> out = new ArrayList<>();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> {
+                    roots.tryEmitNext("not a root");
+                    roots.tryEmitNext(Map.of("title", "no id"));
+                    emitRoots(order("o1", "c1", 1), order("bad", "c1", 1));
+                })
+                .thenAwait(COALESCE)
+                .recordWith(() -> out)
+                .expectNextCount(2)
+                .then(() -> {
+                    Enriched good = out.stream()
+                            .filter(e -> e.rootId().equals("o1"))
+                            .findFirst()
+                            .orElseThrow();
+                    Enriched bad = out.stream()
+                            .filter(e -> e.rootId().equals("bad"))
+                            .findFirst()
+                            .orElseThrow();
+                    assertThat(good.ok()).isTrue();
+                    assertThat(bad.failed()).isTrue();
+                    assertThat(bad.failures()).singleElement().isInstanceOf(EnrichmentException.class);
+                    assertThat(count(meters, "invalid.roots")).isEqualTo(2.0);
+                    assertThat(count(meters, "failed.roots")).isEqualTo(1.0);
+                    emitRoots(order("o2", "c2", 1));
+                })
+                .thenAwait(COALESCE)
+                .assertNext(e -> {
+                    assertThat(e.rootId()).isEqualTo("o2");
+                    assertThat(e.ok()).isTrue();
+                })
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN two views on one in-memory index WHEN the older root lands after the newer one SHOULD reject"
+            + " it and keep the newer dependencies")
+    void GIVEN_twoViewsOneIndex_WHEN_olderRootLandsLate_SHOULD_keepTheNewerSet() {
+        Sinks.Many<Object> rootsB = sink();
+        SimpleMeterRegistry metersB = new SimpleMeterRegistry();
+        EnrichmentView a = view(plan()).build();
+        EnrichmentView b =
+                view(plan()).roots(rootsB.asFlux()).meterRegistry(metersB).build();
+        String fp = a.fingerprint();
+        assertThat(b.fingerprint()).isEqualTo(fp);
+
+        StepVerifier.withVirtualTime(() -> a.output())
+                .then(() -> emitRoots(order("o1", "c2", 7)))
+                .thenAwait(COALESCE)
+                .assertNext(e -> assertThat(e.version()).isEqualTo(7L))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+        StepVerifier.withVirtualTime(() -> b.output())
+                .then(() -> rootsB.tryEmitNext(order("o1", "c1", 6)))
+                .thenAwait(COALESCE)
+                .expectNoEvent(Duration.ofSeconds(5))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+
+        assertThat(count(metersB, "stale")).isEqualTo(1.0);
+        assertThat(index.dependents(fp, EntityRef.custom("customer", "c2"), null, 10)
+                        .block()
+                        .ids())
+                .containsExactly("o1");
+        assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1")).block())
+                .isZero();
     }
 
     @Test
@@ -269,28 +508,28 @@ class EnrichmentViewTest {
                 .then(() -> emitRoots(order("o1", "c1", 1)))
                 .thenAwait(COALESCE)
                 .expectNextCount(1)
-                .then(() -> assertThat(index.dependentCount(fp, new EntityRef("customer", "c1"))
+                .then(() -> assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
                                 .block())
                         .isEqualTo(1L))
                 .then(() -> emitRoots(order("o1", "c2", 2)))
                 .thenAwait(COALESCE)
                 .expectNextCount(1)
                 .then(() -> {
-                    assertThat(index.dependentCount(fp, new EntityRef("customer", "c1"))
+                    assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
                                     .block())
                             .isZero();
-                    assertThat(index.dependentCount(fp, new EntityRef("region", "r1"))
+                    assertThat(index.dependentCount(fp, EntityRef.custom("region", "r1"))
                                     .block())
                             .isZero();
-                    assertThat(index.dependentCount(fp, new EntityRef("customer", "c2"))
+                    assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c2"))
                                     .block())
                             .isEqualTo(1L);
-                    assertThat(index.dependentCount(fp, new EntityRef("region", "r2"))
+                    assertThat(index.dependentCount(fp, EntityRef.custom("region", "r2"))
                                     .block())
                             .isEqualTo(1L);
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
-                .thenAwait(COALESCE)
+                .thenAwait(PROPAGATE)
                 .expectNoEvent(Duration.ofSeconds(5))
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
@@ -298,7 +537,7 @@ class EnrichmentViewTest {
 
     @Test
     @DisplayName(
-            "GIVEN a customer delete WHEN propagated SHOULD re-enrich its roots without it, at the delete's version")
+            "GIVEN a customer delete WHEN propagated SHOULD re-enrich its roots without it, at the root's" + " version")
     void GIVEN_customerDeleted_WHEN_propagated_SHOULD_reenrichWithoutIt() {
         EnrichmentView view = view(plan()).build();
         StepVerifier.withVirtualTime(() -> view.output())
@@ -309,11 +548,11 @@ class EnrichmentViewTest {
                     customers.remove("c1");
                     customerChanges.tryEmitNext(Change.delete("c1", 9));
                 })
-                .thenAwait(COALESCE)
+                .thenAwait(PROPAGATE)
                 .assertNext(e -> {
                     assertThat(e.rootId()).isEqualTo("o1");
                     assertThat(e.item().get("customer")).isNull();
-                    assertThat(e.version()).isEqualTo(9L);
+                    assertThat(e.version()).isEqualTo(1L);
                     assertThat(e.deleted()).isFalse();
                 })
                 .thenCancel()
@@ -321,52 +560,72 @@ class EnrichmentViewTest {
     }
 
     @Test
-    @DisplayName("GIVEN a root delete WHEN applied SHOULD emit a tombstone and forget the root's dependencies")
+    @DisplayName("GIVEN a root delete WHEN applied SHOULD emit a tombstone, evict the root's cache entry and forget"
+            + " its dependencies")
     void GIVEN_rootDelete_WHEN_applied_SHOULD_emitTombstoneAndForget() {
-        EnrichmentView view = view(plan()).build();
+        DataLoaderConfig config = new DataLoaderConfig();
+        config.getCache().put("Order", new DataLoaderConfig.TypeCache());
+        DataLoaderCaches caches = new DataLoaderCaches(config);
+        EnrichmentView view = view(plan()).caches(caches).build();
         String fp = view.fingerprint();
         StepVerifier.withVirtualTime(() -> view.output())
                 .then(() -> emitRoots(order("o1", "c1", 1), order("o2", "c1", 1)))
                 .thenAwait(COALESCE)
                 .expectNextCount(2)
-                .then(() -> rootDeletes.tryEmitNext("o1"))
+                .then(() -> {
+                    assertThat(caches.store("Order").get("o1")).isNotNull();
+                    rootDeletes.tryEmitNext("o1");
+                })
+                .thenAwait(COALESCE)
                 .assertNext(e -> {
-                    assertThat(e).isEqualTo(Enriched.deleted("o1"));
+                    assertThat(e).isEqualTo(Enriched.deleted("o1", null));
                     assertThat(e.deleted()).isTrue();
                 })
                 .then(() -> {
-                    assertThat(index.dependentCount(fp, new EntityRef("customer", "c1"))
+                    assertThat(caches.store("Order").get("o1")).isNull();
+                    assertThat(caches.store("Order").get("o2")).isNotNull();
+                    assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
                                     .block())
                             .isEqualTo(1L);
                     assertThat(index.rootIds(fp, null, 10).block().ids()).containsExactly("o2");
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
-                .thenAwait(COALESCE)
+                .thenAwait(PROPAGATE)
                 .assertNext(e -> assertThat(e.rootId()).isEqualTo("o2"))
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
     }
 
     @Test
-    @DisplayName("GIVEN versions on the root and its dependencies WHEN enriched SHOULD carry the highest of them")
-    void GIVEN_versionsAtEveryLevel_WHEN_enriched_SHOULD_carryTheMax() {
+    @DisplayName("GIVEN versions on the root and its dependencies WHEN enriched SHOULD carry the root's version, and"
+            + " fold in dependency timestamps only for a timestamp root")
+    void GIVEN_versionsAtEveryLevel_WHEN_enriched_SHOULD_carryTheRootVersion() {
         EnrichmentView view = view(plan()).build();
+        List<Enriched> out = new ArrayList<>();
         StepVerifier.withVirtualTime(() -> view.output())
-                // order 3, customer c1 5, region r1 4
+                // order 3, customer c1 5, region r1 4: the root's wins
                 .then(() -> emitRoots(order("o1", "c1", 3)))
                 .thenAwait(COALESCE)
-                .assertNext(e -> assertThat(e.version()).isEqualTo(5L))
-                // order 8 beats them
+                .assertNext(e -> assertThat(e.version()).isEqualTo(3L))
                 .then(() -> emitRoots(order("o1", "c1", 8)))
                 .thenAwait(COALESCE)
                 .assertNext(e -> assertThat(e.version()).isEqualTo(8L))
-                // a region change with an RFC 3339 version
+                .then(() -> emitRoots(order("o2", "c1", "2026-11-28T09:00:00Z")))
+                .thenAwait(COALESCE)
+                .assertNext(e -> assertThat(e.version()).isEqualTo(1_795_856_400_000L))
+                // a region change with an RFC 3339 version: folds into o2 only
                 .then(() -> {
-                    regions.put("r1", Map.of("id", "r1", "name", "North", "version", "2026-11-28T10:00:00Z"));
+                    region("r1", "North", "2026-11-28T10:00:00Z");
                     regionChanges.tryEmitNext(Change.upsert("r1", regions.get("r1")));
                 })
-                .thenAwait(COALESCE)
-                .assertNext(e -> assertThat(e.version()).isEqualTo(1_795_860_000_000L))
+                .thenAwait(PROPAGATE)
+                .recordWith(() -> out)
+                .expectNextCount(2)
+                .then(() -> {
+                    Map<String, Long> versions = new LinkedHashMap<>();
+                    for (Enriched e : out) versions.put(e.rootId(), e.version());
+                    assertThat(versions).containsOnly(Map.entry("o1", 8L), Map.entry("o2", 1_795_860_000_000L));
+                })
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
     }
@@ -387,11 +646,11 @@ class EnrichmentViewTest {
                     clearCalls();
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
-                .thenAwait(COALESCE)
+                .thenAwait(PROPAGATE)
                 .expectNoEvent(Duration.ofSeconds(5))
                 .then(() -> {
                     assertThat(overflows)
-                            .containsExactly(new EnrichmentView.Overflow(new EntityRef("customer", "c1"), 3));
+                            .containsExactly(new EnrichmentView.Overflow(EntityRef.custom("customer", "c1"), 3));
                     assertThat(orderCalls).isEmpty();
                     assertThat(meters.get("shiguchi.enrich.view.overflow")
                                     .counter()
@@ -407,11 +666,12 @@ class EnrichmentViewTest {
     }
 
     @Test
-    @DisplayName(
-            "GIVEN a root the root loader no longer finds WHEN a change re-enriches it SHOULD skip it and count it")
+    @DisplayName("GIVEN a root the root loader no longer finds WHEN a change re-enriches it SHOULD skip it, count it"
+            + " and drop it from the index")
     void GIVEN_rootGoneFromLoader_WHEN_reenriched_SHOULD_skipAndCount() {
         SimpleMeterRegistry meters = new SimpleMeterRegistry();
         EnrichmentView view = view(plan()).meterRegistry(meters).build();
+        String fp = view.fingerprint();
         StepVerifier.withVirtualTime(() -> view.output())
                 .then(() -> emitRoots(order("o1", "c1", 1), order("o2", "c1", 1)))
                 .thenAwait(COALESCE)
@@ -420,20 +680,20 @@ class EnrichmentViewTest {
                     orders.remove("o2");
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
-                .thenAwait(COALESCE)
+                .thenAwait(PROPAGATE)
                 .assertNext(e -> assertThat(e.rootId()).isEqualTo("o1"))
                 .expectNoEvent(Duration.ofSeconds(5))
-                .then(() -> assertThat(meters.get("shiguchi.enrich.view.missing.roots")
-                                .counter()
-                                .count())
-                        .isEqualTo(1.0))
+                .then(() -> {
+                    assertThat(count(meters, "missing.roots")).isEqualTo(1.0);
+                    assertThat(index.rootIds(fp, null, 10).block().ids()).containsExactly("o1");
+                })
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
     }
 
     @Test
     @DisplayName("GIVEN roots indexed under a previous plan WHEN reenrichFrom runs SHOULD re-enrich them under the new"
-            + " plan and move their entries to the new fingerprint")
+            + " plan on the output and move their entries to the new fingerprint")
     void GIVEN_previousPlan_WHEN_reenrichFrom_SHOULD_migrate() {
         EnrichmentView oldView = view(plan()).build();
         StepVerifier.withVirtualTime(() -> oldView.output())
@@ -447,22 +707,36 @@ class EnrichmentViewTest {
                 .include("id", "version")
                 .joinWith("customer", loader(customers, customerCalls), "customerId", c -> c.include("name"))
                 .build();
-        EnrichmentView newView = view(newPlan).pageSize(2).build();
+        EnrichmentView newView = EnrichmentView.builder(enricher(), newPlan)
+                .rootLoader(loader(orders, orderCalls))
+                .index(index)
+                .coalesce(COALESCE)
+                .partitions(1)
+                .pageSize(2)
+                .build();
         assertThat(newView.fingerprint()).isNotEqualTo(oldView.fingerprint());
         clearCalls();
 
-        List<Enriched> out =
-                newView.reenrichFrom(oldView.fingerprint()).collectList().block(Duration.ofSeconds(10));
+        List<Long> queued = new CopyOnWriteArrayList<>();
+        List<Enriched> out = new ArrayList<>();
+        StepVerifier.withVirtualTime(() -> newView.output())
+                .then(() -> newView.reenrichFrom(oldView.fingerprint()).subscribe(queued::add))
+                .thenAwait(Duration.ofSeconds(10))
+                .recordWith(() -> out)
+                .expectNextCount(3)
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
 
+        assertThat(queued).containsExactly(3L);
         assertThat(out).extracting(Enriched::rootId).containsExactly("o1", "o2", "o3");
         assertThat(out.get(0).item()).containsOnlyKeys("id", "version", "customer");
         assertThat(orderCalls).containsExactly(List.of("o1", "o2"), List.of("o3"));
         assertThat(index.rootIds(oldView.fingerprint(), null, 10).block().ids()).isEmpty();
-        assertThat(index.dependentCount(oldView.fingerprint(), new EntityRef("region", "r1"))
+        assertThat(index.dependentCount(oldView.fingerprint(), EntityRef.custom("region", "r1"))
                         .block())
                 .isZero();
         assertThat(index.rootIds(newView.fingerprint(), null, 10).block().ids()).containsExactly("o1", "o2", "o3");
-        assertThat(index.dependentCount(newView.fingerprint(), new EntityRef("customer", "c1"))
+        assertThat(index.dependentCount(newView.fingerprint(), EntityRef.custom("customer", "c1"))
                         .block())
                 .isEqualTo(2L);
     }
@@ -479,7 +753,7 @@ class EnrichmentViewTest {
         EnrichmentView view = EnrichmentView.builder(enricher(), plan())
                 .rootStore(store)
                 .roots(roots.asFlux())
-                .changes("customer", customerChanges.asFlux())
+                .changes(EntityRef.Kind.CUSTOM, "customer", customerChanges.asFlux())
                 .coalesce(COALESCE)
                 .build();
         StepVerifier.withVirtualTime(() -> view.output())
@@ -490,18 +764,20 @@ class EnrichmentViewTest {
                     assertThat(store.get(List.of("o9")).block()).containsKey("o9");
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
-                .thenAwait(COALESCE)
+                .thenAwait(PROPAGATE)
                 .assertNext(e -> assertThat(e.item()).containsEntry("title", "T"))
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
     }
 
     @Test
-    @DisplayName(
-            "GIVEN plans WHEN fingerprinted SHOULD be stable per plan, ignore dependency tracking, and differ across plans")
+    @DisplayName("GIVEN plans WHEN fingerprinted SHOULD be stable per join shape, ignore kept fields and dependency"
+            + " tracking, and differ across shapes")
     void GIVEN_plans_WHEN_fingerprinted_SHOULD_beStable() {
         String fp = EnrichmentView.fingerprint(plan());
         assertThat(fp).hasSize(16).isEqualTo(EnrichmentView.fingerprint(plan().withDependencies()));
+        assertThat(EnrichmentView.fingerprint(plan(loader(customers, customerCalls), "id")))
+                .isEqualTo(fp);
         assertThat(EnrichmentView.fingerprint(
                         EnrichmentPlan.of(ORDER).include("id").build()))
                 .isNotEqualTo(fp);
@@ -521,9 +797,10 @@ class EnrichmentViewTest {
     @Test
     @DisplayName("GIVEN an in-memory index WHEN paged SHOULD page in id order by cursor")
     void GIVEN_inMemoryIndex_WHEN_paged_SHOULD_pageByCursor() {
-        EntityRef ref = new EntityRef("customer", "c1");
+        EntityRef ref = EntityRef.custom("customer", "c1");
         for (String id : List.of("b", "a", "d", "c", "e"))
-            index.replace("fp", id, Set.of(ref)).block();
+            index.replaceAll("fp", List.of(new DependencyIndex.Replace(id, null, Set.of(ref), true)))
+                    .block();
         DependencyIndex.Page first = index.dependents("fp", ref, null, 2).block();
         assertThat(first.ids()).containsExactly("a", "b");
         DependencyIndex.Page second =
@@ -534,5 +811,27 @@ class EnrichmentViewTest {
         assertThat(third.ids()).containsExactly("e");
         assertThat(third.next()).isNull();
         assertThat(index.rootIds("other", null, 2).block().ids()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN an in-memory index WHEN a removed root's late re-enrich lands SHOULD reject it until a newer"
+            + " upsert revives it")
+    void GIVEN_inMemoryTombstone_WHEN_lateReenrich_SHOULD_rejectUntilRevived() {
+        EntityRef ref = EntityRef.custom("customer", "c1");
+        index.replaceAll("fp", List.of(new DependencyIndex.Replace("o1", 3L, Set.of(ref), true)))
+                .block();
+        assertThat(index.remove("fp", "o1", 5L).block()).isTrue();
+
+        assertThat(index.replaceAll("fp", List.of(new DependencyIndex.Replace("o1", null, Set.of(ref), false)))
+                        .block())
+                .containsExactly(false);
+        assertThat(index.replaceAll("fp", List.of(new DependencyIndex.Replace("o1", 4L, Set.of(ref), true)))
+                        .block())
+                .containsExactly(false);
+        assertThat(index.remove("fp", "o1", 4L).block()).isFalse();
+        assertThat(index.replaceAll("fp", List.of(new DependencyIndex.Replace("o1", 6L, Set.of(ref), true)))
+                        .block())
+                .containsExactly(true);
+        assertThat(index.rootIds("fp", null, 10).block().ids()).containsExactly("o1");
     }
 }

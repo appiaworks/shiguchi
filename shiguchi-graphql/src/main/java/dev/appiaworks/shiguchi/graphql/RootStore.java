@@ -3,6 +3,7 @@ package dev.appiaworks.shiguchi.graphql;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import java.util.List;
 import java.util.Map;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -16,6 +17,16 @@ public interface RootStore {
 
     /** Keeps {@code root}, a JSON-shaped map, as the latest copy of {@code rootId}. */
     Mono<Void> put(String rootId, Map<String, Object> root);
+
+    /**
+     * Keeps every root of {@code roots}, keyed by root id, as {@link #put} does; one round trip
+     * where the store allows it. By default, the puts one after another.
+     */
+    default Mono<Void> putAll(Map<String, Map<String, Object>> roots) {
+        return Flux.fromIterable(roots.entrySet())
+                .concatMap(e -> put(e.getKey(), e.getValue()))
+                .then();
+    }
 
     /** The stored roots among {@code rootIds}; ids never stored, or removed, are absent. */
     Mono<Map<String, Map<String, Object>>> get(List<String> rootIds);

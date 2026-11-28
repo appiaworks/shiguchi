@@ -20,11 +20,11 @@ import java.util.Set;
 @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "1.0.0")
 public record EnrichResult(
         List<Map<String, Object>> items,
-        Map<Integer, List<Throwable>> failures,
+        Map<Integer, List<EnrichmentException>> failures,
         Map<Integer, Set<EntityRef>> dependencies) {
 
     /** A result without dependencies. */
-    public EnrichResult(List<Map<String, Object>> items, Map<Integer, List<Throwable>> failures) {
+    public EnrichResult(List<Map<String, Object>> items, Map<Integer, List<EnrichmentException>> failures) {
         this(items, failures, Map.of());
     }
 

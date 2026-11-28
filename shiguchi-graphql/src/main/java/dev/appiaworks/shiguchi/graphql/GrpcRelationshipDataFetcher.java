@@ -71,8 +71,8 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
     /**
      * @param idList the id field is {@code repeated}: the value is a list with one entity per id, in
      *     order; ids the backend did not return are dropped, a missing or empty list gives {@code []}.
-     *     Under NULL a failed id is dropped too, but a list whose every id failed gives null. Blank ids
-     *     are skipped.
+     *     Under NULL a list with any failed id gives null, so a partial list never reads as complete
+     *     (the enricher does the same). Blank ids are skipped.
      */
     public GrpcRelationshipDataFetcher(
             String idFieldJsonName,
@@ -91,7 +91,7 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
 
     private final boolean idList;
 
-    /** An idList entry whose load failed: dropped, unlike a missing one it counts toward "all failed". */
+    /** An idList entry whose load failed: unlike a missing one, it nulls the whole list. */
     private static final Object FAILED = new Object();
 
     /** A blank string id is no id: an unset proto3 string field. */
@@ -183,8 +183,8 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
                 if (value == FAILED) failed++;
                 else if (value != null) resolved.add(value);
             }
-            // Every id failed: null, not [], so the failure does not read as an empty list.
-            return failed == loads.size() ? null : resolved;
+            // Any id failed: null, so a partial list does not read as the complete one.
+            return failed > 0 ? null : resolved;
         });
     }
 }
