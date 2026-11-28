@@ -4,6 +4,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import io.grpc.Metadata;
 import java.util.List;
+import java.util.Optional;
 import reactor.core.publisher.Mono;
 
 /**
@@ -47,4 +48,13 @@ public interface Enricher {
 
     /** A plan from a GraphQL selection set, such as {@code "{ id books { title } }"}; see {@link EnrichmentPlan#fromSelection}. */
     EnrichmentPlan fromSelection(String typeName, String selection);
+
+    /**
+     * The batch loader of the type named {@code typeName}, through the same chunking and per-type
+     * cache as {@link #enrich}; empty when no relationship declares a loader for it. {@link
+     * EnrichmentView} refetches roots through it.
+     */
+    default Optional<BatchLoader> loader(String typeName) {
+        return Optional.empty();
+    }
 }

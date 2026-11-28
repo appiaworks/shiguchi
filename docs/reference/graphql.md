@@ -325,10 +325,18 @@ none`). See the [enrichment guide](../guides/enrichment.md).
 | `EnrichResult` | `items()` in input order, `failures()` by input index, `dependencies()` by input index (`EntityRef` set) |
 | `EnrichmentException` | one failure: join `path()`, `key()`, cause |
 | `DataLoaderCaches` | `put`, `evict`, `evictAll`, `isCached` on the per-type entity caches (both providers) |
+| `EnrichmentView` | `builder(enricher, plan)`: `roots`, `rootDeletes`, `changes(type, flux)`, `rootLoader`, `rootStore`, `index`, `caches`, `versionField(type, field)`, `idField`, `coalesce` (1 s), `pageSize` (500), `maxFanOut` (100 000), `reenrichPerSecond` (1 000), `metadata`, `meterRegistry`, `fingerprint`; then `output()`, `overflow()`, `reenrichAll()`, `reenrichFrom(fingerprint)` |
+| `Change` | `upsert(id, entity[, version])`, `delete(id[, version])` for one related entity |
+| `Enriched` | `rootId()`, `item()`, `version()`, `failures()`, `deleted()` (a tombstone) |
+| `DependencyIndex` | SPI: root -> `EntityRef` set and its reverse, per plan fingerprint, paged by cursor; `InMemoryDependencyIndex` (default), `RedisDependencyIndex` |
+| `RootStore` | the roots kept for refetching when no loader serves the root type; `InMemoryRootStore`, `RedisRootStore` |
 
 Meters: Caffeine cache metrics per cached type (`cache.gets`, `cache.puts`, `cache.evictions`, ... with
 `cache=shiguchi-<TypeName>`), the same through Boot's `CacheMetricsRegistrar` under `SPRING`, and
 `shiguchi.graphql.dataloader.cache.refresh` (tags `type`, `outcome` = `success`/`failure`) per refreshed entity.
+An `EnrichmentView` given a `meterRegistry` records `shiguchi.enrich.view.fanout` (roots per changed
+entity), `shiguchi.enrich.view.overflow` (changes past `maxFanOut`) and
+`shiguchi.enrich.view.missing.roots` (roots the root loader no longer returned).
 
 ### Introspection
 

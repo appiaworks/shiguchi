@@ -8,6 +8,7 @@ import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import io.grpc.Metadata;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import reactor.core.publisher.Mono;
 
 /**
@@ -23,8 +24,10 @@ public class GraphQlEnricher implements Enricher {
     private final GraphQlSchemaBuilder schema;
     private final GrpcRouteRegistry registry;
     private final EnrichmentExecutor executor;
+    private final BatchLoaderPipeline pipeline;
 
     public GraphQlEnricher(BatchLoaderPipeline pipeline, GraphQlSchemaBuilder schema, GrpcRouteRegistry registry) {
+        this.pipeline = pipeline;
         this.schema = schema;
         this.registry = registry;
         this.executor = new EnrichmentExecutor(EnrichmentExecutor.Loaders.of(pipeline));
@@ -55,6 +58,12 @@ public class GraphQlEnricher implements Enricher {
     @Override
     public EnrichmentPlan fromSelection(String typeName, String selection) {
         return EnrichmentPlan.fromSelection(plan(typeName), selection);
+    }
+
+    @Override
+    public Optional<BatchLoader> loader(String typeName) {
+        if (!pipeline.has(typeName)) return Optional.empty();
+        return Optional.of((keys, metadata) -> pipeline.load(typeName, keys, metadata));
     }
 
     /** The message type the schema names {@code simpleName}, from the services as they are loaded now. */

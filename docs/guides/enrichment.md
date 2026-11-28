@@ -282,6 +282,60 @@ the GraphQL type name, the name `DataLoaderCaches` uses. For a one-to-many join 
 (`Book#by:authorId`) with the parent key as `id`, and for a `joinWith` join it is the join's name.
 Tracking costs a set per item, so it is off by default.
 
+## An enrichment view
+
+When the sink cannot run a query over `deps` (a cache, a topic, a store without update-by-query),
+`EnrichmentView` (EXPERIMENTAL) keeps the dependency index itself and re-emits the affected roots. It
+takes a stream of roots, optional root deletes, and a stream of `Change`s per related type, and gives
+one `Flux<Enriched>`:
+
+```java
+EnrichmentView view = EnrichmentView.builder(enricher, plan)
+        .roots(orders)                                  // Flux of messages or maps, each with an id
+        .rootDeletes(deletedOrderIds)                   // Flux<String>
+        .changes("Customer", customerChanges)           // Flux<Change>: upsert(id, entity[, version]) or delete(id[, version])
+        .changes("Region", regionChanges)
+        .versionField("ShopOrder", "updated_at")        // optional: numbers or RFC 3339 timestamps
+        .versionField("Customer", "version")
+        .index(new RedisDependencyIndex(redis))         // default: in memory
+        .build();
+
+view.output().subscribe(e -> {
+    if (e.deleted()) sink.delete(e.rootId());
+    else sink.upsert(e.rootId(), e.item(), e.version());   // e.failures() lists what could not be joined
+});
+view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline", o.ref(), o.dependents()));
+```
+
+- **Roots** are enriched in batches (`pageSize`, default 500, or every `coalesce`, default 1 s) and
+  each root's dependencies replace its previous ones in the index. A root without an id field
+  (`idField`, default `id`) fails the stream.
+- **Changes** update the DataLoader cache first (`put` for an upsert, `evict` for a delete). Changes
+  that arrive within one `coalesce` window are merged per entity, keeping the highest version, so a
+  burst on one customer re-enriches each of its roots once. The roots built from the entity, at any
+  depth, are refetched and enriched again, page by page.
+- **Refetching a root** goes through, in this order: `rootLoader(BatchLoader)`, the `Enricher`'s
+  loader for the plan's root type (a type with a GraphQL batch loader), or a `RootStore`
+  (`InMemoryRootStore`, `RedisRootStore`) that keeps every ingested root. With none of them `build()`
+  fails. A root the loader no longer returns is skipped and counted.
+- **Versions.** `Enriched.version()` is the highest version among the root and every entity it was
+  built from, and at least the version of the change that triggered it, so a sink can drop an older
+  write that arrives late. Version fields have to be in the plan's `include`s. Use the type name, or
+  the join name for a `joinWith` join.
+- **Fan-out.** An entity that more than `maxFanOut` roots (default 100 000) were built from is not
+  re-enriched inline: the view emits an `Overflow` on `overflow()` and moves on.
+- **Tombstones.** A root delete removes the root from the index and the store and emits
+  `Enriched.deleted(rootId)`.
+- **Changing the plan.** The index is kept per plan fingerprint (`fingerprint()`, a hash of the plan;
+  `fingerprint(String)` sets your own). After a deploy with a new plan, `reenrichFrom(oldFingerprint)`
+  re-enriches every root indexed under the old plan and removes the old entries, at most
+  `reenrichPerSecond` (default 1 000); `reenrichAll()` does the same under the current plan.
+
+`RedisDependencyIndex` lets several instances share the index. Its updates are not atomic, so give
+each root to one instance at a time, for example by partitioning the topic by root id. `EntityRef`
+types follow the dependency rules above: the type name, the loader name for a one-to-many join, the
+join name for `joinWith`.
+
 ## Performance
 
 `EnrichmentBenchmark` in `shiguchi-benchmarks` runs the plan above next to the GraphQL query with the
