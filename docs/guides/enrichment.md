@@ -42,7 +42,9 @@ EnrichmentPlan plan = enricher.plan("ShopOrder")      // the message type, as na
 - `build()` checks every field and relationship against the descriptors and throws
   `IllegalArgumentException` listing the known names when one does not exist, so a typo fails at
   startup, not on the first batch.
-- A plan is immutable and thread-safe: build it once and use it for every batch.
+- A plan is immutable and thread-safe: build it once and use it for every batch. It is fixed when it
+  is built: a schema reload or a new relationship does not change a plan you already hold, so build a
+  new one to pick them up.
 - `maxBatch(n)` narrows `shiguchi.graphql.data-loader.max-batch-size` for this plan's calls; it never
   widens it.
 - `onMissingKey(FAIL)` reports a record whose join key is unset (absent, null, or a blank string) as a
@@ -122,11 +124,22 @@ tenant, a trace context, credentials.
 
 ```java
 Metadata md = new Metadata();
-md.put(Metadata.Key.of("x-tenant", Metadata.ASCII_STRING_MARSHALLER), record.headers().lastHeader("tenant"));
+Header tenant = record.headers().lastHeader("tenant");          // org.apache.kafka.common.header.Header
+if (tenant != null) {
+    md.put(Metadata.Key.of("x-tenant", Metadata.ASCII_STRING_MARSHALLER),
+            new String(tenant.value(), StandardCharsets.UTF_8));
+}
 enricher.enrich(plan, values, md);
 ```
 
 A background cache refresh triggered by the batch uses the same metadata.
+
+> **No caller, no route checks.** The `Enricher` calls the backends directly with the metadata you
+> give it. The GraphQL endpoint's route authorization does not run, and neither does an
+> `UpstreamCredentialSource`, so no per-caller credentials are added: put whatever the backend needs
+> (a service token, a tenant) in the metadata yourself. The caches are keyed by id alone, so an entity
+> loaded for one tenant is served to every tenant that asks for that id; when a backend answers
+> differently per tenant, use one cache per tenant or put the tenant in the key.
 
 ### Per-item errors
 
@@ -137,11 +150,11 @@ written and only the affected records go to a dead-letter topic:
 ```java
 EnrichResult r = enricher.enrich(plan, values).block();
 for (int i = 0; i < r.items().size(); i++) {
-    List<Throwable> errors = r.failures().get(i);
+    List<EnrichmentException> errors = r.failures().get(i);
     if (errors == null) {
         index(r.items().get(i));
     } else {
-        EnrichmentException e = (EnrichmentException) errors.get(0);
+        EnrichmentException e = errors.get(0);
         deadLetter(records.get(i), e.path() + " key=" + e.key() + ": " + e.getCause());
     }
 }
@@ -152,6 +165,16 @@ Each failure is an `EnrichmentException` with the join path (`ShopOrder.customer
 call. A key the backend did not return is not a failure: the join is `null`, as in GraphQL. The map is
 not capped: 10 000 records with one bad key give exactly the records with that key. `r.ok()` is true
 when nothing failed.
+
+Sort the failures before dead-lettering. `Status.fromThrowable(e).getCode()` finds the gRPC status in
+the cause chain: `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED` and `ABORTED` mean the backend
+is in trouble, not that the record is bad, so retry the batch instead of dead-lettering it, or an
+outage empties the topic into the DLQ. The Kafka and Flink samples do this.
+
+An id-list join (`repeated string author_ids`) with one failed id is `null`, not a list with the
+failed author left out, so a partial list never reads as complete; the failure is listed. The GraphQL
+endpoint does the same under `on-error: NULL`. An item with no list at all joins `[]`, also under
+`onMissingKey(FAIL)`: an empty list is not a missing key.
 
 ## Caching across batches
 
@@ -232,6 +255,7 @@ while (running) {
     if (batch.isEmpty()) continue;
     List<Map<String, Object>> values = parse(batch);
     EnrichResult r = enricher.enrich(plan, values).block(Duration.ofMinutes(2));
+    if (anyTransient(r.failures())) throw retryBatch(); // backend down: seek back, nothing written
     bulk(r.items(), r.failures().keySet());     // every record that enriched cleanly
     deadLetter(batch, r.failures());            // the others, with their errors
     consumer.commitSync();                      // after the write: at-least-once
@@ -272,15 +296,27 @@ EnrichmentPlan plan = enricher.plan("ShopOrder")
 
 EnrichResult r = enricher.enrich(plan, values).block();
 Set<EntityRef> deps = r.dependencies().get(0);
-// [EntityRef[type=Customer, id=cust-2], EntityRef[type=Region, id=region-3]]
+// [ENTITY:Customer/cust-2, ENTITY:Region/region-3]
 ```
 
 Store them with the document (a `deps` keyword field such as `Customer:cust-2`) and a change to one
 entity becomes a query: in the sample, an `author-updates` record puts the new author in the cache and
-runs one OpenSearch `_update_by_query` over the documents whose `deps` contain it. `EntityRef.type` is
-the GraphQL type name, the name `DataLoaderCaches` uses. For a one-to-many join it is the loader name
-(`Book#by:authorId`) with the parent key as `id`, and for a `joinWith` join it is the join's name.
+runs one OpenSearch `_update_by_query` over the documents whose `deps` contain it. An `EntityRef` has a
+`kind()`, a `name()` and an `id()`:
+
+- `ENTITY` (`EntityRef.entity(type, id)`): one entity; the name is the GraphQL type name, the name
+  `DataLoaderCaches` uses.
+- `GROUP` (`EntityRef.group(loaderName, parentKey)`): the children of a one-to-many join under one
+  parent; the name is the loader name (`Book#by:authorId`), the id the parent key. The children
+  themselves are listed as `ENTITY` too.
+- `CUSTOM` (`EntityRef.custom(joinName, key)`): a key of a `joinWith` loader.
+
 Tracking costs a set per item, so it is off by default.
+
+An `_update_by_query` races the batches still in flight: a batch that loaded the old entity before
+the cache was updated, and whose write lands after the update, writes the old value back. Run the
+update again once the longest batch time has passed, or route a root and its entities' changes through
+one consumer in order.
 
 ## An enrichment view
 
@@ -301,41 +337,71 @@ EnrichmentView view = EnrichmentView.builder(enricher, plan)
         .build();
 
 view.output().subscribe(e -> {
-    if (e.deleted()) sink.delete(e.rootId());
-    else sink.upsert(e.rootId(), e.item(), e.version());   // e.failures() lists what could not be joined
+    if (e.failed()) deadLetter(e.rootId(), e.failures());      // gave up on this root after retrying
+    else if (e.deleted()) sink.delete(e.rootId(), e.version());
+    else sink.upsert(e.rootId(), e.item(), e.version());       // e.failures() lists what could not be joined
 });
 view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline", o.ref(), o.dependents()));
 ```
 
 - **Roots** are enriched in batches (`pageSize`, default 500, or every `coalesce`, default 1 s) and
-  each root's dependencies replace its previous ones in the index. A root without an id field
-  (`idField`, default `id`) fails the stream.
+  each root's dependencies replace its previous ones in the index. A root that is not a message of the
+  plan's type, or has no id field (`idField`, default `id`), is skipped and counted.
 - **Changes** update the DataLoader cache first (`put` for an upsert, `evict` for a delete). Changes
   that arrive within one `coalesce` window are merged per entity, keeping the highest version, so a
-  burst on one customer re-enriches each of its roots once. The roots built from the entity, at any
-  depth, are refetched and enriched again, page by page.
+  burst on one customer re-enriches each of its roots once; a change older than one already applied
+  to the entity is skipped. The roots built from the entity, at any depth, are refetched and enriched
+  again, page by page. A change is gathered for one `coalesce` window and its roots for another, so it
+  reaches the output after up to about two windows plus the enrichment.
+- **Other change kinds.** `changes("Customer", ...)` names an `ENTITY` type. For the children of a
+  one-to-many join use `changes(EntityRef.Kind.GROUP, "Book#by:authorId", ...)` (a change's id is the
+  parent key, sent when a child is added or removed), and for a `joinWith` join
+  `changes(EntityRef.Kind.CUSTOM, "stock", ...)`.
+- **Ordering.** Everything that touches one root (its upserts, its delete, the re-enriches changes
+  cause) runs in order on one of `partitions` lanes (default 16) keyed by the root id. A change that
+  lands while the root is being enriched makes the view enrich it again when the first enrichment
+  completes.
+- **Failures.** A failing batch is retried (`retry(maxRetries, minBackoff)`, default 3 times from
+  100 ms); when it keeps failing, its roots are tried one by one, and a root that still fails comes out
+  as `Enriched.failed`, with `failures()` saying why, for a dead-letter queue. The output does not
+  terminate on a bad root or a backend outage.
 - **Refetching a root** goes through, in this order: `rootLoader(BatchLoader)`, the `Enricher`'s
   loader for the plan's root type (a type with a GraphQL batch loader), or a `RootStore`
   (`InMemoryRootStore`, `RedisRootStore`) that keeps every ingested root. With none of them `build()`
   fails. A root the loader no longer returns is skipped and counted.
-- **Versions.** `Enriched.version()` is the highest version among the root and every entity it was
-  built from, and at least the version of the change that triggered it, so a sink can drop an older
-  write that arrives late. A version field is named by its JSON name (`updatedAt`, not
-  `updated_at`) and has to be in the plan's `include`s. Key it by the type name, or the join name for
-  a `joinWith` join.
+- **Versions.** `Enriched.version()` is the root's version field, else the version of the root change
+  behind it, so write with an external version (`version_type=external_gte` in OpenSearch) and an
+  older result that arrives late is dropped. A dependency's version is folded in (the latest wins)
+  only when it and the root's are both RFC 3339 timestamps: two clocks of one kind. A counter on a
+  customer is never compared with a timestamp on an order. The root's version also orders the index
+  writes, so a stale result never replaces a newer one. A version field is named by its JSON or proto
+  name and has to be in the plan's `include`s. Key it by the type name, or the join name for a
+  `joinWith` join.
 - **Fan-out.** An entity that more than `maxFanOut` roots (default 100 000) were built from is not
   re-enriched inline: the view emits an `Overflow` on `overflow()` and moves on.
-- **Tombstones.** A root delete removes the root from the index and the store and emits
-  `Enriched.deleted(rootId)`.
-- **Changing the plan.** The index is kept per plan fingerprint (`fingerprint()`, a hash of the plan;
-  `fingerprint(String)` sets your own). After a deploy with a new plan, `reenrichFrom(oldFingerprint)`
-  re-enriches every root indexed under the old plan and removes the old entries, at most
-  `reenrichPerSecond` (default 1 000); `reenrichAll()` does the same under the current plan.
+- **Deletes.** A root delete (`rootDeletes`, or a `Change.delete(id, version)` on `rootChanges`)
+  removes the root from the index and the store and emits `Enriched.deleted(rootId, version)`. It
+  leaves a tombstone, so a re-enrich of the same root that lands after the delete, or a write at an
+  older version, is rejected instead of bringing the root back. Only a newer upsert revives it.
+  Tombstones expire after 24 hours by default (`new InMemoryDependencyIndex(ttl)`,
+  `new RedisDependencyIndex(redis, prefix, ttl)`): keep that longer than a delete can race a
+  re-enrich.
+- **Changing the plan.** The index is kept per plan fingerprint (`fingerprint()`, a hash of the
+  plan's joins; adding a kept field does not change it). With `name("orders")`, the view records its
+  fingerprint under that name when `output()` is subscribed, and when the recorded one differs, it
+  re-enriches every root of the previous plan under the new one and drops the old entries.
+  `reenrichFrom(oldFingerprint)` does the same by hand, and `reenrichAll()` re-enriches every root
+  under the current plan. Both pace themselves at `reenrichPerSecond` (default 1 000), send the
+  results to `output()`, and return the number of roots queued.
+- **No caller.** The view's loads run with its `metadata(...)`, not a caller's, so like the
+  `Enricher` they skip the route authorization and the per-caller upstream credentials. The plan is
+  fixed when the view is built.
 
-`RedisDependencyIndex` lets several instances share the index. Its updates are not atomic, so give
-each root to one instance at a time, for example by partitioning the topic by root id. `EntityRef`
-types follow the dependency rules above: the type name, the loader name for a one-to-many join, the
-join name for `joinWith`.
+`RedisDependencyIndex` and `RedisRootStore` let several instances share the index and the stored
+roots. Each replace or remove of one root is one Lua script, atomic and version-conditional, so two
+instances, or two views on the same plan, can write the same root without losing the newer result.
+Give each view its own `RedisRootStore` name. On Redis Cluster, all of one plan's index keys share a
+hash tag, so they live in one slot, on one shard.
 
 ## Performance
 
