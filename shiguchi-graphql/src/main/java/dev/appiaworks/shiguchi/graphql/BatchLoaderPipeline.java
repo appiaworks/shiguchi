@@ -182,6 +182,33 @@ public class BatchLoaderPipeline {
     }
 
     /**
+     * As {@link #loadOutcome(String, Collection, Metadata)}, at most {@code chunkSize} ids per backend
+     * call for this load (an enrichment plan's {@code maxBatch}). The configured size still caps it
+     * when it is smaller; the cache, shared with every other caller, still runs first. 0 = the
+     * configured size.
+     */
+    Mono<BatchOutcome> loadOutcome(String type, Collection<String> keys, Metadata metadata, int chunkSize) {
+        Mono<BatchOutcome> load = loadOutcome(type, keys, metadata);
+        return chunkSize > 0 ? load.contextWrite(ctx -> ctx.put(CHUNK_SIZE, chunkSize)) : load;
+    }
+
+    /** As {@link #loadGrouped(String, Collection, Metadata)}, at most {@code chunkSize} parent ids per call. */
+    Mono<GroupedOutcome> loadGrouped(String name, Collection<String> keys, Metadata metadata, int chunkSize) {
+        Mono<GroupedOutcome> load = loadGrouped(name, keys, metadata);
+        return chunkSize > 0 ? load.contextWrite(ctx -> ctx.put(CHUNK_SIZE, chunkSize)) : load;
+    }
+
+    /** Reactor context key of a per-call chunk size; read where the chunks are cut, under the cache. */
+    private static final Object CHUNK_SIZE = new Object();
+
+    /** {@code configured} narrowed by a per-call size in {@code ctx}, if any; 0 = no limit. */
+    static int effectiveChunk(int configured, reactor.util.context.ContextView ctx) {
+        Integer perCall = ctx.getOrDefault(CHUNK_SIZE, null);
+        if (perCall == null || perCall <= 0) return configured;
+        return configured > 0 ? Math.min(configured, perCall) : perCall;
+    }
+
+    /**
      * The one-to-many loaders by name ({@code Type#by:field}), gRPC and REST. Apart from {@link #types()}
      * on purpose: a grouped loader has no entities by id, so {@code _entities} and the caches never see it.
      */
@@ -244,11 +271,11 @@ public class BatchLoaderPipeline {
             return Mono.just(GroupedOutcome.failed(
                     distinct, new IllegalStateException("No batch loader is available for " + name)));
         }
-        return chunkedGrouped(
+        return Mono.deferContextual(ctx -> chunkedGrouped(
                 distinct,
-                groupedChunkSize(name),
+                effectiveChunk(groupedChunkSize(name), ctx),
                 config.getMaxConcurrentBatches(),
-                chunk -> GroupedOutcome.of(raw, chunk, metadata));
+                chunk -> GroupedOutcome.of(raw, chunk, metadata)));
     }
 
     /** Runs the REST registrar's scan again: services whose documents loaded since get their loaders. */
@@ -300,15 +327,20 @@ public class BatchLoaderPipeline {
         DataLoaderConfig.TypeCache cacheConfig = config.getCache().get(type);
         return layers.compute(type, (t, current) -> {
                     if (current != null && current.raw() == raw) return current;
-                    BatchOutcome.Loader chunking = (keys, md) -> chunkedOutcome(
+                    BatchOutcome.Loader chunking = (keys, md) -> Mono.deferContextual(ctx -> chunkedOutcome(
                             keys,
-                            chunkSize(type),
+                            effectiveChunk(chunkSize(type), ctx),
                             config.getMaxConcurrentBatches(),
-                            chunk -> BatchOutcome.of(raw, chunk, md));
+                            chunk -> BatchOutcome.of(raw, chunk, md)));
                     BatchLoader loader = cacheConfig == null ? chunking : new CachingBatchLoader(chunking, cacheConfig);
                     return new Layered(raw, loader);
                 })
                 .loader();
+    }
+
+    /** How many chunks of one load run at once ({@code max-concurrent-batches}). */
+    int maxConcurrentBatches() {
+        return config.getMaxConcurrentBatches();
     }
 
     /** Ids per call of this type: a REST loader's own limit wins over the global one; 0 = no limit. */

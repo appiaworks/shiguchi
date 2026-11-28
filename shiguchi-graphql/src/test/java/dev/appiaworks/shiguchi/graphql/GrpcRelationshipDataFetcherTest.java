@@ -219,8 +219,8 @@ class GrpcRelationshipDataFetcherTest {
     }
 
     @Test
-    @DisplayName("GIVEN a one-to-many field and on-error NULL WHEN the batch failed SHOULD return []")
-    void GIVEN_manyFieldNullMode_WHEN_batchFails_SHOULD_returnEmptyList() throws Exception {
+    @DisplayName("GIVEN a one-to-many field and on-error NULL WHEN the batch failed SHOULD return null, not []")
+    void GIVEN_manyFieldNullMode_WHEN_batchFails_SHOULD_returnNull() throws Exception {
         DataFetchingEnvironment env = envWithSource(Map.of("id", "42"));
         @SuppressWarnings("unchecked")
         DataLoader<String, Object> loader = mock(DataLoader.class);
@@ -229,7 +229,52 @@ class GrpcRelationshipDataFetcherTest {
         when(loader.load(eq("42"))).thenReturn(failing);
         when(env.<String, Object>getDataLoader("Book#by:authorId")).thenReturn(loader);
 
-        assertThat(manyFetcher(DataLoaderConfig.OnError.NULL).get(env).get()).isEqualTo(java.util.List.of());
+        assertThat(manyFetcher(DataLoaderConfig.OnError.NULL).get(env).get()).isNull();
+    }
+
+    @Test
+    @DisplayName("GIVEN a one-to-many field WHEN its key failed past the error cap SHOULD return null, not []")
+    void GIVEN_manyField_WHEN_keySuppressedPastErrorCap_SHOULD_returnNull() throws Exception {
+        DataFetchingEnvironment env = envWithSource(Map.of("id", "42"));
+        @SuppressWarnings("unchecked")
+        DataLoader<String, Object> loader = mock(DataLoader.class);
+        when(loader.load(eq("42"))).thenReturn(CompletableFuture.completedFuture(BatchFailureSummary.SUPPRESSED));
+        when(env.<String, Object>getDataLoader("Book#by:authorId")).thenReturn(loader);
+
+        assertThat(manyFetcher(DataLoaderConfig.OnError.ERROR).get(env).get()).isNull();
+    }
+
+    @Test
+    @DisplayName("GIVEN a blank string id WHEN fetched SHOULD schedule no load and return null ([] for a list)")
+    void GIVEN_blankId_WHEN_fetched_SHOULD_scheduleNoLoad() throws Exception {
+        DataFetchingEnvironment single = envWithSource(Map.of("authorId", "  "));
+        DataFetchingEnvironment many = envWithSource(Map.of("id", ""));
+        @SuppressWarnings("unchecked")
+        DataLoader<String, Object> loader = mock(DataLoader.class);
+        when(single.<String, Object>getDataLoader("Author")).thenReturn(loader);
+        when(many.<String, Object>getDataLoader("Book#by:authorId")).thenReturn(loader);
+
+        assertThat(new GrpcRelationshipDataFetcher("authorId", "Author")
+                        .get(single)
+                        .get())
+                .isNull();
+        assertThat(manyFetcher(DataLoaderConfig.OnError.ERROR).get(many).get()).isEqualTo(java.util.List.of());
+        org.mockito.Mockito.verifyNoInteractions(loader);
+    }
+
+    @Test
+    @DisplayName("GIVEN a numeric 0 id WHEN fetched SHOULD load it, since 0 can be a real id")
+    void GIVEN_numericZeroId_WHEN_fetched_SHOULD_loadIt() throws Exception {
+        DataFetchingEnvironment env = envWithSource(Map.of("authorId", 0L));
+        @SuppressWarnings("unchecked")
+        DataLoader<String, Object> loader = mock(DataLoader.class);
+        when(loader.load(eq("0"))).thenReturn(CompletableFuture.completedFuture(Map.of("id", "0")));
+        when(env.<String, Object>getDataLoader("Author")).thenReturn(loader);
+
+        assertThat(new GrpcRelationshipDataFetcher("authorId", "Author")
+                        .get(env)
+                        .get())
+                .isEqualTo(Map.of("id", "0"));
     }
 
     private static GrpcRelationshipDataFetcher listFetcher(DataLoaderConfig.OnError onError) {
@@ -299,5 +344,41 @@ class GrpcRelationshipDataFetcherTest {
         when(loader.load(eq("2"))).thenReturn(failing);
 
         assertThat(listFetcher(DataLoaderConfig.OnError.NULL).get(env).get()).isEqualTo(java.util.List.of(one));
+    }
+
+    @Test
+    @DisplayName("GIVEN a repeated id field with blank entries WHEN fetched SHOULD skip them without a load")
+    void GIVEN_repeatedIdsWithBlanks_WHEN_fetched_SHOULD_skipBlankEntries() throws Exception {
+        DataFetchingEnvironment env = envWithSource(Map.of("characterIds", java.util.List.of("", "1", " ")));
+        DataLoader<String, Object> loader = loaderFor(env);
+        Map<String, Object> one = Map.of("id", "1");
+        when(loader.load(eq("1"))).thenReturn(CompletableFuture.completedFuture(one));
+
+        assertThat(listFetcher(DataLoaderConfig.OnError.ERROR).get(env).get()).isEqualTo(java.util.List.of(one));
+        org.mockito.Mockito.verify(loader).load(eq("1"));
+        org.mockito.Mockito.verifyNoMoreInteractions(loader);
+    }
+
+    @Test
+    @DisplayName("GIVEN a repeated id field of only blank entries WHEN fetched SHOULD return [] without a load")
+    void GIVEN_repeatedIdsAllBlank_WHEN_fetched_SHOULD_returnEmptyList() throws Exception {
+        DataFetchingEnvironment env = envWithSource(Map.of("characterIds", java.util.List.of("", " ")));
+        DataLoader<String, Object> loader = loaderFor(env);
+
+        assertThat(listFetcher(DataLoaderConfig.OnError.NULL).get(env).get()).isEqualTo(java.util.List.of());
+        org.mockito.Mockito.verifyNoInteractions(loader);
+    }
+
+    @Test
+    @DisplayName("GIVEN on-error NULL and every id of a repeated field failing WHEN fetched SHOULD return null, not []")
+    void GIVEN_repeatedIdsAllFail_WHEN_fetchedUnderNull_SHOULD_returnNull() throws Exception {
+        DataFetchingEnvironment env = envWithSource(Map.of("characterIds", java.util.List.of(1L, 2L)));
+        DataLoader<String, Object> loader = loaderFor(env);
+        CompletableFuture<Object> failing = new CompletableFuture<>();
+        failing.completeExceptionally(new RuntimeException("backend unreachable"));
+        when(loader.load(eq("1"))).thenReturn(failing);
+        when(loader.load(eq("2"))).thenReturn(CompletableFuture.completedFuture(BatchFailureSummary.SUPPRESSED));
+
+        assertThat(listFetcher(DataLoaderConfig.OnError.NULL).get(env).get()).isNull();
     }
 }

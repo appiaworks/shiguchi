@@ -1,0 +1,50 @@
+package dev.appiaworks.shiguchi.graphql;
+
+import com.google.protobuf.Descriptors.Descriptor;
+import dev.appiaworks.protobuf.extras.api.ApiStatus;
+import io.grpc.Metadata;
+import java.util.List;
+import reactor.core.publisher.Mono;
+
+/**
+ * Enriches batches of messages outside a GraphQL request: a Kafka consumer, a batch job, a stream
+ * operator. Each join of an {@link EnrichmentPlan} is loaded once per level for the whole batch,
+ * through the same batch loaders, chunking and per-type cache as the GraphQL schema, so N items
+ * over K distinct keys cost one backend call with K keys (per {@code max-batch-size} chunk), and a
+ * cached type costs none for keys already loaded.
+ *
+ * <p>{@link #enrich} does its work on the thread that subscribes and on the transport's threads;
+ * from a polling loop, {@code subscribeOn} a scheduler of your own or block outside the poll thread.
+ */
+@ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "1.0.0")
+public interface Enricher {
+
+    /**
+     * Enriches {@code items} with {@code plan}. Each item is a protobuf {@code Message} of the plan's
+     * type or a JSON-shaped {@code Map<String, Object>} (field names as the JSON mapping has them).
+     * {@code metadata} goes to every backend call, as the headers of a GraphQL request would.
+     *
+     * <p>The result has one item per input item, in order. A failed load does not fail the Mono: the
+     * value is {@code null} and the item's index has the error in {@link EnrichResult#failures()}.
+     */
+    Mono<EnrichResult> enrich(EnrichmentPlan plan, List<?> items, Metadata metadata);
+
+    /** {@link #enrich(EnrichmentPlan, List, Metadata)} with no metadata. */
+    default Mono<EnrichResult> enrich(EnrichmentPlan plan, List<?> items) {
+        return enrich(plan, items, new Metadata());
+    }
+
+    /**
+     * A plan builder for the message type named {@code typeName} (simple name, as in the GraphQL
+     * schema), with relationships and related types found exactly as the schema finds them.
+     *
+     * @throws IllegalArgumentException when no loaded service declares the type
+     */
+    EnrichmentPlan.Builder plan(String typeName);
+
+    /** As {@link #plan(String)}, for a descriptor in hand. */
+    EnrichmentPlan.Builder plan(Descriptor type);
+
+    /** A plan from a GraphQL selection set, such as {@code "{ id books { title } }"}; see {@link EnrichmentPlan#fromSelection}. */
+    EnrichmentPlan fromSelection(String typeName, String selection);
+}

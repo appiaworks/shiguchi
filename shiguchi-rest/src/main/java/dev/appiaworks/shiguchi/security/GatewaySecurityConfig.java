@@ -9,6 +9,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
@@ -112,6 +113,7 @@ public class GatewaySecurityConfig implements org.springframework.context.Enviro
 
     @Bean
     @ConditionalOnMissingBean(SecurityWebFilterChain.class)
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE) // ServerHttpSecurity is web-only
     public SecurityWebFilterChain securityFilterChain(
             ServerHttpSecurity http,
             GatewayProperties properties,

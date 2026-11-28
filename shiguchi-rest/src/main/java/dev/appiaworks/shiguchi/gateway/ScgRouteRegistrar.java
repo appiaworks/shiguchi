@@ -9,6 +9,7 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.cloud.gateway.route.RouteDefinitionWriter;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
@@ -26,6 +27,8 @@ import reactor.core.publisher.Mono;
  */
 @Component
 @ConditionalOnClass(RouteDefinitionWriter.class)
+// SCG's own switch: an application without a web server turns SCG off, and has no routes to write
+@ConditionalOnProperty(name = "spring.cloud.gateway.server.webflux.enabled", matchIfMissing = true)
 public class ScgRouteRegistrar {
 
     private static final Logger log = LoggerFactory.getLogger(ScgRouteRegistrar.class);
