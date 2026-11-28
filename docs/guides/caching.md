@@ -10,6 +10,7 @@ The gateway can save work at five points, each opt-in and independent:
 | [Compression](#compression) | bandwidth | `rest.compression` |
 | [GraphQL document cache and persisted queries](#graphql-document-cache-and-persisted-queries) | parsing and validation, request size | `graphql.document-cache`, `graphql.persisted-queries` |
 | [GraphQL response cache](#graphql-response-cache) | the engine run and every backend call of a repeated query | `graphql.response-cache`, with the proto's `cache_ttl_seconds` |
+| [GraphQL DataLoader cache](#graphql-dataloader-cache) | the relationship loads of entities already loaded, for GraphQL, Federation and enrichment | `graphql.data-loader.cache.<Type>`, `graphql.data-loader.cache-provider` |
 
 Everything here applies to unary REST routes. Streams, downloads, merged pages and gRPC-Web are
 never cached or compressed by the gateway.
@@ -270,3 +271,183 @@ Federation `_entities` loads, which go through the same loader; a one-to-many `g
 never cached; shared by all callers, so only for types that are the same for everyone; the parent field
 was authorized before it loads), this keeps the whole response of a query. The two compose: a miss here still benefits
 from warm loaders.
+
+## GraphQL DataLoader cache
+
+Relationship loads (`Order.customer`, a Federation `_entities` reference, a join of an
+[enrichment plan](enrichment.md)) go through one batch loader per type. Without a cache entry each
+GraphQL request, and each `enrich` call, loads its keys again. With one, entities of that type are
+kept by id and served without a backend call until they expire. The cache is shared: what a GraphQL
+request loaded, an enrichment batch reads, and the other way round.
+
+The cache is keyed by id only, whoever asks, so list only types whose entities are the same for every
+caller (reference data, catalog entries). A one-to-many (`group_by`) loader is never cached, and
+neither is a failure or a key the backend did not return.
+
+### Built-in (default)
+
+```yaml
+shiguchi:
+  graphql:
+    data-loader:
+      cache:
+        Customer:
+          ttl: 10m
+          max-size: 100000
+          refresh-after: 8m   # optional, shorter than ttl
+        Region:
+          ttl: 1h
+```
+
+Each type is an in-memory Caffeine cache per gateway instance. `refresh-after` keeps hot entities
+fresh without a miss: a read of an entity older than that is still served the cached value, and the
+stale ids found by one batch are reloaded in one background call, with the metadata (headers) of the
+request that found them. An entity nobody reads simply expires at `ttl`. A failed refresh keeps the
+cached value until `ttl` and counts as a failure, and so does an id the backend no longer returns.
+
+### Spring's `CacheManager` (Caffeine, Redis, ...)
+
+`cache-provider: SPRING` puts each listed type in the cache `shiguchi-<Type>` of the application's
+`CacheManager` instead. Sizes and TTLs then come from `spring.cache.*` or the manager itself, and
+the per-type `ttl`, `max-size` and `refresh-after` do not apply (`refresh-after` logs a warning). The
+type still has to be listed under `cache`, with an empty entry if nothing else: the list says which
+types are cached.
+
+Caffeine through Spring, one spec for every cache:
+
+```yaml
+spring:
+  cache:
+    type: caffeine
+    cache-names: shiguchi-Customer,shiguchi-Region
+    caffeine:
+      spec: maximumSize=100000,expireAfterWrite=10m,recordStats
+shiguchi:
+  graphql:
+    data-loader:
+      cache-provider: SPRING
+      cache:
+        Customer: {}
+        Region: {}
+```
+
+Redis, shared by every gateway instance, so a key loaded by one is a hit on all of them:
+
+```yaml
+spring:
+  cache:
+    type: redis
+    cache-names: shiguchi-Customer,shiguchi-Region
+    redis:
+      time-to-live: 10m
+      enable-statistics: true   # cache.gets / cache.puts meters
+  data:
+    redis:
+      host: redis
+shiguchi:
+  graphql:
+    data-loader:
+      cache-provider: SPRING
+      cache:
+        Customer: {}
+        Region: {}
+```
+
+Entities are stored as plain maps and lists of JSON values, so any serializer the manager uses (JDK
+serialization by default for Redis, or JSON) can write them. With `@EnableCaching` and
+`spring.cache.type` set, Spring Boot creates the manager. Startup fails under `SPRING` when there is
+no unique `CacheManager`, and the first load of a type fails when the manager has no
+`shiguchi-<Type>` cache and does not create caches on demand (list them in `cache-names`, or leave
+`cache-names` out so the manager creates them).
+
+### The application on Caffeine, Shiguchi on Redis
+
+An application whose own `@Cacheable` methods use a local Caffeine manager can still share the
+gateway's entity caches across instances: declare a second manager and name it with `cache-manager`.
+
+```java
+@Configuration
+@EnableCaching
+class Caches {
+    @Bean
+    @Primary
+    CacheManager cacheManager() { // the application's @Cacheable methods
+        CaffeineCacheManager m = new CaffeineCacheManager();
+        m.setCaffeine(Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(5)));
+        return m;
+    }
+
+    @Bean
+    CacheManager shiguchiCaches(RedisConnectionFactory redis) { // Shiguchi's entity caches
+        return RedisCacheManager.builder(redis)
+                .cacheDefaults(RedisCacheConfiguration.defaultCacheConfig().entryTtl(Duration.ofMinutes(10)))
+                .enableStatistics()
+                .build();
+    }
+}
+```
+
+```yaml
+shiguchi:
+  graphql:
+    data-loader:
+      cache-provider: SPRING
+      cache-manager: shiguchiCaches
+      cache:
+        Customer: {}
+```
+
+A `cache-manager` name with no such bean fails startup.
+
+### Metrics
+
+Each cached type reports the standard Micrometer cache meters, tagged `cache=shiguchi-<Type>`:
+`cache.gets` (`result` = `hit`/`miss`), `cache.puts`, `cache.evictions`, `cache.size`. The built-in
+provider binds them itself. Under `SPRING` they are bound through Spring Boot's
+`CacheMetricsRegistrar` (Actuator) when the cache supports it: Caffeine needs `recordStats` in its
+spec, Redis `enable-statistics`. Refreshes count in `shiguchi.graphql.dataloader.cache.refresh`,
+tags `type` and `outcome` (`success`, `failure`), one per entity.
+
+Hit ratio per type in Prometheus:
+
+```promql
+sum by (cache) (rate(cache_gets_total{cache=~"shiguchi-.*", result="hit"}[5m]))
+  /
+sum by (cache) (rate(cache_gets_total{cache=~"shiguchi-.*"}[5m]))
+```
+
+Refresh failures, which mean the cache is serving entities it could not reload:
+
+```promql
+sum by (type) (rate(shiguchi_graphql_dataloader_cache_refresh_total{outcome="failure"}[5m]))
+```
+
+### Writing to the cache
+
+The `DataLoaderCaches` bean reads and writes the same per-type layer, under either provider. When
+you learn of a change before the TTL would (a change stream, an admin action), put the new entity or
+evict the old one:
+
+```java
+@KafkaListener(topics = "customer-updates")
+void onCustomerUpdate(Customer updated) {
+    caches.put("Customer", updated.getId(), updated); // a protobuf message, or a JSON-shaped map
+}
+
+void onCustomerDeleted(String id) {
+    caches.evict("Customer", id); // the next load calls the backend
+}
+```
+
+Every method returns `false` and does nothing for a type with no cache entry. Entities are kept in
+the loader's shape, a map keyed by the JSON field names, which is what `put(type, id, Message)`
+writes. See [Keeping enriched data fresh](enrichment.md#keeping-enriched-data-fresh).
+
+### Why the gateway's other caches stay in memory
+
+Only the entity caches can move to a `CacheManager`. The document cache and persisted queries hold
+parsed graphql-java documents, which do not serialize. The schema, descriptors, routes and
+rate-limit buckets are per-instance state rebuilt from configuration. They are read on every request,
+where a network round trip to Redis would cost more than the work they save. Entities are different:
+they are plain JSON values, each one stands for a backend call, and sharing them across instances
+multiplies the hits.

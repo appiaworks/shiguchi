@@ -12,6 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **API status:** the Cursus and BFF extension points and four `shiguchi-rest`/`shiguchi-core` types are promoted from `EXPERIMENTAL` to `STABLE` (since 1.0.0), so the compatibility gate holds them to the stable rules: `PushStore`, `PushBroker`, `PushArchive`, `PushSource`, `PushHook`, `PushEvent`, `PushDelivery`, `SourcedEvent`, `Topic`, `TopicPattern`, `Qos`, `PushException` and the `PushProperties` configuration model (`shiguchi-cursus`); `BffSessionStore`, `BffSessionAuthenticator`, `BffSession`, `BffLogin`, `BffSessionClaims`, `BffSessionKeys` and `BffSessionUnavailableException` (`shiguchi-bff`); `JwtPrincipalConverter`, `CookieSessions`, `CookieAuthenticated`, `CookieSessionEnded` and `ResponseCache` (`shiguchi-rest`); `GatewayHostedService` (`shiguchi-core`). The Cursus and BFF facades and built-in stores, the GraphQL extension points, `shiguchi-backend-support` and `GatewayPolicy` stay `EXPERIMENTAL`. See docs/operations/api-compatibility.md.
 - **Breaking:** `ResponseCache` is now `final`, so it can no longer be subclassed; its public methods are unchanged. Nothing in the project extended it.
 
+### Added
+
+- **GraphQL enrichment without a query** (`Enricher`, `EnrichmentPlan`, `EnrichResult`, `EntityRef`, `BatchLoader`, `EnrichmentException`; `EXPERIMENTAL`): join a batch of protobuf messages or JSON maps with their related entities through the GraphQL loaders, chunking and per-type cache, with no query parsed or executed. Plans are built in code (`include`, `join`, `joinWith`, `onMissingKey`, `maxBatch`) or from a selection set (`fromSelection`); failures are reported per input index; metadata reaches every backend call. See docs/guides/enrichment.md.
+- **Headless start:** with `spring.main.web-application-type: none` the gateway defaults `spring.cloud.gateway.server.webflux.enabled` to `false` and leaves out its HTTP routes and security chain, while services, schema, loaders, caches and the `Enricher` start, for Kafka consumers, batch jobs and stream operators.
+- **DataLoader cache provider:** `shiguchi.graphql.data-loader.cache-provider: SPRING` keeps the per-type DataLoader cache in a Spring `CacheManager` (Redis, Caffeine, ...) under `shiguchi-<Type>` caches; `cache-manager` picks a named one. The built-in provider (`SHIGUCHI`, the default) gains `cache.<Type>.refresh-after`: a stale entry is served while one background reload runs. Both bind cache metrics (`cache=shiguchi-<Type>`), plus `shiguchi.graphql.dataloader.cache.refresh{type,outcome}`. See docs/guides/caching.md.
+- **`DataLoaderCaches`:** put, evict and check DataLoader cache entries by type and id, under either provider.
+- **Enrichment dependencies:** `EnrichmentPlan.Builder.trackDependencies()` (or `withDependencies()`) lists, per item, the entities it was built from, so a change to one entity can be applied to every document built from it.
+- Samples: `sample-enrich-kafka-opensearch`, `sample-enrich-lambda`, `sample-enrich-flink`; `EnrichmentBenchmark` in `shiguchi-benchmarks`.
+
+### Fixed
+
+- GraphQL relationships: a failed load of a one-to-many relationship resolved to `[]`, indistinguishable from "no children"; it is now `null` (with the error reported), for every relationship shape. In an id list, failed entries are dropped and an all-failed list is `null`.
+- GraphQL relationships: a blank id (`""`) no longer triggers a backend load; blank entries of an id list are skipped.
+
 ## [0.29.0] - 2026-11-27
 
 ### Changed

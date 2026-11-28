@@ -142,6 +142,13 @@ through on every surface instead of dropping them:
     "data": { "item": null } }
   ```
 
+- A failed **relationship** load (a DataLoader batch) gives the same error, and the field is
+  `null` for every shape, a one-to-many list included. `[]` means the parent has no children,
+  never that the load failed. With `data-loader.on-error: "NULL"` the error is dropped (only a
+  log warning) and the field is still `null`. See
+  [How the pieces combine](graphql-annotations.md#how-the-pieces-combine).
+- An [enrichment plan](enrichment.md) reports the same failures per input item, in
+  `EnrichResult.failures()`, and does not fail the batch.
 - The **web console** shows the details under the status line of a failed call, one block
   per detail, and its streaming view shows them when a stream fails part-way.
 - Gateway-side rejections (scope enforcement, an unparseable request body, an invalid merge

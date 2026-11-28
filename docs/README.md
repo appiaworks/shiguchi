@@ -14,6 +14,7 @@ Every guide in this folder, grouped by what you are trying to do. New to Shiguch
 | run it in Kubernetes | [deployment](operations/deployment.md), [observability](operations/observability.md) |
 | lock it down | [security](guides/security.md), then [bff](guides/bff/index.md) for browser apps |
 | push events to clients | [push](guides/cursus/index.md), [push-cli](reference/push-cli.md) |
+| join Kafka, Lambda or Flink records with related entities, without a query | [enrichment](guides/enrichment.md) |
 | use the JSON serde or typed accessors without the gateway | [proto-serde-standalone](libraries/proto-serde-standalone.md), [protoc-java-extras](libraries/protoc-java-extras.md) |
 
 ## Getting started
@@ -34,6 +35,9 @@ How a proto contract becomes the HTTP surfaces.
   `additional_bindings`, binary bodies, unknown query parameters.
 - [graphql-annotations.md](guides/graphql-annotations.md): the `shiguchi.*` proto options:
   `(shiguchi.graphql)`, `(shiguchi.field)` and `(shiguchi.method)`.
+- [enrichment.md](guides/enrichment.md): join batches of records (Kafka, Lambda, Flink) with related
+  entities through the GraphQL loaders and cache, with no query; keeping enriched documents fresh.
+  Samples: `sample-enrich-kafka-opensearch`, `sample-enrich-lambda`, `sample-enrich-flink`.
 - [architecture.md](concepts/architecture.md): the components between clients and backends, and one request end to end.
 - [transcoding.md](concepts/transcoding.md): how schemas are discovered at runtime, the request flow, the
   serde tiers and the JSON mapping rules.

@@ -311,6 +311,25 @@ Apollo federation transformer that DGS applies; the gateway supplies the `_entit
 `__typename` resolution. `_service { sdl }` returns the subgraph SDL without the federation directives,
 as that transformer prints it. Needs at least one keyed type.
 
+### Enrichment without a query
+
+`Enricher` (bean, EXPERIMENTAL) joins relationships onto a batch of messages you already hold (a Kafka
+poll, a batch job) through the same loaders, chunking and per-type cache as the schema, with no query
+parsed or executed. It works in an application with no web server (`spring.main.web-application-type:
+none`). See the [enrichment guide](../guides/enrichment.md).
+
+| Type | Role |
+| --- | --- |
+| `Enricher` | `plan(type)`, `fromSelection(type, "{ ... }")`, `enrich(plan, items[, metadata])` returning `Mono<EnrichResult>` |
+| `EnrichmentPlan` | immutable plan: `include`, `includeAll`, `join`, `joinWith`, `onMissingKey(SKIP\|FAIL)`, `maxBatch`, `trackDependencies` |
+| `EnrichResult` | `items()` in input order, `failures()` by input index, `dependencies()` by input index (`EntityRef` set) |
+| `EnrichmentException` | one failure: join `path()`, `key()`, cause |
+| `DataLoaderCaches` | `put`, `evict`, `evictAll`, `isCached` on the per-type entity caches (both providers) |
+
+Meters: Caffeine cache metrics per cached type (`cache.gets`, `cache.puts`, `cache.evictions`, ... with
+`cache=shiguchi-<TypeName>`), the same through Boot's `CacheMetricsRegistrar` under `SPRING`, and
+`shiguchi.graphql.dataloader.cache.refresh` (tags `type`, `outcome` = `success`/`failure`) per refreshed entity.
+
 ### Introspection
 
 `shiguchi.graphql.introspection`: `ENABLED` (default), `AUTHENTICATED` (non-anonymous principal
@@ -366,6 +385,9 @@ All under `shiguchi.graphql`. See [configuration.md](configuration.md).
 | `data-loader.timeout` | `PT10S` |
 | `data-loader.on-error` | `ERROR` (`NULL` resolves a failed key to null without an error; quote it in YAML) |
 | `data-loader.cache.<TypeName>.ttl` / `.max-size` | `PT1H` / `10000` (cache map empty by default) |
+| `data-loader.cache.<TypeName>.refresh-after` | none; `SHIGUCHI` provider only, shorter than `ttl`: serve the cached entity and reload it in the background |
+| `data-loader.cache-provider` | `SHIGUCHI` (`SPRING` = cache `shiguchi-<TypeName>` of the application's `CacheManager`) |
+| `data-loader.cache-manager` | none (the primary `CacheManager`); `SPRING` provider: the `CacheManager` bean to use |
 | `data-loader.types.<TypeName>.endpoint` | none; names the endpoint whose loader serves the type when several declare one (loader only, not the Query field) |
 | `compat-options` | empty; only value `graphql-1079` |
 
