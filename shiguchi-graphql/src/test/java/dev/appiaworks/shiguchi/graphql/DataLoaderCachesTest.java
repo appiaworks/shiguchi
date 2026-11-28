@@ -3,7 +3,9 @@ package dev.appiaworks.shiguchi.graphql;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
+import dev.appiaworks.shiguchi.cache.store.GenerationClock;
 import dev.appiaworks.shiguchi.config.CacheProvider;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
@@ -327,5 +329,189 @@ class DataLoaderCachesTest {
 
         assertThat(caches.put("Book", "b1", Map.of())).isFalse();
         assertThat(caches.evict("Book", "b1")).isFalse();
+    }
+
+    // ============================================================ store errors, write generations, refresh outcomes
+
+    private static DataLoaderCaches.CaffeineStore caffeineStore(
+            FakeTicker ticker, Duration refreshAfter, SimpleMeterRegistry meters, int maxGenerations) {
+        return new DataLoaderCaches.CaffeineStore(
+                "Author",
+                Caffeine.newBuilder()
+                        .expireAfterWrite(Duration.ofMinutes(10))
+                        .ticker(ticker)
+                        .<String, DataLoaderCaches.Entry>build(),
+                refreshAfter,
+                ticker,
+                meters,
+                DataLoaderCaches.errors("shiguchi-Author", meters),
+                new GenerationClock(),
+                maxGenerations);
+    }
+
+    private static double storeErrors(SimpleMeterRegistry meters, String op) {
+        return meters.get("shiguchi.cache.store.errors")
+                .tags("cache", "shiguchi-Author", "op", op)
+                .counter()
+                .count();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a caffeine store that throws WHEN loading SHOULD return the backend's entities and count the errors")
+    void GIVEN_a_caffeine_store_that_throws_WHEN_loading_SHOULD_return_backend_entities_and_count_errors() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        FakeTicker ticker = new FakeTicker();
+        DataLoaderCaches.CaffeineStore broken =
+                new DataLoaderCaches.CaffeineStore(
+                        "Author",
+                        Caffeine.newBuilder().<String, DataLoaderCaches.Entry>build(),
+                        null,
+                        ticker,
+                        meters,
+                        DataLoaderCaches.errors("shiguchi-Author", meters),
+                        new GenerationClock(),
+                        1024) {
+                    @Override
+                    Mono<Map<String, DataLoaderCaches.Hit>> getAll(List<String> ids) {
+                        throw new IllegalStateException("cache read failed");
+                    }
+
+                    @Override
+                    void putLoaded(Map<String, Map<String, Object>> entities, long g0) {
+                        throw new IllegalStateException("cache write failed");
+                    }
+                };
+        Backend backend = new Backend();
+        CachingBatchLoader loader = new CachingBatchLoader(backend, broken);
+
+        Map<String, Map<String, Object>> result =
+                loader.loadMapped(List.of("a1", "a2"), MD).block();
+
+        assertThat(name(result, "a1")).isEqualTo("v1-a1");
+        assertThat(name(result, "a2")).isEqualTo("v1-a2");
+        assertThat(backend.calls).containsExactly(List.of("a1", "a2"));
+        assertThat(storeErrors(meters, "get")).isEqualTo(1.0);
+        assertThat(storeErrors(meters, "put")).isEqualTo(1.0);
+        assertThat(broken.errors().total()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("GIVEN a load in flight WHEN a put or an evict lands first SHOULD keep the newer write")
+    void GIVEN_a_load_in_flight_WHEN_put_or_evict_lands_first_SHOULD_keep_the_newer_write() {
+        DataLoaderCaches caches = new DataLoaderCaches(config(CacheProvider.SHIGUCHI, Duration.ofMinutes(10), null));
+        Backend backend = new Backend();
+        CachingBatchLoader loader = new CachingBatchLoader(backend, caches.store("Author"));
+
+        // put lands while the load of a1 is in flight
+        Sinks.One<Map<String, Map<String, Object>>> slow = Sinks.one();
+        backend.next.set(slow.asMono());
+        var inFlight = loader.loadMapped(List.of("a1"), MD).toFuture();
+        caches.put("Author", "a1", Map.of("id", "a1", "name", "pushed"));
+        slow.tryEmitValue(Map.of("a1", Map.of("id", "a1", "name", "old-a1")));
+        assertThat(name(inFlight.join(), "a1")).isEqualTo("old-a1");
+        assertThat(name(loader.loadMapped(List.of("a1"), MD).block(), "a1"))
+                .as("the older backend answer did not overwrite the put")
+                .isEqualTo("pushed");
+        assertThat(backend.calls).hasSize(1);
+
+        // evict lands while the load of a2 is in flight
+        Sinks.One<Map<String, Map<String, Object>>> slow2 = Sinks.one();
+        backend.next.set(slow2.asMono());
+        var inFlight2 = loader.loadMapped(List.of("a2"), MD).toFuture();
+        caches.evict("Author", "a2");
+        slow2.tryEmitValue(Map.of("a2", Map.of("id", "a2", "name", "old-a2")));
+        inFlight2.join();
+        assertThat(name(loader.loadMapped(List.of("a2"), MD).block(), "a2"))
+                .as("the evict won: the next load went to the backend")
+                .isEqualTo("v1-a2");
+        assertThat(backend.calls).hasSize(3);
+    }
+
+    @Test
+    @DisplayName("GIVEN an id evicted from the generation map WHEN an older load completes SHOULD be fenced")
+    void GIVEN_an_id_evicted_from_the_generation_map_WHEN_an_older_load_completes_SHOULD_be_fenced() {
+        DataLoaderCaches.CaffeineStore store = caffeineStore(new FakeTicker(), null, null, 1);
+        Backend backend = new Backend();
+        CachingBatchLoader loader = new CachingBatchLoader(backend, store);
+
+        Sinks.One<Map<String, Map<String, Object>>> slow = Sinks.one();
+        backend.next.set(slow.asMono());
+        var inFlight = loader.loadMapped(List.of("a1"), MD).toFuture();
+        store.evict("a1");
+        // the generation map holds one id: these writes make it forget a1's evict
+        for (int i = 0; i < 50; i++) store.put("other-" + i, Map.of("id", "other-" + i));
+        store.cleanUpGenerations();
+
+        slow.tryEmitValue(Map.of("a1", Map.of("id", "a1", "name", "old-a1")));
+        inFlight.join();
+
+        assertThat(name(loader.loadMapped(List.of("a1"), MD).block(), "a1"))
+                .as("the forgotten evict still fenced the older load")
+                .isEqualTo("v1-a1");
+        assertThat(backend.calls).hasSize(2);
+        loader.loadMapped(List.of("a1"), MD).block();
+        assertThat(backend.calls).as("a load newer than the fence is stored").hasSize(2);
+    }
+
+    @Test
+    @DisplayName("GIVEN a refresh where the id is gone WHEN refreshed SHOULD evict it and count not_found")
+    void GIVEN_a_refresh_where_the_id_is_gone_WHEN_refreshed_SHOULD_evict_and_count_not_found() {
+        FakeTicker ticker = new FakeTicker();
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        DataLoaderCaches caches = new DataLoaderCaches(
+                config(CacheProvider.SHIGUCHI, Duration.ofMinutes(10), Duration.ofMinutes(1)),
+                null,
+                meters,
+                null,
+                ticker);
+        Backend backend = new Backend();
+        CachingBatchLoader loader = new CachingBatchLoader(backend, caches.store("Author"));
+        loader.loadMapped(List.of("a1"), MD).block();
+
+        ticker.advance(Duration.ofMinutes(2));
+        backend.next.set(Mono.just(Map.of())); // the backend no longer has a1
+        assertThat(name(loader.loadMapped(List.of("a1"), MD).block(), "a1")).isEqualTo("v1-a1");
+
+        backend.prefix = "v2-";
+        assertThat(name(loader.loadMapped(List.of("a1"), MD).block(), "a1"))
+                .as("evicted by the refresh: loaded again")
+                .isEqualTo("v2-a1");
+        assertThat(backend.calls).hasSize(3);
+        assertThat(meters.get(DataLoaderCaches.REFRESH_METRIC)
+                        .tags("type", "Author", "outcome", "not_found")
+                        .counter()
+                        .count())
+                .isEqualTo(1.0);
+        assertThat(meters.get(DataLoaderCaches.REFRESH_METRIC)
+                        .tags("type", "Author", "outcome", "failure")
+                        .counter()
+                        .count())
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("GIVEN a put during a not-found refresh WHEN the refresh completes SHOULD keep the put")
+    void GIVEN_a_put_during_a_not_found_refresh_WHEN_refresh_completes_SHOULD_keep_the_put() {
+        FakeTicker ticker = new FakeTicker();
+        DataLoaderCaches caches = new DataLoaderCaches(
+                config(CacheProvider.SHIGUCHI, Duration.ofMinutes(10), Duration.ofMinutes(1)),
+                null,
+                null,
+                null,
+                ticker);
+        Backend backend = new Backend();
+        CachingBatchLoader loader = new CachingBatchLoader(backend, caches.store("Author"));
+        loader.loadMapped(List.of("a1"), MD).block();
+
+        ticker.advance(Duration.ofMinutes(2));
+        Sinks.One<Map<String, Map<String, Object>>> refresh = Sinks.one();
+        backend.next.set(refresh.asMono());
+        loader.loadMapped(List.of("a1"), MD).block(); // stale: starts the refresh
+        caches.put("Author", "a1", Map.of("id", "a1", "name", "pushed"));
+        refresh.tryEmitValue(Map.of()); // the refresh finds nothing
+
+        assertThat(name(loader.loadMapped(List.of("a1"), MD).block(), "a1")).isEqualTo("pushed");
+        assertThat(backend.calls).hasSize(2);
     }
 }

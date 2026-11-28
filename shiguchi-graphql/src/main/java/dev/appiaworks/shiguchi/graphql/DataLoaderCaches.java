@@ -6,6 +6,8 @@ import com.github.benmanes.caffeine.cache.Ticker;
 import com.google.protobuf.Message;
 import dev.appiaworks.protobuf.extras.ProtoJson;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
+import dev.appiaworks.shiguchi.cache.store.GenerationClock;
+import dev.appiaworks.shiguchi.cache.store.StoreErrors;
 import dev.appiaworks.shiguchi.config.CacheProvider;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
 import io.micrometer.core.instrument.Counter;
@@ -20,10 +22,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cache.CacheManager;
+import reactor.core.publisher.Mono;
 
 /**
  * The cross-request entity caches of the batch loaders ({@code shiguchi.graphql.data-loader.cache.<Type>}),
@@ -57,6 +61,7 @@ public class DataLoaderCaches {
     private final Consumer<org.springframework.cache.Cache> springMetrics;
     private final Ticker ticker;
     private final Map<String, Store> stores = new ConcurrentHashMap<>();
+    private final GenerationClock clock = new GenerationClock();
 
     /** Built-in caches only, no metrics: for use outside a Spring context. */
     public DataLoaderCaches(DataLoaderConfig config) {
@@ -157,7 +162,7 @@ public class DataLoaderCaches {
                     + " or let the manager create caches on demand");
         }
         if (springMetrics != null) springMetrics.accept(cache);
-        return new SpringStore(cache);
+        return new SpringStore(cache, errors(CACHE_NAME_PREFIX + type, meters), clock);
     }
 
     private Store caffeineStore(String type, DataLoaderConfig.TypeCache c) {
@@ -168,7 +173,15 @@ public class DataLoaderCaches {
         if (meters != null) builder.recordStats();
         Cache<String, Entry> cache = builder.build();
         if (meters != null) CaffeineCacheMetrics.monitor(meters, cache, CACHE_NAME_PREFIX + type);
-        return new CaffeineStore(type, cache, c.getRefreshAfter(), ticker, meters);
+        return new CaffeineStore(
+                type,
+                cache,
+                c.getRefreshAfter(),
+                ticker,
+                meters,
+                errors(CACHE_NAME_PREFIX + type, meters),
+                clock,
+                generationsFor(c));
     }
 
     /** A standalone built-in cache (no metrics), for a {@link CachingBatchLoader} built by hand. */
@@ -178,24 +191,120 @@ public class DataLoaderCaches {
                 .expireAfterWrite(c.getTtl())
                 .ticker(ticker)
                 .build();
-        return new CaffeineStore("", cache, c.getRefreshAfter(), ticker, null);
+        return new CaffeineStore(
+                "",
+                cache,
+                c.getRefreshAfter(),
+                ticker,
+                null,
+                errors("", null),
+                new GenerationClock(),
+                generationsFor(c));
+    }
+
+    /** How many ids' write generations are remembered: forgetting one raises the type's fence. */
+    static int generationsFor(DataLoaderConfig.TypeCache c) {
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(1024L, 2L * c.getMaxSize()));
+    }
+
+    /** Store errors of one cache, as {@code shiguchi.cache.store.errors{cache,op}} when there is a registry. */
+    static StoreErrors errors(String cacheName, MeterRegistry meters) {
+        if (meters == null) return new StoreErrors(cacheName, null);
+        Map<String, Counter> counters = new ConcurrentHashMap<>();
+        return new StoreErrors(
+                cacheName,
+                (cache, op) -> counters.computeIfAbsent(
+                                op,
+                                o -> Counter.builder(StoreErrors.METRIC)
+                                        .description(
+                                                "Cache store operations that failed and were served without the cache")
+                                        .tag("cache", cache)
+                                        .tag("op", o)
+                                        .register(meters))
+                        .increment());
     }
 
     /** A cached entity; {@code stale} when it is old enough to be refreshed. */
     record Hit(Map<String, Object> entity, boolean stale) {}
 
-    /** One type's cache. */
+    /**
+     * One type's cache.
+     *
+     * <p>Writes carry a generation from the instance's {@link GenerationClock}. A load takes one
+     * before it calls the backend ({@link #generation}) and its result is stored only when no
+     * {@link #put}, {@link #evict} or {@link #clear} since then touched the id, so an older backend
+     * answer never overwrites a newer write. A store error is never a request error: reads become
+     * misses, writes no-ops, both counted on {@link #errors()}.
+     */
     abstract static class Store {
-        abstract Hit get(String id);
+        private final StoreErrors errors;
+        private final GenerationClock clock;
 
+        Store(StoreErrors errors, GenerationClock clock) {
+            this.errors = errors;
+            this.clock = clock;
+        }
+
+        /** The cached entities among {@code ids}; may fail, which {@link #lookup} turns into misses. */
+        abstract Mono<Map<String, Hit>> getAll(List<String> ids);
+
+        /** Stores what a load that started at generation {@code g0} returned, id by id, unless a newer write won. */
+        abstract void putLoaded(Map<String, Map<String, Object>> entities, long g0);
+
+        /** An explicit write: newer than every load in flight. */
         abstract void put(String id, Map<String, Object> entity);
 
+        /** An explicit evict: loads in flight do not bring the id back. */
         abstract void evict(String id);
 
+        /** Drops every entity; loads in flight do not bring any back. */
         abstract void clear();
 
-        void putAll(Map<String, Map<String, Object>> entities) {
-            entities.forEach(this::put);
+        /** Evicts the ids the backend no longer has, unless a write newer than {@code g0} touched them. */
+        abstract void evictGone(Collection<String> ids, long g0);
+
+        /** A new write generation: what a load takes before it calls the backend. */
+        final long generation() {
+            return clock.next();
+        }
+
+        final StoreErrors errors() {
+            return errors;
+        }
+
+        /** {@link #getAll}, with any failure turned into all misses. */
+        final Mono<Map<String, Hit>> lookup(List<String> ids) {
+            Mono<Map<String, Hit>> found;
+            try {
+                found = getAll(ids);
+            } catch (RuntimeException e) {
+                errors.record("get", e);
+                return Mono.just(Map.of());
+            }
+            return found.onErrorResume(e -> {
+                errors.record("get", e);
+                return Mono.just(Map.of());
+            });
+        }
+
+        /** {@link #putLoaded}, with a failure counted and dropped. */
+        final void storeLoaded(Map<String, Map<String, Object>> entities, long g0) {
+            if (entities.isEmpty()) return;
+            try {
+                putLoaded(entities, g0);
+            } catch (RuntimeException e) {
+                errors.record("put", e);
+            }
+        }
+
+        /** {@link #evictGone}, with a failure counted and dropped. */
+        final void dropGone(Collection<String> ids, long g0) {
+            if (ids.isEmpty()) return;
+            try {
+                evictGone(ids, g0);
+            } catch (RuntimeException e) {
+                errors.record("put", e);
+            }
         }
 
         /** The ids of {@code stale} not already being refreshed, now marked as being refreshed. */
@@ -203,26 +312,50 @@ public class DataLoaderCaches {
             return List.of();
         }
 
-        void refreshed(Collection<String> ids, int succeeded, int failed) {}
+        /** A refresh of {@code ids} ended: so many reloaded, failed, and no longer found. */
+        void refreshed(Collection<String> ids, int succeeded, int failed, int notFound) {}
     }
 
-    private record Entry(Map<String, Object> entity, long loadedAt) {}
+    /** A built-in entry; {@code generation} is the write that stored it. */
+    record Entry(Map<String, Object> entity, long loadedAt, long generation) {}
 
-    private static final class CaffeineStore extends Store {
+    /** The built-in Caffeine cache: every generation check is atomic, inside {@code asMap().compute}. */
+    static class CaffeineStore extends Store {
         private final Cache<String, Entry> cache;
         private final long refreshAfterNanos; // 0 = never
         private final Ticker ticker;
         private final Set<String> refreshing = ConcurrentHashMap.newKeySet();
         private final Counter success;
         private final Counter failure;
+        private final Counter notFound;
+        /** id -> generation of its last write; bounded, and forgetting an id raises {@link #fence}. */
+        private final Cache<String, Long> generations;
+        /** No load that started at or before this generation stores anything. */
+        private final AtomicLong fence = new AtomicLong();
 
         CaffeineStore(
-                String type, Cache<String, Entry> cache, Duration refreshAfter, Ticker ticker, MeterRegistry meters) {
+                String type,
+                Cache<String, Entry> cache,
+                Duration refreshAfter,
+                Ticker ticker,
+                MeterRegistry meters,
+                StoreErrors errors,
+                GenerationClock clock,
+                int maxGenerations) {
+            super(errors, clock);
             this.cache = cache;
             this.refreshAfterNanos = refreshAfter == null ? 0 : refreshAfter.toNanos();
             this.ticker = ticker;
             this.success = meters == null || refreshAfter == null ? null : counter(meters, type, "success");
             this.failure = meters == null || refreshAfter == null ? null : counter(meters, type, "failure");
+            this.notFound = meters == null || refreshAfter == null ? null : counter(meters, type, "not_found");
+            this.generations = Caffeine.newBuilder()
+                    .maximumSize(maxGenerations)
+                    .executor(Runnable::run)
+                    .<String, Long>evictionListener((id, generation, cause) -> {
+                        if (generation != null) fence.accumulateAndGet(generation, Math::max);
+                    })
+                    .build();
         }
 
         private static Counter counter(MeterRegistry meters, String type, String outcome) {
@@ -233,27 +366,74 @@ public class DataLoaderCaches {
                     .register(meters);
         }
 
+        /** Test seam: forgets remembered generations now rather than on the next write. */
+        void cleanUpGenerations() {
+            generations.cleanUp();
+        }
+
         @Override
-        Hit get(String id) {
-            Entry e = cache.getIfPresent(id);
-            if (e == null) return null;
-            boolean stale = refreshAfterNanos > 0 && ticker.read() - e.loadedAt() >= refreshAfterNanos;
-            return new Hit(e.entity(), stale);
+        Mono<Map<String, Hit>> getAll(List<String> ids) {
+            Map<String, Hit> found = new LinkedHashMap<>();
+            long now = ticker.read();
+            for (String id : ids) {
+                Entry e = cache.getIfPresent(id);
+                if (e == null) continue;
+                boolean stale = refreshAfterNanos > 0 && now - e.loadedAt() >= refreshAfterNanos;
+                found.put(id, new Hit(e.entity(), stale));
+            }
+            return Mono.just(found);
+        }
+
+        /** Whether a write newer than {@code g0} touched {@code id}; called inside the id's compute. */
+        private boolean newerThan(String id, Entry current, long g0) {
+            if (current != null && current.generation() >= g0) return true;
+            Long last = generations.getIfPresent(id);
+            return (last != null && last >= g0) || fence.get() >= g0;
+        }
+
+        @Override
+        void putLoaded(Map<String, Map<String, Object>> entities, long g0) {
+            long now = ticker.read();
+            entities.forEach((id, entity) -> cache.asMap().compute(id, (k, current) -> {
+                if (newerThan(k, current, g0)) return current;
+                generations.put(k, g0);
+                return new Entry(entity, now, g0);
+            }));
         }
 
         @Override
         void put(String id, Map<String, Object> entity) {
-            cache.put(id, new Entry(entity, ticker.read()));
+            cache.asMap().compute(id, (k, current) -> {
+                long g = generation();
+                generations.put(k, g);
+                return new Entry(entity, ticker.read(), g);
+            });
         }
 
         @Override
         void evict(String id) {
-            cache.invalidate(id);
+            cache.asMap().compute(id, (k, current) -> {
+                // recorded before the entry goes: a load in flight sees it and stores nothing
+                generations.put(k, generation());
+                return null;
+            });
         }
 
         @Override
         void clear() {
+            fence.accumulateAndGet(generation(), Math::max);
             cache.invalidateAll();
+        }
+
+        @Override
+        void evictGone(Collection<String> ids, long g0) {
+            for (String id : ids) {
+                cache.asMap().compute(id, (k, current) -> {
+                    if (newerThan(k, current, g0)) return current;
+                    generations.put(k, generation());
+                    return null;
+                });
+            }
         }
 
         @Override
@@ -266,10 +446,11 @@ public class DataLoaderCaches {
         }
 
         @Override
-        void refreshed(Collection<String> ids, int succeeded, int failed) {
+        void refreshed(Collection<String> ids, int succeeded, int failed, int gone) {
             refreshing.removeAll(ids);
             if (success != null && succeeded > 0) success.increment(succeeded);
             if (failure != null && failed > 0) failure.increment(failed);
+            if (notFound != null && gone > 0) notFound.increment(gone);
         }
     }
 
@@ -277,15 +458,25 @@ public class DataLoaderCaches {
     private static final class SpringStore extends Store {
         private final org.springframework.cache.Cache cache;
 
-        SpringStore(org.springframework.cache.Cache cache) {
+        SpringStore(org.springframework.cache.Cache cache, StoreErrors errors, GenerationClock clock) {
+            super(errors, clock);
             this.cache = cache;
         }
 
         @Override
         @SuppressWarnings("unchecked")
-        Hit get(String id) {
-            org.springframework.cache.Cache.ValueWrapper w = cache.get(id);
-            return w != null && w.get() instanceof Map<?, ?> m ? new Hit((Map<String, Object>) m, false) : null;
+        Mono<Map<String, Hit>> getAll(List<String> ids) {
+            Map<String, Hit> found = new LinkedHashMap<>();
+            for (String id : ids) {
+                org.springframework.cache.Cache.ValueWrapper w = cache.get(id);
+                if (w != null && w.get() instanceof Map<?, ?> m) found.put(id, new Hit((Map<String, Object>) m, false));
+            }
+            return Mono.just(found);
+        }
+
+        @Override
+        void putLoaded(Map<String, Map<String, Object>> entities, long g0) {
+            entities.forEach(this::put);
         }
 
         @Override
@@ -301,6 +492,11 @@ public class DataLoaderCaches {
         @Override
         void clear() {
             cache.clear();
+        }
+
+        @Override
+        void evictGone(Collection<String> ids, long g0) {
+            ids.forEach(cache::evict);
         }
     }
 
