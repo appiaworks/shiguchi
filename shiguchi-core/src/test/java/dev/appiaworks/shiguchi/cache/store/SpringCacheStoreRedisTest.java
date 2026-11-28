@@ -45,6 +45,10 @@ class SpringCacheStoreRedisTest {
         redis.start();
         connections = new LettuceConnectionFactory("localhost", port);
         connections.afterPropertiesSet();
+        // open the connection now: the first one can take longer than the store's read timeout
+        try (var connection = connections.getConnection()) {
+            connection.ping();
+        }
     }
 
     @AfterAll

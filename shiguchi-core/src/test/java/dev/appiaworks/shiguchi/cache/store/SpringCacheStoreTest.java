@@ -138,6 +138,37 @@ class SpringCacheStoreTest {
     }
 
     @Test
+    @DisplayName("GIVEN putCurrent after a bump WHEN read SHOULD carry the new epoch and keep call order")
+    void GIVEN_putCurrent_after_a_bump_WHEN_read_SHOULD_carry_the_new_epoch_and_keep_call_order() {
+        SpringCacheStore<Object> store = store(new ConcurrentMapCache("c"));
+        List<String> before = store.epochs(List.of("type:A")).block(Duration.ofSeconds(5));
+        store.bump("type:A");
+
+        assertThat(store.putCurrent("k", List.of("type:A"), envelope("v", before))
+                        .block(Duration.ofSeconds(5)))
+                .isTrue();
+        List<String> after = store.epochs(List.of("type:A")).block(Duration.ofSeconds(5));
+        Envelope<Object> found = store.get("k").block(Duration.ofSeconds(5));
+
+        assertThat(after).isNotEqualTo(before);
+        assertThat(found.value()).isEqualTo("v");
+        assertThat(found.validFor(after))
+                .as("written under the epoch current in the lane")
+                .isTrue();
+        assertThat(found.validFor(before)).isFalse();
+
+        store.putCurrent("k", List.of("type:A"), envelope("v2", List.of()));
+        assertThat(store.evictAsync("k").block(Duration.ofSeconds(5))).isTrue();
+        assertThat(store.get("k").block(Duration.ofSeconds(5)))
+                .as("the evict after it landed after it")
+                .isNull();
+        assertThat(store.putCurrent("k", List.of("type:A"), envelope(new Object(), List.of()))
+                        .block(Duration.ofSeconds(5)))
+                .as("unencodable")
+                .isFalse();
+    }
+
+    @Test
     @DisplayName("GIVEN a full write lane WHEN put SHOULD drop the newest and count it")
     void GIVEN_a_full_write_lane_WHEN_put_SHOULD_drop_newest_and_count() {
         Queue<Runnable> held = new ArrayDeque<>();

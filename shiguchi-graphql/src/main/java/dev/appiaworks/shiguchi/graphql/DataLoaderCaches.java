@@ -6,8 +6,12 @@ import com.github.benmanes.caffeine.cache.Ticker;
 import com.google.protobuf.Message;
 import dev.appiaworks.protobuf.extras.ProtoJson;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
+import dev.appiaworks.shiguchi.cache.store.CacheManagers;
+import dev.appiaworks.shiguchi.cache.store.Envelope;
 import dev.appiaworks.shiguchi.cache.store.GenerationClock;
+import dev.appiaworks.shiguchi.cache.store.SpringCacheStore;
 import dev.appiaworks.shiguchi.cache.store.StoreErrors;
+import dev.appiaworks.shiguchi.cache.store.TaggedValueCodec;
 import dev.appiaworks.shiguchi.config.CacheProvider;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
 import io.micrometer.core.instrument.Counter;
@@ -24,10 +28,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
 import org.springframework.cache.CacheManager;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 /**
  * The cross-request entity caches of the batch loaders ({@code shiguchi.graphql.data-loader.cache.<Type>}),
@@ -37,18 +43,23 @@ import reactor.core.publisher.Mono;
  * received (from a change stream, say) and the next load of that id is served it without a backend
  * call; {@link #evict} an id and the next load fetches it again. Entities are kept in the loader's
  * shape: a map keyed by the fields' JSON names, as {@link ProtoJson} writes a message. Every method is
- * a no-op returning {@code false} for a type without a cache entry.
+ * a no-op returning {@code false} for a type without a cache entry. The {@code *Async} variants
+ * complete once the write is handed to the cache, with {@code false} when it was not (a value the
+ * remote store cannot encode, a full write queue).
  *
  * <p>With {@code cache-provider: SHIGUCHI} (the default) each type is an in-memory Caffeine cache
  * sized by its {@code ttl}/{@code max-size}, with optional background refresh ({@code refresh-after}).
  * With {@code SPRING} each type is the cache {@code shiguchi-<Type>} of the application's
- * {@link CacheManager} (the one named by {@code cache-manager}, else the primary one), and the
- * per-type sizes, TTLs and refresh do not apply. The caches outlive schema reloads.
+ * {@link CacheManager} (the one named by {@code cache-manager}, else the primary one), shared by every
+ * instance with the same {@code spring.application.name}: {@code ttl} and {@code refresh-after} apply
+ * as on the built-in cache, {@code max-size} is the remote cache's business. Keys are hashed, values
+ * are written in an envelope that carries their lifetimes and the write's generation, an evict leaves
+ * a short-lived tombstone so a load in flight on another instance does not bring the entity back, and
+ * {@link #evictAll} moves the type to a new epoch instead of clearing the remote cache. The caches
+ * outlive schema reloads.
  */
 @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "1.0.0")
 public class DataLoaderCaches {
-
-    private static final Logger log = LoggerFactory.getLogger(DataLoaderCaches.class);
 
     /** Prefix of a type's cache name, in metrics and in the Spring {@code CacheManager}. */
     public static final String CACHE_NAME_PREFIX = "shiguchi-";
@@ -60,30 +71,48 @@ public class DataLoaderCaches {
     private final MeterRegistry meters;
     private final Consumer<org.springframework.cache.Cache> springMetrics;
     private final Ticker ticker;
+    private final String namespace;
+    private final LongSupplier wallClock;
     private final Map<String, Store> stores = new ConcurrentHashMap<>();
-    private final GenerationClock clock = new GenerationClock();
+    private final GenerationClock clock;
 
     /** Built-in caches only, no metrics: for use outside a Spring context. */
     public DataLoaderCaches(DataLoaderConfig config) {
         this(config, null, null, null, Ticker.systemTicker());
     }
 
-    /**
-     * @param cacheManager the manager the {@code SPRING} provider uses; required with it, ignored otherwise
-     * @param meters where cache and refresh metrics go; null = none
-     * @param springMetrics binds a Spring cache's metrics (Boot's {@code CacheMetricsRegistrar}); null = none
-     */
     DataLoaderCaches(
             DataLoaderConfig config,
             CacheManager cacheManager,
             MeterRegistry meters,
             Consumer<org.springframework.cache.Cache> springMetrics,
             Ticker ticker) {
+        this(config, cacheManager, null, meters, springMetrics, ticker, System::currentTimeMillis);
+    }
+
+    /**
+     * @param cacheManager the manager the {@code SPRING} provider uses; required with it, ignored otherwise
+     * @param meters where cache and refresh metrics go; null = none
+     * @param namespace the application's name, which scopes the {@code SPRING} entries; null = "default"
+     * @param springMetrics binds a Spring cache's metrics (Boot's {@code CacheMetricsRegistrar}); null = none
+     * @param wallClock wall-clock milliseconds: write generations and the {@code SPRING} entries' lifetimes
+     */
+    DataLoaderCaches(
+            DataLoaderConfig config,
+            CacheManager cacheManager,
+            String namespace,
+            MeterRegistry meters,
+            Consumer<org.springframework.cache.Cache> springMetrics,
+            Ticker ticker,
+            LongSupplier wallClock) {
         this.config = Objects.requireNonNull(config, "config");
         this.cacheManager = cacheManager;
+        this.namespace = namespace;
         this.meters = meters;
         this.springMetrics = springMetrics;
         this.ticker = ticker == null ? Ticker.systemTicker() : ticker;
+        this.wallClock = wallClock == null ? System::currentTimeMillis : wallClock;
+        this.clock = new GenerationClock(this.wallClock);
         validate();
     }
 
@@ -99,12 +128,7 @@ public class DataLoaderCaches {
         config.getCache().forEach((type, c) -> {
             Duration refresh = c.getRefreshAfter();
             if (refresh == null) return;
-            if (spring()) {
-                log.warn(
-                        "shiguchi.graphql.data-loader.cache.{}.refresh-after is ignored: the SPRING cache provider"
-                                + " does not refresh entries",
-                        type);
-            } else if (refresh.isNegative() || refresh.isZero() || refresh.compareTo(c.getTtl()) >= 0) {
+            if (refresh.isNegative() || refresh.isZero() || refresh.compareTo(c.getTtl()) >= 0) {
                 throw new IllegalStateException("shiguchi.graphql.data-loader.cache." + type + ".refresh-after ("
                         + refresh + ") must be positive and shorter than its ttl (" + c.getTtl() + ")");
             }
@@ -146,23 +170,61 @@ public class DataLoaderCaches {
         return true;
     }
 
+    /** {@link #put(String, String, Map)}, completing once the write is handed to the cache. */
+    public Mono<Boolean> putAsync(String type, String id, Map<String, Object> entity) {
+        Store store = store(type);
+        if (store == null) return Mono.just(false);
+        return store.putAsync(Objects.requireNonNull(id, "id"), Objects.requireNonNull(entity, "entity"));
+    }
+
+    /** {@link #put(String, String, Message)}, completing once the write is handed to the cache. */
+    public Mono<Boolean> putAsync(String type, String id, Message entity) {
+        Objects.requireNonNull(entity, "entity");
+        return putAsync(type, id, ProtoJson.defaults().toMap(entity));
+    }
+
+    /** {@link #evict}, completing once the evict is handed to the cache. */
+    public Mono<Boolean> evictAsync(String type, String id) {
+        Store store = store(type);
+        if (store == null) return Mono.just(false);
+        return store.evictAsync(Objects.requireNonNull(id, "id"));
+    }
+
+    /**
+     * {@link #evictAll}, completing once it took effect on this instance; with {@code SPRING}, other
+     * instances follow within a second.
+     */
+    public Mono<Boolean> evictAllAsync(String type) {
+        Store store = store(type);
+        if (store == null) return Mono.just(false);
+        return store.clearAsync();
+    }
+
     /** {@code type}'s cache, created on first use and kept across schema reloads; null when it has none. */
     Store store(String type) {
         if (type == null) return null;
         DataLoaderConfig.TypeCache c = config.getCache().get(type);
         if (c == null) return null;
-        return stores.computeIfAbsent(type, t -> spring() ? springStore(t) : caffeineStore(t, c));
+        return stores.computeIfAbsent(type, t -> spring() ? springStore(t, c) : caffeineStore(t, c));
     }
 
-    private Store springStore(String type) {
-        org.springframework.cache.Cache cache = cacheManager.getCache(CACHE_NAME_PREFIX + type);
-        if (cache == null) {
-            throw new IllegalStateException("The CacheManager has no cache " + CACHE_NAME_PREFIX + type
-                    + " (shiguchi.graphql.data-loader.cache." + type + "); list it in spring.cache.cache-names"
-                    + " or let the manager create caches on demand");
-        }
+    private Store springStore(String type, DataLoaderConfig.TypeCache c) {
+        org.springframework.cache.Cache cache = CacheManagers.cache(
+                cacheManager, CACHE_NAME_PREFIX + type, "shiguchi.graphql.data-loader.cache." + type);
         if (springMetrics != null) springMetrics.accept(cache);
-        return new SpringStore(cache, errors(CACHE_NAME_PREFIX + type, meters), clock);
+        StoreErrors errors = errors(CACHE_NAME_PREFIX + type, meters);
+        SpringCacheStore<Object> remote =
+                new SpringCacheStore<>(cache, namespace, TaggedValueCodec.INSTANCE, errors, wallClock);
+        return new SpringStore(type, remote, c, tombstoneTtl(config), wallClock, meters, errors, clock);
+    }
+
+    /** How long an evict's tombstone lives: longer than any load that started before it can take. */
+    static Duration tombstoneTtl(DataLoaderConfig config) {
+        Duration twice = config.getTimeout() == null
+                ? Duration.ZERO
+                : config.getTimeout().multipliedBy(2);
+        Duration floor = Duration.ofSeconds(30);
+        return twice.compareTo(floor) > 0 ? twice : floor;
     }
 
     private Store caffeineStore(String type, DataLoaderConfig.TypeCache c) {
@@ -228,6 +290,13 @@ public class DataLoaderCaches {
     record Hit(Map<String, Object> entity, boolean stale) {}
 
     /**
+     * What a lookup found, and what the store needs back when the load's result is written: for the
+     * {@code SPRING} provider the epochs current at the lookup, so a result is never written under an
+     * epoch that moved while the backend answered. Null when the store has nothing to carry.
+     */
+    record Found(Map<String, Hit> hits, Object token) {}
+
+    /**
      * One type's cache.
      *
      * <p>Writes carry a generation from the instance's {@link GenerationClock}. A load takes one
@@ -263,6 +332,41 @@ public class DataLoaderCaches {
         /** Evicts the ids the backend no longer has, unless a write newer than {@code g0} touched them. */
         abstract void evictGone(Collection<String> ids, long g0);
 
+        /** {@link #getAll} plus the token the result's writes carry; the built-in cache carries none. */
+        Mono<Found> find(List<String> ids) {
+            return getAll(ids).map(hits -> new Found(hits, null));
+        }
+
+        /** {@link #putLoaded}, completing once the writes are handed to the cache. */
+        Mono<Void> putLoaded(Map<String, Map<String, Object>> entities, long g0, Object token) {
+            putLoaded(entities, g0);
+            return Mono.empty();
+        }
+
+        /** {@link #evictGone}, completing once the evicts are handed to the cache. */
+        Mono<Void> evictGone(Collection<String> ids, long g0, Object token) {
+            evictGone(ids, g0);
+            return Mono.empty();
+        }
+
+        /** {@link #put}, completing with whether the write was handed to the cache. */
+        Mono<Boolean> putAsync(String id, Map<String, Object> entity) {
+            put(id, entity);
+            return Mono.just(true);
+        }
+
+        /** {@link #evict}, completing with whether the evict was handed to the cache. */
+        Mono<Boolean> evictAsync(String id) {
+            evict(id);
+            return Mono.just(true);
+        }
+
+        /** {@link #clear}, completing once it took effect on this instance. */
+        Mono<Boolean> clearAsync() {
+            clear();
+            return Mono.just(true);
+        }
+
         /** A new write generation: what a load takes before it calls the backend. */
         final long generation() {
             return clock.next();
@@ -285,6 +389,49 @@ public class DataLoaderCaches {
                 errors.record("get", e);
                 return Mono.just(Map.of());
             });
+        }
+
+        /** {@link #find}, with any failure turned into all misses and no token. */
+        final Mono<Found> lookupFound(List<String> ids) {
+            Mono<Found> found;
+            try {
+                found = find(ids);
+            } catch (RuntimeException e) {
+                errors.record("get", e);
+                return Mono.just(new Found(Map.of(), null));
+            }
+            return found.onErrorResume(e -> {
+                errors.record("get", e);
+                return Mono.just(new Found(Map.of(), null));
+            });
+        }
+
+        /** {@link #putLoaded(Map, long, Object)}, with a failure counted and dropped. */
+        final Mono<Void> storeLoaded(Map<String, Map<String, Object>> entities, long g0, Object token) {
+            if (entities.isEmpty()) return Mono.empty();
+            try {
+                return putLoaded(entities, g0, token).onErrorResume(e -> {
+                    errors.record("put", e);
+                    return Mono.empty();
+                });
+            } catch (RuntimeException e) {
+                errors.record("put", e);
+                return Mono.empty();
+            }
+        }
+
+        /** {@link #evictGone(Collection, long, Object)}, with a failure counted and dropped. */
+        final Mono<Void> dropGone(Collection<String> ids, long g0, Object token) {
+            if (ids.isEmpty()) return Mono.empty();
+            try {
+                return evictGone(ids, g0, token).onErrorResume(e -> {
+                    errors.record("put", e);
+                    return Mono.empty();
+                });
+            } catch (RuntimeException e) {
+                errors.record("put", e);
+                return Mono.empty();
+            }
         }
 
         /** {@link #putLoaded}, with a failure counted and dropped. */
@@ -454,49 +601,247 @@ public class DataLoaderCaches {
         }
     }
 
-    /** A Spring cache: values are copied into plain {@link LinkedHashMap}s and lists, so they serialize. */
-    private static final class SpringStore extends Store {
-        private final org.springframework.cache.Cache cache;
+    /**
+     * A Spring cache shared by instances, through a {@link SpringCacheStore}: keys hashed, values in
+     * envelopes. Within this instance the generation checks are those of the built-in cache, under one
+     * lock; across instances a load's result is not written over a remote write whose generation is
+     * newer than the load's, less a clock-skew allowance. Entities are copied into plain maps and lists.
+     */
+    static final class SpringStore extends Store {
+        /** The data loader's caches outlive schema reloads, so its keys carry no schema fingerprint. */
+        static final String FINGERPRINT = "dl";
+        /** How far apart two instances' clocks may be for a remote write to still count as newer. */
+        static final long SKEW_MILLIS = 250;
 
-        SpringStore(org.springframework.cache.Cache cache, StoreErrors errors, GenerationClock clock) {
+        private final String type;
+        private final SpringCacheStore<Object> remote;
+        private final List<String> epochNames;
+        private final long ttlMillis;
+        private final long refreshMillis; // 0 = never
+        private final long tombstoneMillis;
+        private final LongSupplier wallClock;
+        private final Set<String> refreshing = ConcurrentHashMap.newKeySet();
+        private final Counter success;
+        private final Counter failure;
+        private final Counter notFound;
+        private final Object lock = new Object();
+        /** id -> generation of its last write on this instance; forgetting one raises {@link #fence}. */
+        private final Cache<String, Long> generations;
+        /** No load that started at or before this generation stores anything. */
+        private final AtomicLong fence = new AtomicLong();
+
+        SpringStore(
+                String type,
+                SpringCacheStore<Object> remote,
+                DataLoaderConfig.TypeCache config,
+                Duration tombstoneTtl,
+                LongSupplier wallClock,
+                MeterRegistry meters,
+                StoreErrors errors,
+                GenerationClock clock) {
             super(errors, clock);
-            this.cache = cache;
+            this.type = type;
+            this.remote = remote;
+            this.epochNames = List.of("type:" + type);
+            this.ttlMillis = config.getTtl().toMillis();
+            Duration refreshAfter = config.getRefreshAfter();
+            this.refreshMillis = refreshAfter == null ? 0 : refreshAfter.toMillis();
+            this.tombstoneMillis = tombstoneTtl.toMillis();
+            this.wallClock = wallClock;
+            this.success = meters == null || refreshAfter == null ? null : counter(meters, type, "success");
+            this.failure = meters == null || refreshAfter == null ? null : counter(meters, type, "failure");
+            this.notFound = meters == null || refreshAfter == null ? null : counter(meters, type, "not_found");
+            this.generations = Caffeine.newBuilder()
+                    .maximumSize(generationsFor(config))
+                    .executor(Runnable::run)
+                    .<String, Long>evictionListener((id, generation, cause) -> {
+                        if (generation != null) fence.accumulateAndGet(generation, Math::max);
+                    })
+                    .build();
+        }
+
+        private static Counter counter(MeterRegistry meters, String type, String outcome) {
+            return Counter.builder(REFRESH_METRIC)
+                    .description("Background reloads of stale cached entities, per entity")
+                    .tag("type", type)
+                    .tag("outcome", outcome)
+                    .register(meters);
+        }
+
+        /** The remote store, for tests. */
+        SpringCacheStore<Object> remote() {
+            return remote;
+        }
+
+        /** The storage key of {@code id}. */
+        String key(String id) {
+            return remote.key(FINGERPRINT, type, id);
+        }
+
+        private Envelope<Object> entry(Map<String, Object> entity, List<String> epochs, long generation) {
+            long now = wallClock.getAsLong();
+            long staleUntil = now + ttlMillis;
+            long freshUntil = refreshMillis > 0 ? now + refreshMillis : staleUntil;
+            return new Envelope<>(serializable(entity), now, freshUntil, staleUntil, epochs, generation);
+        }
+
+        private Envelope<Object> tombstone(long generation) {
+            long now = wallClock.getAsLong();
+            return new Envelope<>(null, now, now, now + tombstoneMillis, List.of(), generation);
+        }
+
+        /** Whether {@code envelope} is the last write this instance made to {@code id}. */
+        private boolean ours(String id, Envelope<Object> envelope) {
+            Long last = generations.getIfPresent(id);
+            return last != null && last == envelope.generation();
+        }
+
+        /** Whether a write on this instance newer than {@code g0} touched {@code id}. */
+        private boolean newerHere(String id, long g0) {
+            Long last = generations.getIfPresent(id);
+            return (last != null && last >= g0) || fence.get() >= g0;
+        }
+
+        @Override
+        Mono<Map<String, Hit>> getAll(List<String> ids) {
+            return find(ids).map(Found::hits);
         }
 
         @Override
         @SuppressWarnings("unchecked")
-        Mono<Map<String, Hit>> getAll(List<String> ids) {
-            Map<String, Hit> found = new LinkedHashMap<>();
-            for (String id : ids) {
-                org.springframework.cache.Cache.ValueWrapper w = cache.get(id);
-                if (w != null && w.get() instanceof Map<?, ?> m) found.put(id, new Hit((Map<String, Object>) m, false));
-            }
-            return Mono.just(found);
+        Mono<Found> find(List<String> ids) {
+            return remote.epochs(epochNames)
+                    .flatMap(epochs -> {
+                        Map<String, String> byKey = new LinkedHashMap<>();
+                        for (String id : ids) byKey.put(key(id), id);
+                        return remote.getAll(byKey.keySet()).collectList().map(entries -> {
+                            long now = wallClock.getAsLong();
+                            Map<String, Hit> found = new LinkedHashMap<>();
+                            for (Map.Entry<String, Envelope<Object>> e : entries) {
+                                Envelope<Object> envelope = e.getValue();
+                                if (envelope.tombstone() || !envelope.validFor(epochs)) continue;
+                                if (!(envelope.value() instanceof Map<?, ?> entity)) continue;
+                                boolean stale = refreshMillis > 0 && !envelope.fresh(now);
+                                found.put(byKey.get(e.getKey()), new Hit((Map<String, Object>) entity, stale));
+                            }
+                            return new Found(found, epochs);
+                        });
+                    })
+                    .switchIfEmpty(Mono.fromSupplier(() -> new Found(Map.of(), null)));
         }
 
         @Override
         void putLoaded(Map<String, Map<String, Object>> entities, long g0) {
-            entities.forEach(this::put);
+            remote.epochs(epochNames)
+                    .flatMap(epochs -> putLoaded(entities, g0, epochs))
+                    .subscribe();
         }
 
         @Override
-        void put(String id, Map<String, Object> entity) {
-            cache.put(id, serializable(entity));
-        }
-
-        @Override
-        void evict(String id) {
-            cache.evict(id);
-        }
-
-        @Override
-        void clear() {
-            cache.clear();
+        @SuppressWarnings("unchecked")
+        Mono<Void> putLoaded(Map<String, Map<String, Object>> entities, long g0, Object token) {
+            if (!(token instanceof List<?> epochs)) return Mono.empty();
+            List<String> under = (List<String>) epochs;
+            return conditionally(entities.keySet(), g0, id -> entry(entities.get(id), under, g0));
         }
 
         @Override
         void evictGone(Collection<String> ids, long g0) {
-            ids.forEach(cache::evict);
+            evictGone(ids, g0, null).subscribe();
+        }
+
+        @Override
+        Mono<Void> evictGone(Collection<String> ids, long g0, Object token) {
+            return conditionally(ids, g0, id -> tombstone(generation()));
+        }
+
+        /**
+         * Writes {@code write(id)} for each id no newer write touched: not on this instance since
+         * {@code g0}, and not remotely since {@code g0} less the skew allowance. Completes once the
+         * writes are handed to the cache, giving up on waiting after a bounded time.
+         */
+        private Mono<Void> conditionally(Collection<String> ids, long g0, Function<String, Envelope<Object>> write) {
+            Map<String, String> byKey = new LinkedHashMap<>();
+            for (String id : ids) {
+                if (!newerHere(id, g0)) byKey.put(key(id), id);
+            }
+            if (byKey.isEmpty()) return Mono.empty();
+            return remote.getAll(byKey.keySet())
+                    .collectMap(Map.Entry::getKey, Map.Entry::getValue)
+                    .flatMap(found -> {
+                        List<Mono<Boolean>> writes = new ArrayList<>(byKey.size());
+                        synchronized (lock) {
+                            byKey.forEach((key, id) -> {
+                                Envelope<Object> theirs = found.get(key);
+                                // this instance's own writes are ordered exactly by newerHere; the
+                                // allowance is for another instance's clock
+                                if (theirs != null && !ours(id, theirs) && theirs.generation() >= g0 - SKEW_MILLIS)
+                                    return;
+                                if (newerHere(id, g0)) return;
+                                Envelope<Object> envelope = write.apply(id);
+                                generations.put(id, envelope.generation());
+                                writes.add(remote.putAsync(key, envelope));
+                            });
+                        }
+                        return Flux.merge(writes)
+                                .then()
+                                .timeout(SpringCacheStore.READ_TIMEOUT)
+                                .onErrorResume(e -> Mono.empty());
+                    })
+                    .publishOn(Schedulers.parallel());
+        }
+
+        @Override
+        void put(String id, Map<String, Object> entity) {
+            putAsync(id, entity);
+        }
+
+        @Override
+        Mono<Boolean> putAsync(String id, Map<String, Object> entity) {
+            synchronized (lock) {
+                long g = generation();
+                generations.put(id, g);
+                // the epochs are resolved in the write lane, so an evict after this lands after it
+                return remote.putCurrent(key(id), epochNames, entry(entity, List.of(), g));
+            }
+        }
+
+        @Override
+        void evict(String id) {
+            evictAsync(id);
+        }
+
+        @Override
+        Mono<Boolean> evictAsync(String id) {
+            synchronized (lock) {
+                long g = generation();
+                generations.put(id, g);
+                return remote.putAsync(key(id), tombstone(g));
+            }
+        }
+
+        @Override
+        void clear() {
+            // a new epoch, never Cache.clear(): on Redis that scans the keyspace
+            fence.accumulateAndGet(generation(), Math::max);
+            remote.bump(epochNames.get(0));
+        }
+
+        @Override
+        List<String> claimRefresh(Collection<String> stale) {
+            List<String> claimed = new ArrayList<>(stale.size());
+            for (String id : stale) {
+                if (refreshing.add(id)) claimed.add(id);
+            }
+            return claimed;
+        }
+
+        @Override
+        void refreshed(Collection<String> ids, int succeeded, int failed, int gone) {
+            refreshing.removeAll(ids);
+            if (success != null && succeeded > 0) success.increment(succeeded);
+            if (failure != null && failed > 0) failure.increment(failed);
+            if (notFound != null && gone > 0) notFound.increment(gone);
         }
     }
 

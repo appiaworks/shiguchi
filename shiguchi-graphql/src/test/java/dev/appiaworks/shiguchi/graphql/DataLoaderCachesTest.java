@@ -83,6 +83,15 @@ class DataLoaderCachesTest {
         return (String) result.get(key).get("name");
     }
 
+    /** The entity keys of a ConcurrentMap-backed Spring cache, without the epoch markers. */
+    static List<String> entryKeys(org.springframework.cache.Cache cache) {
+        return ((Map<?, ?>) cache.getNativeCache())
+                .keySet().stream()
+                        .map(String::valueOf)
+                        .filter(k -> !k.contains("epoch:"))
+                        .toList();
+    }
+
     // ============================================================ SPRING provider
 
     @Test
@@ -102,8 +111,10 @@ class DataLoaderCachesTest {
 
         assertThat(backend.calls).containsExactly(List.of("a1", "a2", "missing-1"));
         assertThat(name(second, "a1")).isEqualTo("v1-a1");
-        assertThat(manager.getCache("shiguchi-Author").get("a1")).isNotNull();
-        assertThat(manager.getCache("shiguchi-Author").get("missing-1")).isNull(); // not-found is not cached
+        DataLoaderCaches.SpringStore store = (DataLoaderCaches.SpringStore) caches.store("Author");
+        List<String> keys = entryKeys(manager.getCache("shiguchi-Author"));
+        assertThat(keys).containsExactlyInAnyOrder(store.key("a1"), store.key("a2")); // not-found is not cached
+        assertThat(keys).noneMatch(k -> k.endsWith(":a1") || k.contains("missing-1")); // ids are hashed
         assertThat(caches.isCached("Book")).isFalse(); // only configured types
     }
 
@@ -157,7 +168,8 @@ class DataLoaderCachesTest {
                             .block();
                     CacheManager named = ctx.getBean("shiguchiCacheManager", CacheManager.class);
                     CacheManager primary = ctx.getBean("appCacheManager", CacheManager.class);
-                    assertThat(named.getCache("shiguchi-Author").get("a1")).isNotNull();
+                    DataLoaderCaches.SpringStore store = (DataLoaderCaches.SpringStore) caches.store("Author");
+                    assertThat(entryKeys(named.getCache("shiguchi-Author"))).containsExactly(store.key("a1"));
                     assertThat(primary.getCacheNames()).doesNotContain("shiguchi-Author");
                 });
 
@@ -254,13 +266,15 @@ class DataLoaderCachesTest {
         assertThatThrownBy(() -> new DataLoaderCaches(
                         config(CacheProvider.SHIGUCHI, Duration.ofMinutes(1), Duration.ofMinutes(5))))
                 .hasMessageContaining("refresh-after");
-        // SPRING: warned and ignored, not rejected
-        new DataLoaderCaches(
-                config(CacheProvider.SPRING, Duration.ofMinutes(1), Duration.ofMinutes(5)),
-                new ConcurrentMapCacheManager(),
-                null,
-                null,
-                null);
+        // SPRING honours refresh-after too, so the same rule applies
+        assertThatThrownBy(() -> new DataLoaderCaches(
+                        config(CacheProvider.SPRING, Duration.ofMinutes(1), Duration.ofMinutes(5)),
+                        new ConcurrentMapCacheManager(),
+                        null,
+                        null,
+                        null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("refresh-after");
     }
 
     // ============================================================ metrics

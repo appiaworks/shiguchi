@@ -99,15 +99,19 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
      */
     public SpringCacheStore(
             org.springframework.cache.Cache cache, String namespace, ValueCodec<V> codec, StoreErrors errors) {
-        this(
-                cache,
-                namespace,
-                codec,
-                errors,
-                System::currentTimeMillis,
-                READ_TIMEOUT,
-                WriteLane.CAPACITY,
-                Schedulers.boundedElastic());
+        this(cache, namespace, codec, errors, System::currentTimeMillis);
+    }
+
+    /**
+     * @param clock the wall clock, in milliseconds, that the envelope lifetimes are compared with
+     */
+    public SpringCacheStore(
+            org.springframework.cache.Cache cache,
+            String namespace,
+            ValueCodec<V> codec,
+            StoreErrors errors,
+            LongSupplier clock) {
+        this(cache, namespace, codec, errors, clock, READ_TIMEOUT, WriteLane.CAPACITY, Schedulers.boundedElastic());
     }
 
     SpringCacheStore(
@@ -278,6 +282,42 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
         return lane.submit(() -> cache.put(key, payload));
     }
 
+    /**
+     * Writes {@code envelope} under the epochs {@code epochNames} have when the write runs, ignoring the
+     * envelope's own: resolved inside the write lane, so this write and every other write of this store
+     * land in call order, an evict after it included. Completes with true once handed to the cache;
+     * false when the value cannot be encoded, the lane is full, or the epochs cannot be read.
+     */
+    public Mono<Boolean> putCurrent(String key, List<String> epochNames, Envelope<V> envelope) {
+        byte[] value;
+        try {
+            value = envelope.value() == null ? null : codec.encode(envelope.value());
+        } catch (RuntimeException e) {
+            errors.record("put", e);
+            if (unencodable.add(String.valueOf(e.getMessage()))) {
+                log.warn("Cache {}: cannot store a value: {}", errors.cache(), e.getMessage());
+            }
+            return Mono.just(false);
+        }
+        if (!breaker.allow()) {
+            errors.record("breaker", null);
+            return Mono.just(false);
+        }
+        List<String> names = List.copyOf(epochNames);
+        return Mono.fromFuture(lane.submit(() -> {
+            List<String> epochs = epochs(names).block(timeout.multipliedBy(names.size() + 1L));
+            if (epochs == null) throw new IllegalStateException("epochs unavailable");
+            byte[] bytes = format(
+                    envelope.storedAtMillis(),
+                    envelope.freshUntilMillis(),
+                    envelope.staleUntilMillis(),
+                    envelope.generation(),
+                    epochs,
+                    value);
+            cache.put(key, Base64.getEncoder().encodeToString(bytes));
+        }));
+    }
+
     private CompletableFuture<Boolean> enqueueEvict(String key) {
         if (!breaker.allow()) {
             errors.record("breaker", null);
@@ -378,20 +418,30 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
     // ------------------------------------------------------------------ envelope format
 
     byte[] encode(Envelope<V> envelope) {
+        return format(
+                envelope.storedAtMillis(),
+                envelope.freshUntilMillis(),
+                envelope.staleUntilMillis(),
+                envelope.generation(),
+                envelope.epochs(),
+                envelope.value() == null ? null : codec.encode(envelope.value()));
+    }
+
+    private static byte[] format(
+            long storedAt, long freshUntil, long staleUntil, long generation, List<String> epochs, byte[] value) {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(256);
         try (DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeByte(FORMAT);
-            out.writeLong(envelope.storedAtMillis());
-            out.writeLong(envelope.freshUntilMillis());
-            out.writeLong(envelope.staleUntilMillis());
-            out.writeLong(envelope.generation());
-            out.writeInt(envelope.epochs().size());
-            for (String epoch : envelope.epochs()) out.writeUTF(epoch);
-            if (envelope.value() == null) {
+            out.writeLong(storedAt);
+            out.writeLong(freshUntil);
+            out.writeLong(staleUntil);
+            out.writeLong(generation);
+            out.writeInt(epochs.size());
+            for (String epoch : epochs) out.writeUTF(epoch);
+            if (value == null) {
                 out.writeBoolean(false);
             } else {
                 out.writeBoolean(true);
-                byte[] value = codec.encode(envelope.value());
                 out.writeInt(value.length);
                 out.write(value);
             }
