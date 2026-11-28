@@ -662,6 +662,33 @@ class GatewayPropertiesValidatorTest {
     }
 
     @Test
+    @DisplayName("GIVEN graphql.response-cache vary-headers with a non-token name WHEN validated SHOULD reject it")
+    void GIVEN_graphql_response_cache_bad_vary_header_WHEN_validated_SHOULD_reject() {
+        var props = new GatewayProperties();
+        props.getGraphql().getResponseCache().setEnabled(true);
+        props.getGraphql().getResponseCache().setVaryHeaders(java.util.List.of("X-Tenant", "X Bad:"));
+
+        assertThat(GatewayPropertiesValidator.problems(props))
+                .singleElement()
+                .asString()
+                .startsWith("shiguchi.graphql.response-cache.vary-headers[1]: ")
+                .contains("HTTP header name");
+    }
+
+    @Test
+    @DisplayName("GIVEN graphql.response-cache enabled with a blank cache-name WHEN validated SHOULD reject it")
+    void GIVEN_graphql_response_cache_blank_cache_name_WHEN_validated_SHOULD_reject() {
+        var props = new GatewayProperties();
+        props.getGraphql().getResponseCache().setEnabled(true);
+        props.getGraphql().getResponseCache().setCacheName(" ");
+
+        assertThat(GatewayPropertiesValidator.problems(props))
+                .singleElement()
+                .asString()
+                .startsWith("shiguchi.graphql.response-cache.cache-name: ");
+    }
+
+    @Test
     @DisplayName(
             "GIVEN graphql.response-cache enabled with a negative stale-while-revalidate WHEN validated SHOULD reject it")
     void given_responseCacheWithNegativeStaleWhileRevalidate_when_validated_should_reject() {

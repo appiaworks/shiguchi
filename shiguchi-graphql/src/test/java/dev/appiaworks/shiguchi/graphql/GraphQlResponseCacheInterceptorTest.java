@@ -332,6 +332,60 @@ class GraphQlResponseCacheInterceptorTest {
         assertThat(cacheStatus(anonymousAgain)).isEqualTo("shiguchi; hit");
     }
 
+    private WebGraphQlResponse runAs(WebGraphQlRequest request, String user, String... authorities) {
+        return interceptor
+                .intercept(request, chain)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        new TestingAuthenticationToken(user, "n/a", authorities)))
+                .block(Duration.ofSeconds(5));
+    }
+
+    private static WebGraphQlRequest withHeader(String name, String value) {
+        HttpHeaders headers = new HttpHeaders();
+        if (value != null) headers.add(name, value);
+        return new WebGraphQlRequest(
+                URI.create("http://gw/graphql"),
+                headers,
+                new LinkedMultiValueMap<>(),
+                null,
+                Map.of(),
+                Map.of("query", ITEM_QUERY, "variables", Map.of("id", "1")),
+                "1",
+                Locale.ENGLISH);
+    }
+
+    @Test
+    @DisplayName("GIVEN a per-caller key WHEN one name asks with different authorities SHOULD NOT share an entry")
+    void GIVEN_per_caller_key_WHEN_same_name_different_authorities_SHOULD_not_share() {
+        runAs(http(ITEM_QUERY, Map.of("id", "1")), "alice", "ROLE_ADMIN", "ROLE_USER");
+        WebGraphQlResponse reordered = runAs(http(ITEM_QUERY, Map.of("id", "1")), "alice", "ROLE_USER", "ROLE_ADMIN");
+        WebGraphQlResponse fewer = runAs(http(ITEM_QUERY, Map.of("id", "1")), "alice", "ROLE_USER");
+
+        assertThat(cacheStatus(reordered)).isEqualTo("shiguchi; hit");
+        assertThat(cacheStatus(fewer)).startsWith("shiguchi; fwd=miss");
+        assertThat(executions).hasValue(2);
+    }
+
+    @Test
+    @DisplayName("GIVEN vary-headers X-Tenant WHEN tenants differ SHOULD key each tenant apart, even on a shared plan")
+    void GIVEN_vary_headers_WHEN_tenants_differ_SHOULD_not_share() {
+        config.setVaryByPrincipal(false);
+        config.setVaryHeaders(List.of("X-Tenant"));
+        rebuild();
+
+        run(chain, withHeader("X-Tenant", "acme"), "alice");
+        WebGraphQlResponse acmeBob = run(chain, withHeader("x-tenant", "acme"), "bob");
+        WebGraphQlResponse globex = run(chain, withHeader("X-Tenant", "globex"), "alice");
+        WebGraphQlResponse empty = run(chain, withHeader("X-Tenant", ""), "alice");
+        WebGraphQlResponse missing = run(chain, withHeader("X-Tenant", null), "alice");
+
+        assertThat(cacheStatus(acmeBob)).isEqualTo("shiguchi; hit");
+        assertThat(cacheStatus(globex)).startsWith("shiguchi; fwd=miss");
+        assertThat(cacheStatus(empty)).startsWith("shiguchi; fwd=miss");
+        assertThat(cacheStatus(missing)).startsWith("shiguchi; fwd=miss");
+        assertThat(executions).hasValue(4);
+    }
+
     @Test
     @DisplayName("GIVEN vary-by-principal off WHEN two callers send the same query SHOULD share one entry")
     void given_vary_by_principal_off_when_two_callers_should_share_entry() {
@@ -479,9 +533,10 @@ class GraphQlResponseCacheInterceptorTest {
 
         assertThat(executions).hasValue(1);
         assertThat(cacheStatus(second)).isEqualTo("shiguchi; hit");
-        assertThat(GraphQlResponseCache.key(query, "Q", a, "alice"))
-                .isEqualTo(GraphQlResponseCache.key(query, "Q", b, "alice"))
-                .isNotEqualTo(GraphQlResponseCache.key(query, "Q", Map.of("id", "2", "lang", "en"), "alice"));
+        assertThat(GraphQlResponseCache.key(query, "Q", a, "alice", List.of()))
+                .isEqualTo(GraphQlResponseCache.key(query, "Q", b, "alice", List.of()))
+                .isNotEqualTo(
+                        GraphQlResponseCache.key(query, "Q", Map.of("id", "2", "lang", "en"), "alice", List.of()));
     }
 
     @Test

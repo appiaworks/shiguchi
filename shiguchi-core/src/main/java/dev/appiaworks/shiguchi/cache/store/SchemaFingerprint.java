@@ -2,11 +2,15 @@ package dev.appiaworks.shiguchi.cache.store;
 
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
+import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.List;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 
@@ -35,6 +39,34 @@ public final class SchemaFingerprint {
         String value = of(files.get(), rendering.get());
         memo = new Memo(snapshot, value);
         return value;
+    }
+
+    /**
+     * The fingerprint of what {@code registry} serves: every registered service's descriptors and its
+     * JSON print options, recomputed only when the registry's {@link GrpcRouteRegistry#snapshot()}
+     * changed.
+     */
+    public String get(GrpcRouteRegistry registry) {
+        return get(
+                registry.snapshot(),
+                () -> {
+                    List<FileDescriptor> files = new ArrayList<>();
+                    for (ServiceEndpointContext ctx : registry.contextsInStableOrder()) {
+                        files.addAll(ctx.getFileDescriptors().values());
+                    }
+                    return files;
+                },
+                () -> {
+                    StringBuilder rendering = new StringBuilder();
+                    for (ServiceEndpointContext ctx : registry.contextsInStableOrder()) {
+                        rendering
+                                .append(ctx.getConfig().getName())
+                                .append('=')
+                                .append(ctx.getPrintOptions())
+                                .append(';');
+                    }
+                    return rendering.toString();
+                });
     }
 
     /** SHA-256 (hex, first 16 bytes) over the closure of {@code files} and the rendering configuration. */
