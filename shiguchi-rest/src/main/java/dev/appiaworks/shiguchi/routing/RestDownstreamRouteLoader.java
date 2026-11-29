@@ -165,8 +165,12 @@ public class RestDownstreamRouteLoader implements ServiceLoader {
                 loadStatus.recordLoaded(svcDef.getName());
                 log.info("Deferred downstream load succeeded for service '{}'", svcDef.getName());
             } catch (Exception e) {
-                log.error(
-                        "Failed to load downstream OpenAPI for service '{}': {}", svcDef.getName(), e.getMessage(), e);
+                // Not an error yet: the pending-load retrier runs next and reports what is still missing.
+                log.warn(
+                        "Downstream OpenAPI load for service '{}' still failing after startup: {}",
+                        svcDef.getName(),
+                        e.getMessage());
+                log.debug("Downstream OpenAPI load failure for service '{}'", svcDef.getName(), e);
                 loadStatus.recordFailure(svcDef.getName(), "ready-retry", e);
             }
         }
