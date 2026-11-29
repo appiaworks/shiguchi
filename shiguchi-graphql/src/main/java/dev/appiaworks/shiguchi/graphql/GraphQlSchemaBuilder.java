@@ -85,6 +85,9 @@ public class GraphQlSchemaBuilder {
     private final Map<String, Integer> collectingCosts = new LinkedHashMap<>();
 
     private final List<Relationship> collectingRelationships = new ArrayList<>();
+    /** Each companion line emitted in the build in progress, so one whose target type is absent can be taken out. */
+    private final List<Companion> collectingCompanions = new ArrayList<>();
+
     private volatile List<Relationship> relationships = List.of();
     private final List<RelationshipSource.BatchKey> collectingKeys = new ArrayList<>();
     private volatile List<RelationshipSource.BatchKey> batchKeys = List.of();
@@ -270,6 +273,7 @@ public class GraphQlSchemaBuilder {
         collectingCosts.clear();
         placeholderOnlyTypes.clear();
         collectingRelationships.clear();
+        collectingCompanions.clear();
         collectingKeys.clear();
         typeClaims.clear();
         collisions.clear();
@@ -445,6 +449,8 @@ public class GraphQlSchemaBuilder {
                 }
             });
         }
+
+        dropUnresolvedCompanions(typeDefs);
 
         // Assemble final SDL
         boolean federation = isFederationEnabled();
@@ -759,11 +765,11 @@ public class GraphQlSchemaBuilder {
             // instead of failing the parent.
             for (Relationship rel : resolver().relationships(descriptor, field)) {
                 collectingRelationships.add(rel);
-                sb.append("  ").append(rel.fieldName()).append(": ");
-                if (rel.many() || rel.idList())
-                    sb.append('[').append(rel.resolvedType()).append("!]");
-                else sb.append(rel.resolvedType());
-                sb.append("\n");
+                String line = "  " + rel.fieldName() + ": "
+                        + (rel.many() || rel.idList() ? "[" + rel.resolvedType() + "!]" : rel.resolvedType())
+                        + "\n";
+                sb.append(line);
+                collectingCompanions.add(new Companion(typeName, line, rel));
             }
         }
         // A message that declares no fields would be a field-less object type, which GraphQL forbids.
@@ -993,6 +999,47 @@ public class GraphQlSchemaBuilder {
         typeDefs.putIfAbsent(connName, relayTransformer.generateConnectionSdl(connName, nodeType));
         emitObjectType(nodeDesc, typeDefs, emitted, 0, yamlOverrides, federationKeys);
         return connName;
+    }
+
+    /** A companion field line as emitted into {@code typeName}'s definition, with the relationship behind it. */
+    private record Companion(String typeName, String line, Relationship rel) {}
+
+    /**
+     * Takes out each companion field whose target type the schema lacks, once every type is known
+     * (a target can be emitted after the field that points at it). The owning service may not have
+     * loaded yet: the field would make the schema invalid, so it is left out, with its relationship,
+     * until a rebuild finds the type. Logged once per field until it resolves again.
+     */
+    private void dropUnresolvedCompanions(Map<String, String> typeDefs) {
+        for (Companion companion : collectingCompanions) {
+            Relationship rel = companion.rel();
+            String key = "unresolved-relationship|" + companion.typeName() + "." + rel.fieldName() + "|"
+                    + rel.resolvedType();
+            if (typeDefs.containsKey(rel.resolvedType())) {
+                warnedTypeNames.remove(key);
+                continue;
+            }
+            String def = typeDefs.get(companion.typeName());
+            if (def != null) {
+                int at = def.lastIndexOf(companion.line());
+                if (at >= 0) {
+                    def = def.substring(0, at)
+                            + def.substring(at + companion.line().length());
+                    typeDefs.put(companion.typeName(), def);
+                }
+            }
+            collectingRelationships.removeIf(r -> r == rel);
+            if (warnedTypeNames.add(key)) {
+                log.warn(
+                        "GraphQL field {}.{} left out: its type '{}' is not in the schema. The service that owns"
+                                + " '{}' may not have loaded yet; the field returns on the next schema rebuild once"
+                                + " it has",
+                        companion.typeName(),
+                        rel.fieldName(),
+                        rel.resolvedType(),
+                        rel.resolvedType());
+            }
+        }
     }
 
     /**
