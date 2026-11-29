@@ -342,6 +342,15 @@ public class GrpcRouteRegistry {
         return result;
     }
 
+    /**
+     * An object that is replaced, never mutated, whenever a context is registered, replaced or
+     * removed: two calls return the same instance exactly when the routes did not change in between.
+     * Lets a caller memoise something derived from the routes on its identity.
+     */
+    public Object snapshot() {
+        return routeToContext;
+    }
+
     public List<ServiceEndpointContext> allContexts() {
         return List.copyOf(contextByServiceName.values());
     }

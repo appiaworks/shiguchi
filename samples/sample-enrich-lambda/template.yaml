@@ -1,0 +1,70 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Shiguchi enrichment on AWS Lambda: an SQS consumer that enriches orders with their customers
+  through one batched gRPC call per invocation, with partial batch responses and SnapStart.
+
+Parameters:
+  BackendHost:
+    Type: String
+    Description: Host of the gRPC ShopService backend (reachable from the function's network).
+  BackendPort:
+    Type: Number
+    Default: 9090
+    Description: Port of the gRPC ShopService backend.
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 1024
+
+Resources:
+  OrdersDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+
+  OrdersQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      # At least six times the function timeout, as AWS recommends for SQS event sources.
+      VisibilityTimeout: 180
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrdersDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  EnrichOrdersFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: java21
+      Architectures: [x86_64]
+      Handler: dev.appiaworks.shiguchi.sample.enrich.lambda.EnrichOrdersHandler::handleRequest
+      CodeUri: build/distributions/sample-enrich-lambda.zip
+      # SnapStart snapshots published versions; the alias makes every deploy publish one.
+      AutoPublishAlias: live
+      SnapStart:
+        ApplyOn: PublishedVersions
+      Environment:
+        Variables:
+          BACKEND_HOST: !Ref BackendHost
+          BACKEND_PORT: !Ref BackendPort
+      Events:
+        Orders:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt OrdersQueue.Arn
+            BatchSize: 10
+            MaximumBatchingWindowInSeconds: 1
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+Outputs:
+  OrdersQueueUrl:
+    Description: Send orders here.
+    Value: !Ref OrdersQueue
+  OrdersDeadLetterQueueUrl:
+    Description: Messages that failed three times.
+    Value: !Ref OrdersDeadLetterQueue
+  FunctionAlias:
+    Description: The published, SnapStart-enabled alias.
+    Value: !Ref EnrichOrdersFunctionAliaslive

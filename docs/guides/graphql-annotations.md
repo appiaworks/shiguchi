@@ -297,6 +297,11 @@ is null without an error. Per request and loader at most 20 keys carry their own
 single error with `extensions.omittedFailures` (the count of the rest of its batch) and the other failed keys of
 that batch are null. Set `shiguchi.graphql.data-loader.on-error: "NULL"` to resolve failed keys to null with
 only a log warning, as releases before this setting did (quote it: a bare `NULL` is a YAML null).
+A failed key is `null` for every relationship shape. In an id list (`repeated string author_ids`) the failed
+entries are dropped from the list, and a list whose every entry failed is `null`, not `[]`.
+
+An unset key schedules no load: a missing or empty id, and a string id that is blank (`"  "`), resolve to null
+(an empty list for a one-to-many field) without a backend call, and blank entries of an id list are skipped.
 
 All three pieces are needed for `resolves_type` to resolve:
 
@@ -350,7 +355,8 @@ yields `books: [Book!]` on `Author`, and `authors { books { title } }` costs one
 - Duplicate parent ids send each distinct key once, and `data-loader.max-batch-size` splits a large batch into
   chunks like any other loader.
 - A batch failure follows `data-loader.on-error`: under `ERROR` (default) the field errors; under `NULL` it
-  resolves to `[]` with a log warning.
+  resolves to `null` with a log warning. A failed load is `null` in both modes, and so is a key past the
+  20-error cap; `[]` always means the parent has no children, never that the load failed.
 - `data-loader.max-children-per-key` (default `0`, no cap) fails a key that has more children than the cap
   instead of answering them. It protects the response, not the upstream: the batch response is already
   decoded when the cap is applied, so size the upstream page itself for large fan-outs.
@@ -613,7 +619,7 @@ itself: the GraphQL starter brings it in at runtime scope only.
 
 The maps are the JSON form of the entity, with the JSON field names, which is what a Jackson client reads. A
 grouped loader is named `Type#by:camelCase(groupBy)` and, like the gRPC one, stays out of `_entities` and the
-caches; a parent with no children gets an empty list. `RelationshipDefinition.one` / `many` are the code form of a
+caches; a parent with no children gets an empty list, and a parent whose batch failed gets `null`. `RelationshipDefinition.one` / `many` are the code form of a
 YAML `relationships` entry and win over one on the same `Type.field`.
 
 Limits:

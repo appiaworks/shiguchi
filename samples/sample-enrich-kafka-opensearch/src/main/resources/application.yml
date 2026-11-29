@@ -1,0 +1,47 @@
+spring:
+  application:
+    name: sample-enrich-kafka-opensearch
+  main:
+    # Headless: no HTTP server. The gateway keeps its services, schema, loaders, caches and the
+    # Enricher, and leaves out its routes. The Kafka threads keep the JVM up.
+    web-application-type: none
+  grpc:
+    server:
+      # The in-process Author backend (AuthorBackend). In production it is a separate service.
+      port: 9095
+
+shiguchi:
+  ui:
+    enabled: false
+  openapi:
+    enabled: false
+  services:
+    - name: library
+      host: localhost
+      port: 9095
+      # The schema comes from the compiled stubs, not from server reflection, so the plan can be
+      # built at startup before the backend is listening.
+      mode: STATIC
+      static-service-classes:
+        - dev.appiaworks.shiguchi.sample.enrich.kafka.proto.LibraryGrpc
+  graphql:
+    data-loader:
+      cache:
+        # Authors loaded for one batch are reused by the next ones for 10 minutes; author-updates
+        # replaces an entry as soon as the author changes (DataLoaderCaches.put).
+        Author:
+          ttl: 10m
+          max-size: 10000
+
+sample:
+  kafka:
+    bootstrap-servers: localhost:9092
+    group-id: book-enricher
+    books-topic: books
+    author-updates-topic: author-updates
+    dlq-topic: books-dlq
+    max-poll-records: 500
+    enrich-timeout: 2m
+  opensearch:
+    url: http://localhost:9200
+    index: books

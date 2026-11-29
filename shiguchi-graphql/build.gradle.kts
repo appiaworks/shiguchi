@@ -23,6 +23,8 @@ dependencies {
     compileOnly(project(":shiguchi-ui"))
     // The REDIS backend of the per-caller cost budget; present only when the application has it.
     compileOnly("org.springframework.boot:spring-boot-starter-data-redis-reactive")
+    // Binds the SPRING data-loader caches' metrics through Boot's CacheMetricsRegistrar when present.
+    compileOnly("org.springframework.boot:spring-boot-cache")
 
 
     testImplementation(libs.spring.boot.starter.test)
@@ -39,5 +41,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-starter-data-redis-reactive")
     testImplementation("com.github.codemonstur:embedded-redis:1.4.4")
     testImplementation("io.lettuce:lettuce-core:7.9.0.RELEASE")
+    // CaffeineCacheManager for the SPRING data-loader cache provider tests.
+    testImplementation("org.springframework:spring-context-support")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

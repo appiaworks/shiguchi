@@ -2,6 +2,10 @@ package dev.appiaworks.shiguchi.graphql;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import dev.appiaworks.shiguchi.cache.store.Envelope;
+import dev.appiaworks.shiguchi.cache.store.Hashing;
+import dev.appiaworks.shiguchi.cache.store.RemoteCacheStore;
+import dev.appiaworks.shiguchi.cache.store.SchemaFingerprint;
 import dev.appiaworks.shiguchi.config.GraphQlConfig;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
@@ -15,42 +19,48 @@ import graphql.language.Selection;
 import graphql.parser.Parser;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Mono;
 
 /**
  * The GraphQL response cache: whole query responses kept for the TTL of the methods behind their
  * root fields ({@code (shiguchi.method).cache_ttl_seconds}), keyed by document, operation,
- * variables and, when the key is per caller, the principal. {@link GraphQlResponseCacheInterceptor}
- * decides per request; this class holds the entries, the parsed shape of each document and the
- * counters, and empties itself on every schema reload.
+ * variables, the {@code vary-headers} and, when the key is per caller, the principal's name and
+ * granted authorities. {@link GraphQlResponseCacheInterceptor} decides per request; this class
+ * holds the entries, the parsed shape of each document and the counters.
  *
- * <p>Bounded by {@code shiguchi.graphql.response-cache.max-entries}, least recently used first.
- * Each gateway replica has its own cache; there is no cross-instance invalidation.
+ * <p>With the {@code SHIGUCHI} provider the entries live in memory on each instance, bounded by
+ * {@code max-entries}, and a schema reload empties them. With {@code SPRING} they live in a Spring
+ * cache shared by every instance on it: a mutation bumps the epoch of each service it touched (a
+ * root field the cache cannot read bumps the global one), every entry records the epochs current
+ * when its lookup ran and is valid only while they still are, and every storage key carries the
+ * schema fingerprint, so a schema change starts cold.
  */
 class GraphQlResponseCache implements SchemaReloadListener {
 
     private static final Logger log = LoggerFactory.getLogger(GraphQlResponseCache.class);
     static final String METER = "shiguchi.graphql.response.cache";
+    static final String GLOBAL_EPOCH = "global";
+    static final String SERVICE_EPOCH = "svc:";
 
     enum Outcome {
         HIT,
@@ -65,14 +75,22 @@ class GraphQlResponseCache implements SchemaReloadListener {
         final Instant storedAt;
         final Instant expiresAt;
         final Instant staleUntil;
-        final AtomicBoolean refreshing = new AtomicBoolean();
 
         Entry(ExecutionResult result, Set<String> services, Instant storedAt, Duration ttl, Duration swr) {
+            this(
+                    result,
+                    services,
+                    storedAt,
+                    storedAt.plus(ttl),
+                    storedAt.plus(ttl).plus(swr));
+        }
+
+        Entry(ExecutionResult result, Set<String> services, Instant storedAt, Instant expiresAt, Instant staleUntil) {
             this.result = result;
             this.services = Set.copyOf(services);
             this.storedAt = storedAt;
-            this.expiresAt = storedAt.plus(ttl);
-            this.staleUntil = expiresAt.plus(swr);
+            this.expiresAt = expiresAt;
+            this.staleUntil = staleUntil;
         }
 
         boolean fresh(Instant now) {
@@ -87,6 +105,13 @@ class GraphQlResponseCache implements SchemaReloadListener {
             return Math.max(0, Duration.between(storedAt, now).getSeconds());
         }
     }
+
+    /**
+     * What a lookup found ({@code entry}, null on a miss) and what storing the response needs back:
+     * the storage key and, for {@code SPRING}, the epochs current at the lookup, null when the store
+     * could not tell them (nothing is then written).
+     */
+    record Lookup(String storeKey, Entry entry, List<String> epochs) {}
 
     /** One operation of a document: its kind and the names of its root fields, or opaque. */
     record OperationShape(OperationDefinition.Operation type, List<String> rootFields, boolean opaque) {}
@@ -110,6 +135,9 @@ class GraphQlResponseCache implements SchemaReloadListener {
     private final BooleanSupplier callerDecisions;
     private final Cache<String, Entry> entries;
     private final Cache<String, Map<String, OperationShape>> shapes;
+    private final RemoteCacheStore<ExecutionResult> remote;
+    private final Supplier<String> fingerprint;
+    private final Set<String> refreshing = ConcurrentHashMap.newKeySet();
     private final Map<Outcome, Counter> counters = new EnumMap<>(Outcome.class);
     private final Map<Outcome, AtomicLong> counts = new EnumMap<>(Outcome.class);
 
@@ -133,11 +161,35 @@ class GraphQlResponseCache implements SchemaReloadListener {
             MeterRegistry meters,
             Clock clock,
             BooleanSupplier callerDecisions) {
+        this(config, registry, meters, clock, callerDecisions, null, null);
+    }
+
+    /**
+     * @param remote the {@code SPRING} store; null keeps the entries in memory ({@code SHIGUCHI})
+     * @param fingerprint the schema fingerprint in every storage key; null = the registry's
+     */
+    GraphQlResponseCache(
+            GraphQlConfig.ResponseCacheConfig config,
+            GrpcRouteRegistry registry,
+            MeterRegistry meters,
+            Clock clock,
+            BooleanSupplier callerDecisions,
+            RemoteCacheStore<ExecutionResult> remote,
+            Supplier<String> fingerprint) {
         this.callerDecisions = callerDecisions;
         this.config = config;
         this.registry = registry;
         this.clock = clock;
-        this.entries = Caffeine.newBuilder().maximumSize(config.getMaxEntries()).build();
+        this.remote = remote;
+        if (fingerprint != null) {
+            this.fingerprint = fingerprint;
+        } else {
+            SchemaFingerprint memo = new SchemaFingerprint();
+            this.fingerprint = () -> memo.get(registry);
+        }
+        this.entries = Caffeine.newBuilder()
+                .maximumSize(remote == null ? config.getMaxEntries() : 0)
+                .build();
         this.shapes = Caffeine.newBuilder().maximumSize(config.getMaxEntries()).build();
         for (Outcome o : Outcome.values()) {
             counts.put(o, new AtomicLong());
@@ -233,19 +285,52 @@ class GraphQlResponseCache implements SchemaReloadListener {
 
     // ------------------------------------------------------------------ keys
 
-    /** SHA-256 over the document, the operation, the variables in canonical form and the caller. */
-    static String key(String document, String operationName, Map<String, Object> variables, String principal) {
-        StringBuilder sb = new StringBuilder(document.length() + 64);
-        sb.append(document).append('\u0000');
-        sb.append(operationName == null ? "" : operationName).append('\u0000');
-        canonical(variables, sb);
-        sb.append('\u0000').append(principal == null ? "" : principal);
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(sb.toString().getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
+    /**
+     * SHA-256 over the length-prefixed document, operation, variables in canonical form, caller and
+     * varying headers.
+     *
+     * @param caller {@link #caller} of the principal on a per-caller plan; empty on a shared one
+     * @param varying {@link #varying} of the request: one part per {@code vary-headers} entry
+     */
+    static String key(
+            String document, String operationName, Map<String, Object> variables, String caller, List<String> varying) {
+        StringBuilder canonical = new StringBuilder();
+        canonical(variables, canonical);
+        String[] parts = new String[4 + varying.size()];
+        parts[0] = document;
+        parts[1] = operationName == null ? "" : operationName;
+        parts[2] = canonical.toString();
+        parts[3] = caller == null ? "" : caller;
+        for (int i = 0; i < varying.size(); i++) parts[4 + i] = varying.get(i);
+        return Hashing.sha256(parts);
+    }
+
+    /**
+     * The caller part of a per-caller key: the principal's name and a hash of its sorted granted
+     * authorities, so one name holding different authorities (a token re-issued with fewer roles)
+     * never shares an entry.
+     */
+    static String caller(String name, Collection<String> authorities) {
+        String[] sorted =
+                authorities.stream().filter(java.util.Objects::nonNull).sorted().toArray(String[]::new);
+        return Hashing.sha256(name == null ? "" : name, Hashing.sha256(sorted));
+    }
+
+    /**
+     * One key part per {@code vary-headers} entry: {@code name=value[,value...]} with the name in
+     * lower case, or the bare name when the request does not carry the header (so a missing header
+     * and an empty one differ).
+     */
+    List<String> varying(org.springframework.http.HttpHeaders headers) {
+        List<String> names = config.getVaryHeaders();
+        if (names == null || names.isEmpty()) return List.of();
+        List<String> parts = new ArrayList<>(names.size());
+        for (String name : names) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            List<String> values = headers.get(name);
+            parts.add(values == null ? lower : lower + "=" + String.join(",", values));
         }
+        return parts;
     }
 
     /** A deterministic rendering of the variables: maps by sorted key, so field order never matters. */
@@ -293,19 +378,89 @@ class GraphQlResponseCache implements SchemaReloadListener {
 
     // ------------------------------------------------------------------ entries
 
-    Entry get(String key) {
-        return entries.getIfPresent(key);
+    /** Whether entries live in a Spring cache shared across instances. */
+    boolean remote() {
+        return remote != null;
     }
 
-    Entry store(String key, ExecutionResult result, Set<String> services, Duration ttl) {
-        Entry entry = new Entry(result, services, clock.instant(), ttl, staleWhileRevalidate());
-        entries.put(key, entry);
-        return entry;
+    /**
+     * Finds the entry under {@code key}. In memory this completes at once; on {@code SPRING} the entry
+     * and the epochs of the plan's services are read in parallel, and an entry written under other
+     * epochs reads as a miss. Never empty, never an error: a store that cannot answer is a miss.
+     */
+    Mono<Lookup> lookup(String key, Plan plan) {
+        if (remote == null) {
+            return Mono.just(new Lookup(key, entries.getIfPresent(key), null));
+        }
+        String storeKey = remote.key(fingerprint.get(), key);
+        Mono<Optional<Envelope<ExecutionResult>>> envelope =
+                remote.get(storeKey).map(Optional::of).defaultIfEmpty(Optional.empty());
+        Mono<Optional<List<String>>> epochs =
+                remote.epochs(epochNames(plan.services())).map(Optional::of).defaultIfEmpty(Optional.empty());
+        return Mono.zip(envelope, epochs).map(found -> {
+            List<String> current = found.getT2().orElse(null);
+            Envelope<ExecutionResult> stored = found.getT1().orElse(null);
+            Entry entry = null;
+            if (stored != null && current != null && !stored.tombstone() && stored.validFor(current)) {
+                entry = new Entry(
+                        stored.value(),
+                        plan.services(),
+                        Instant.ofEpochMilli(stored.storedAtMillis()),
+                        Instant.ofEpochMilli(stored.freshUntilMillis()),
+                        Instant.ofEpochMilli(stored.staleUntilMillis()));
+            }
+            return new Lookup(storeKey, entry, current);
+        });
+    }
+
+    /**
+     * Stores {@code result} for what {@code lookup} found. On {@code SPRING} it is written under the
+     * epochs read at the lookup, so a mutation that landed while the query ran leaves it invalid; it
+     * is not written at all when those epochs are unknown or the value cannot be encoded.
+     *
+     * @return whether it was stored (on {@code SPRING}: handed to the store's write lane)
+     */
+    boolean store(Lookup lookup, ExecutionResult result, Plan plan) {
+        Duration ttl = plan.ttl();
+        if (remote == null) {
+            entries.put(
+                    lookup.storeKey(),
+                    new Entry(result, plan.services(), clock.instant(), ttl, staleWhileRevalidate()));
+            return true;
+        }
+        if (lookup.epochs() == null) return false;
+        long now = clock.millis();
+        long freshUntil = now + ttl.toMillis();
+        Envelope<ExecutionResult> envelope = new Envelope<>(
+                result, now, freshUntil, freshUntil + staleWhileRevalidate().toMillis(), lookup.epochs(), now);
+        return remote.put(lookup.storeKey(), envelope);
+    }
+
+    /** Claims the one background refresh of {@code storeKey}; false when one is already running. */
+    boolean startRefresh(String storeKey) {
+        return refreshing.add(storeKey);
+    }
+
+    /** Releases {@code storeKey} for the next refresh, whether this one stored or not. */
+    void endRefresh(String storeKey) {
+        refreshing.remove(storeKey);
+    }
+
+    /** The epochs an entry built from {@code services} depends on: the global one first, then each service's, sorted. */
+    static List<String> epochNames(Set<String> services) {
+        List<String> names = new ArrayList<>(services.size() + 1);
+        names.add(GLOBAL_EPOCH);
+        services.stream().sorted().forEach(s -> names.add(SERVICE_EPOCH + s));
+        return names;
     }
 
     /** Drops every entry that came, in part or in whole, from one of these services. */
     void evictServices(Set<String> services) {
         if (services.isEmpty()) return;
+        if (remote != null) {
+            for (String s : services) remote.bump(SERVICE_EPOCH + s);
+            return;
+        }
         entries.asMap().values().removeIf(entry -> {
             for (String s : entry.services) {
                 if (services.contains(s)) return true;
@@ -315,9 +470,18 @@ class GraphQlResponseCache implements SchemaReloadListener {
     }
 
     void invalidateAll() {
+        if (remote != null) {
+            remote.bump(GLOBAL_EPOCH);
+            return;
+        }
         entries.invalidateAll();
     }
 
+    /**
+     * Forgets the parsed documents and, in memory, every entry. A shared {@code SPRING} cache is left
+     * alone: each instance reloads on its own, and its storage keys carry the schema fingerprint, so
+     * entries of another schema are never read.
+     */
     @Override
     public void onSchemaReloaded() {
         entries.invalidateAll();
@@ -335,6 +499,7 @@ class GraphQlResponseCache implements SchemaReloadListener {
         return counts.get(outcome).get();
     }
 
+    /** Entries held in memory; always 0 on {@code SPRING}, whose cache this instance cannot count. */
     long size() {
         entries.cleanUp();
         return entries.estimatedSize();

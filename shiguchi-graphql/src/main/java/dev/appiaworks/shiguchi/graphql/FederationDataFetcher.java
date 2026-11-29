@@ -113,7 +113,8 @@ public class FederationDataFetcher {
                 continue;
             }
             Object idObj = rep.get(keyField);
-            if (idObj == null) {
+            // A blank string key is no key (an unset proto3 string): no backend call, the entity is null.
+            if (idObj == null || GrpcRelationshipDataFetcher.blank(idObj)) {
                 log.warn(
                         "[Federation] Representation for type '{}' missing key field '{}'; skipping",
                         typeName,

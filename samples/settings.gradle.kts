@@ -50,7 +50,10 @@ include(
     "sample-static-schema",
     "sample-secured-gateway",
     "sample-validation",
-    "sample-protobuf-java-extras"
+    "sample-protobuf-java-extras",
+    "sample-enrich-kafka-opensearch",
+    "sample-enrich-lambda",
+    "sample-enrich-flink"
 )
 
 // The BFF sample is three parts under one folder; Gradle sees the two JVM parts as flat projects.

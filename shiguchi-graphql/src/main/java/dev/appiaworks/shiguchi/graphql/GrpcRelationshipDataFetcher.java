@@ -24,10 +24,16 @@ import org.slf4j.LoggerFactory;
  * <p>Wired up by {@link GatewayDataFetcherRegistrar} for every {@code resolves_type} field, on
  * nested types too.
  *
- * <p>Failures: a key the backend did not return resolves to null without an error. A key whose
- * batch failed (backend error, timeout) fails the field under {@code data-loader.on-error: ERROR}
- * (the default), so the response carries an error from {@link GrpcGraphQlExceptionHandler} with
- * {@code extensions.grpcCode}; under {@code NULL} it resolves to null and only a warning is logged.
+ * <p>Failures: a key the backend did not return resolves to null (a list relationship to {@code
+ * []}) without an error. A key whose batch failed (backend error, timeout) fails the field under
+ * {@code data-loader.on-error: ERROR} (the default), so the response carries an error from {@link
+ * GrpcGraphQlExceptionHandler} with {@code extensions.grpcCode}; under {@code NULL} it resolves to
+ * null and only a warning is logged. A failed load is null for every shape, lists included, so a
+ * client can tell it from a parent that has no children ({@code []}); that holds for the keys past
+ * the per-loader error cap too, whose errors are folded into one summary error.
+ *
+ * <p>A blank string id (an unset proto3 {@code string}) is treated as no id: no load is scheduled.
+ * A numeric {@code 0} is sent as a key, since it can be a real id.
  * Without a DataLoader registered for the type, or when no loader is available for it as the batch
  * runs, the first is a warning and null in both modes (a schema without a matching {@code
  * loader_for}); the second fails the batch's keys like any other backend failure.
@@ -54,8 +60,8 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
     /**
      * @param many a {@code resolves_many} field: {@code resolvedTypeName} is the one-to-many
      *     loader's name and the value a list of children. A parent without children (or without an
-     *     id) gets {@code []}, never null; a failed batch errors the field under ERROR and gives
-     *     {@code []} under NULL.
+     *     id) gets {@code []}; a failed batch errors the field under ERROR and gives null under
+     *     NULL, so a failed load never reads as "no children".
      */
     public GrpcRelationshipDataFetcher(
             String idFieldJsonName, String resolvedTypeName, DataLoaderConfig.OnError onError, boolean many) {
@@ -64,7 +70,9 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
 
     /**
      * @param idList the id field is {@code repeated}: the value is a list with one entity per id, in
-     *     order; ids the backend did not return are dropped, a missing or empty list gives {@code []}
+     *     order; ids the backend did not return are dropped, a missing or empty list gives {@code []}.
+     *     Under NULL a list with any failed id gives null, so a partial list never reads as complete
+     *     (the enricher does the same). Blank ids are skipped.
      */
     public GrpcRelationshipDataFetcher(
             String idFieldJsonName,
@@ -83,6 +91,14 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
 
     private final boolean idList;
 
+    /** An idList entry whose load failed: unlike a missing one, it nulls the whole list. */
+    private static final Object FAILED = new Object();
+
+    /** A blank string id is no id: an unset proto3 string field. */
+    static boolean blank(Object id) {
+        return id instanceof CharSequence s && s.toString().isBlank();
+    }
+
     private Object none() {
         return many || idList ? java.util.List.of() : null;
     }
@@ -96,7 +112,7 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
         }
 
         Object id = sourceMap.get(idFieldJsonName);
-        if (id == null) {
+        if (id == null || blank(id)) {
             return CompletableFuture.completedFuture(none());
         }
 
@@ -120,7 +136,8 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
         // the response carries an error (grpcCode, service, method) and the field is null.
         return loader.load(idStr).handle((value, failure) -> {
             if (failure == null) {
-                if (value == BatchFailureSummary.SUPPRESSED) return none();
+                // A failed key past the error cap: its error is in the summary, the field is null.
+                if (value == BatchFailureSummary.SUPPRESSED) return null;
                 return value == null ? none() : value;
             }
             if (onError == DataLoaderConfig.OnError.NULL) {
@@ -129,7 +146,7 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
                         resolvedTypeName,
                         idStr,
                         failure.getMessage());
-                return none();
+                return null;
             }
             throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
         });
@@ -142,28 +159,32 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
         }
         java.util.List<CompletableFuture<Object>> loads = new java.util.ArrayList<>(collection.size());
         for (Object id : collection) {
-            if (id == null) continue;
+            if (id == null || blank(id)) continue;
             String idStr = String.valueOf(id);
             loads.add(loader.load(idStr).handle((value, failure) -> {
-                if (failure == null) return value == BatchFailureSummary.SUPPRESSED ? null : value;
+                if (failure == null) return value == BatchFailureSummary.SUPPRESSED ? FAILED : value;
                 if (onError == DataLoaderConfig.OnError.NULL) {
                     log.warn(
                             "[Relationship] DataLoader load failed for type='{}' id={}: {}",
                             resolvedTypeName,
                             idStr,
                             failure.getMessage());
-                    return null;
+                    return FAILED;
                 }
                 throw failure instanceof CompletionException completion ? completion : new CompletionException(failure);
             }));
         }
+        if (loads.isEmpty()) return CompletableFuture.completedFuture(java.util.List.of());
         return CompletableFuture.allOf(loads.toArray(new CompletableFuture[0])).thenApply(ignored -> {
             java.util.List<Object> resolved = new java.util.ArrayList<>(loads.size());
+            int failed = 0;
             for (CompletableFuture<Object> load : loads) {
                 Object value = load.join();
-                if (value != null) resolved.add(value);
+                if (value == FAILED) failed++;
+                else if (value != null) resolved.add(value);
             }
-            return resolved;
+            // Any id failed: null, so a partial list does not read as the complete one.
+            return failed > 0 ? null : resolved;
         });
     }
 }

@@ -28,10 +28,23 @@ final class RenderedResponse {
     private volatile byte[] gzipped;
 
     RenderedResponse(MediaType contentType, HttpHeaders headers, byte[] body, String resourceEtag) {
+        this(contentType, headers, body, resourceEtag, null, null);
+    }
+
+    /** With the derived forms already known, as a stored answer brings them back; null computes on use. */
+    RenderedResponse(
+            MediaType contentType,
+            HttpHeaders headers,
+            byte[] body,
+            String resourceEtag,
+            String hashTag,
+            byte[] gzipped) {
         this.contentType = contentType;
         this.headers = headers == null ? new HttpHeaders() : headers;
         this.body = body;
         this.resourceEtag = resourceEtag;
+        this.hashTag = hashTag;
+        this.gzipped = gzipped;
     }
 
     MediaType contentType() {
@@ -71,6 +84,11 @@ final class RenderedResponse {
             out = gzipped = gzip(body);
         }
         return out;
+    }
+
+    /** The gzipped body when already computed, else null; never computes it. */
+    byte[] gzippedIfComputed() {
+        return gzipped;
     }
 
     static String entityTag(byte[] body) {

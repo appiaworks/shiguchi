@@ -1,10 +1,12 @@
 package dev.appiaworks.shiguchi.graphql;
 
 import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Entry;
+import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Lookup;
 import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Outcome;
 import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Plan;
 import graphql.language.OperationDefinition;
 import java.time.Instant;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.graphql.server.WebGraphQlInterceptor;
@@ -13,6 +15,7 @@ import org.springframework.graphql.server.WebGraphQlResponse;
 import org.springframework.graphql.server.WebSocketGraphQlRequest;
 import org.springframework.graphql.support.DefaultExecutionGraphQlResponse;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.util.StringUtils;
@@ -22,7 +25,8 @@ import reactor.util.context.ContextView;
 /**
  * Serves query responses from {@link GraphQlResponseCache} and keeps it current. A query whose
  * root fields all map to methods with {@code cache_ttl_seconds} is looked up by document,
- * operation, variables and (when the key is per caller) principal: a fresh entry is returned
+ * operation, variables, {@code vary-headers} and (when the key is per caller) the principal's name
+ * and granted authorities: a fresh entry is returned
  * without touching the engine, an expired one within {@code stale-while-revalidate} is returned
  * while one refresh runs in the background, anything else runs and is stored when it has data
  * and no errors. A mutation always runs, then evicts every entry built from the services behind
@@ -61,24 +65,30 @@ class GraphQlResponseCacheInterceptor implements WebGraphQlInterceptor {
         if (plan.type() != OperationDefinition.Operation.QUERY || plan.ttl() == null) {
             return chain.next(request);
         }
-        return Mono.deferContextual(view -> principal(plan).flatMap(principal -> {
+        return Mono.deferContextual(view -> caller(plan).flatMap(caller -> {
             String key = GraphQlResponseCache.key(
-                    request.getDocument(), request.getOperationName(), request.getVariables(), principal);
-            Instant now = cache.clock().instant();
-            Entry entry = cache.get(key);
-            if (entry != null && entry.fresh(now)) {
-                return Mono.just(serve(request, entry, now, Outcome.HIT));
-            }
-            if (entry != null && entry.servableStale(now)) {
-                refresh(request, chain, plan, key, entry, view);
-                return Mono.just(serve(request, entry, now, Outcome.STALE));
-            }
-            return chain.next(request).map(response -> {
-                cache.record(Outcome.MISS);
-                boolean stored = store(key, plan, response);
-                response.getResponseHeaders()
-                        .set(CACHE_STATUS, stored ? "shiguchi; fwd=miss; stored" : "shiguchi; fwd=miss");
-                return response;
+                    request.getDocument(),
+                    request.getOperationName(),
+                    request.getVariables(),
+                    caller,
+                    cache.varying(request.getHeaders()));
+            return cache.lookup(key, plan).flatMap(lookup -> {
+                Instant now = cache.clock().instant();
+                Entry entry = lookup.entry();
+                if (entry != null && entry.fresh(now)) {
+                    return Mono.just(serve(request, entry, now, Outcome.HIT));
+                }
+                if (entry != null && entry.servableStale(now)) {
+                    refresh(request, chain, plan, lookup, view);
+                    return Mono.just(serve(request, entry, now, Outcome.STALE));
+                }
+                return chain.next(request).map(response -> {
+                    cache.record(Outcome.MISS);
+                    boolean stored = store(lookup, plan, response);
+                    response.getResponseHeaders()
+                            .set(CACHE_STATUS, stored ? "shiguchi; fwd=miss; stored" : "shiguchi; fwd=miss");
+                    return response;
+                });
             });
         }));
     }
@@ -91,16 +101,23 @@ class GraphQlResponseCacheInterceptor implements WebGraphQlInterceptor {
         }
     }
 
-    /** The key's caller part: empty when the entry is shared, else the authenticated name. */
-    private Mono<String> principal(Plan plan) {
+    /**
+     * The key's caller part: empty when the entry is shared, else the authenticated name and its
+     * granted authorities ({@link GraphQlResponseCache#caller}).
+     */
+    private Mono<String> caller(Plan plan) {
         if (!plan.perCaller()) {
             return Mono.just("");
         }
         return ReactiveSecurityContextHolder.getContext()
                 .mapNotNull(SecurityContext::getAuthentication)
                 .filter(Authentication::isAuthenticated)
-                .map(Authentication::getName)
-                .defaultIfEmpty(ANONYMOUS);
+                .map(auth -> GraphQlResponseCache.caller(
+                        auth.getName(),
+                        auth.getAuthorities().stream()
+                                .map(GrantedAuthority::getAuthority)
+                                .toList()))
+                .defaultIfEmpty(GraphQlResponseCache.caller(ANONYMOUS, List.of()));
     }
 
     private WebGraphQlResponse serve(WebGraphQlRequest request, Entry entry, Instant now, Outcome outcome) {
@@ -114,12 +131,11 @@ class GraphQlResponseCacheInterceptor implements WebGraphQlInterceptor {
     }
 
     /** Stores a response with data and no errors; anything else is never cached. */
-    private boolean store(String key, Plan plan, WebGraphQlResponse response) {
+    private boolean store(Lookup lookup, Plan plan, WebGraphQlResponse response) {
         if (!response.isValid() || !response.getErrors().isEmpty()) {
             return false;
         }
-        cache.store(key, response.getExecutionResult(), plan.services(), plan.ttl());
-        return true;
+        return cache.store(lookup, response.getExecutionResult(), plan);
     }
 
     /**
@@ -127,21 +143,16 @@ class GraphQlResponseCacheInterceptor implements WebGraphQlInterceptor {
      * request again under its own Reactor context (security included) and replaces the entry;
      * concurrent callers keep being served the stale copy until it lands.
      */
-    private void refresh(WebGraphQlRequest request, Chain chain, Plan plan, String key, Entry entry, ContextView view) {
-        if (!entry.refreshing.compareAndSet(false, true)) {
+    private void refresh(WebGraphQlRequest request, Chain chain, Plan plan, Lookup lookup, ContextView view) {
+        String key = lookup.storeKey();
+        if (!cache.startRefresh(key)) {
             return;
         }
         chain.next(request)
                 .contextWrite(c -> c.putAll(view))
+                .doFinally(signal -> cache.endRefresh(key))
                 .subscribe(
-                        response -> {
-                            if (!store(key, plan, response)) {
-                                entry.refreshing.set(false);
-                            }
-                        },
-                        error -> {
-                            entry.refreshing.set(false);
-                            log.debug("GraphQL response cache refresh failed: {}", error.toString());
-                        });
+                        response -> store(lookup, plan, response),
+                        error -> log.debug("GraphQL response cache refresh failed: {}", error.toString()));
     }
 }

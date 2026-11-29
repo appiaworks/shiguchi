@@ -182,6 +182,26 @@ class FederationDataFetcherTest {
         assertThat(result.get().get(0)).isEqualTo(entity);
     }
 
+    @Test
+    @DisplayName(
+            "GIVEN a representation with a blank key WHEN fetchEntities called SHOULD return null there without sending the key")
+    void GIVEN_blankKey_WHEN_fetchEntities_SHOULD_returnNullWithoutLoadingIt() throws Exception {
+        Map<String, Object> blank = Map.of("__typename", "Book", "id", " ");
+        Map<String, Object> rep = Map.of("__typename", "Book", "id", "34");
+        Map<String, Object> entity = Map.of("id", "34");
+        when(env.getArgument("representations")).thenReturn(List.of(blank, rep));
+        when(schemaBuilder.getFederationKeys()).thenReturn(Map.of("Book", "id"));
+        when(loaderRegistrar.getLoaders()).thenReturn(Map.of("Book", loaderForBook));
+        when(loaderForBook.loadMapped(eq(List.of("34")), any(Metadata.class)))
+                .thenReturn(Mono.just(Map.of("34", entity)));
+
+        List<Object> result = data(fetcher.fetchEntities(env)).get();
+
+        assertThat(result).hasSize(2);
+        assertThat(result.get(0)).isNull();
+        assertThat(result.get(1)).isEqualTo(entity);
+    }
+
     // ---------------------------------------------------------------------------
     // fetchEntities() with multiple representations for same type
     // ---------------------------------------------------------------------------

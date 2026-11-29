@@ -35,6 +35,11 @@ dependencies {
     testImplementation(libs.reactor.test)
     testImplementation(libs.datafaker)
     testImplementation(libs.grpc.inprocess)
+    // A real Redis behind RedisCacheManager for the SPRING cache store: its codecs must survive
+    // every value serializer a RedisCache can be configured with.
+    testImplementation("org.springframework.boot:spring-boot-starter-data-redis-reactive")
+    testImplementation("com.github.codemonstur:embedded-redis:1.4.4")
+    testImplementation("io.lettuce:lettuce-core:7.9.0.RELEASE")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 // ConfigurationReferenceDriftTest reads the hand-written reference; without declaring it, a docs-only

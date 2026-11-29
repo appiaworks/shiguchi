@@ -1,0 +1,50 @@
+plugins {
+    id("org.springframework.boot") version "4.1.2"
+    id("io.spring.dependency-management") version "1.1.7"
+    id("com.google.protobuf") version "0.10.0"
+    java
+}
+
+group = "dev.appiaworks.shiguchi.sample"
+
+// DGS 12.1 needs json-path 3; the Boot 4.1 BOM holds it at 2.10 (docs/operations/troubleshooting.md).
+extra["json-path.version"] = "3.0.0"
+
+val gatewayVersion = providers.gradleProperty("gatewayVersion").get()
+
+dependencies {
+    // The GraphQL loaders, caches and the Enricher. No web server is started (application.yml).
+    implementation("io.github.appiaworks:shiguchi-graphql-spring-boot4-starter:$gatewayVersion")
+    // The starter exposes the library at runtime only; Enricher, EnrichmentPlan and
+    // DataLoaderCaches are compiled against, so it is declared here.
+    implementation("io.github.appiaworks:shiguchi-graphql:$gatewayVersion")
+
+    // Kafka: the plain client, no Spring Kafka, so the poll / enrich / bulk / commit loop is in view.
+    implementation("org.apache.kafka:kafka-clients")
+    // JSON for record values and OpenSearch bodies. OpenSearch is called over java.net.http.
+    implementation("tools.jackson.core:jackson-databind")
+
+    // The in-process gRPC backend (the Author service), compiled from src/main/proto.
+    implementation("com.google.protobuf:protobuf-java:4.36.2")
+    implementation("io.grpc:grpc-protobuf:1.85.1")
+    implementation("io.grpc:grpc-stub:1.85.1")
+    implementation("io.grpc:grpc-netty:1.85.1")
+    // A BindableService bean is served on spring.grpc.server.port.
+    implementation("org.springframework.boot:spring-boot-starter-grpc-server")
+    compileOnly("org.apache.tomcat:annotations-api:6.0.53") // javax.annotation.Generated on JDK 9+
+
+    testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+protobuf {
+    protoc { artifact = "com.google.protobuf:protoc:4.36.2" }
+    plugins {
+        create("grpc") { artifact = "io.grpc:protoc-gen-grpc-java:1.85.1" }
+    }
+    generateProtoTasks {
+        all().forEach { task -> task.plugins { maybeCreate("grpc") } }
+    }
+}
+
+tasks.withType<Test> { useJUnitPlatform() }

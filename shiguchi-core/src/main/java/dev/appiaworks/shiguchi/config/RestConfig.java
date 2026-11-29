@@ -216,6 +216,24 @@ public class RestConfig {
         /** A body larger than this is served but not kept. */
         private org.springframework.util.unit.DataSize maxEntrySize =
                 org.springframework.util.unit.DataSize.ofMegabytes(1);
+
+        /**
+         * Where the responses live: {@link CacheProvider#SHIGUCHI} (default) keeps them in memory on
+         * each instance, bounded by {@link #maxSize}; {@link CacheProvider#SPRING} keeps them in the
+         * {@link #cacheName} cache of a Spring {@code CacheManager} (Redis, ...), shared by every
+         * instance on it. Route TTLs, {@code stale-while-revalidate} and {@link #maxEntrySize} apply
+         * either way; request coalescing stays per instance.
+         */
+        private CacheProvider provider = CacheProvider.SHIGUCHI;
+
+        /**
+         * Bean name of the {@code CacheManager} the {@link CacheProvider#SPRING} provider uses. Blank =
+         * the primary (or only) one. Ignored by {@link CacheProvider#SHIGUCHI}.
+         */
+        private String cacheManager;
+
+        /** The Spring cache the {@link CacheProvider#SPRING} provider stores responses in. */
+        private String cacheName = "shiguchi-rest-responses";
     }
 
     /**

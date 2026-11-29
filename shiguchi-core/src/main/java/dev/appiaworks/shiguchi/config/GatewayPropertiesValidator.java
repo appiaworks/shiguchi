@@ -315,6 +315,14 @@ public class GatewayPropertiesValidator implements Validator {
             }
         }
         if (rest != null
+                && rest.getResponseCache() != null
+                && rest.getResponseCache().getProvider() == CacheProvider.SPRING
+                && (rest.getResponseCache().getCacheName() == null
+                        || rest.getResponseCache().getCacheName().isBlank())) {
+            // checked whatever enabled says: a cache rule's server-cache stores with the cache off
+            reject(errors, "rest.responseCache.cacheName", "must not be blank");
+        }
+        if (rest != null
                 && rest.getCompression() != null
                 && rest.getCompression().isEnabled()
                 && (rest.getCompression().getMinSize() == null
@@ -357,6 +365,16 @@ public class GatewayPropertiesValidator implements Validator {
             java.time.Duration swr = graphql.getResponseCache().getStaleWhileRevalidate();
             if (swr != null && swr.isNegative()) {
                 reject(errors, "graphql.responseCache.staleWhileRevalidate", "must not be negative");
+            }
+            String cacheName = graphql.getResponseCache().getCacheName();
+            if (cacheName == null || cacheName.isBlank()) {
+                reject(errors, "graphql.responseCache.cacheName", "must not be blank");
+            }
+            List<String> vary = graphql.getResponseCache().getVaryHeaders();
+            if (vary != null) {
+                for (int i = 0; i < vary.size(); i++) {
+                    httpHeaderName(errors, "graphql.responseCache.varyHeaders[" + i + "]", vary.get(i));
+                }
             }
         }
         if (graphql != null
@@ -489,6 +507,13 @@ public class GatewayPropertiesValidator implements Validator {
                     reject(errors, r + ".errorCodes[" + i + "]", "'" + code + "' is not a gRPC status code");
                 }
             }
+        }
+    }
+
+    /** An HTTP field name: one or more RFC 9110 token characters. */
+    private static void httpHeaderName(Errors errors, String field, String name) {
+        if (name == null || !name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")) {
+            reject(errors, field, "must be an HTTP header name (RFC 9110 token characters)");
         }
     }
 

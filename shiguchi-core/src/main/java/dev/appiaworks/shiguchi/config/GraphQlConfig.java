@@ -203,6 +203,29 @@ public class GraphQlConfig {
          * {@code auth_scopes}, whose entries are always per caller.
          */
         private boolean varyByPrincipal = true;
+
+        /**
+         * Where the responses live: {@link CacheProvider#SHIGUCHI} (default) keeps them in memory on
+         * each instance, bounded by {@link #maxEntries}; {@link CacheProvider#SPRING} keeps them in
+         * the {@link #cacheName} cache of a Spring {@code CacheManager} (Redis, ...), shared by every
+         * instance on it. The TTLs and {@link #staleWhileRevalidate} apply either way.
+         */
+        private CacheProvider provider = CacheProvider.SHIGUCHI;
+
+        /**
+         * Bean name of the {@code CacheManager} the {@link CacheProvider#SPRING} provider uses. Blank =
+         * the primary (or only) one. Ignored by {@link CacheProvider#SHIGUCHI}.
+         */
+        private String cacheManager;
+
+        /** The Spring cache the {@link CacheProvider#SPRING} provider stores responses in. */
+        private String cacheName = "shiguchi-graphql-responses";
+
+        /**
+         * Request headers whose values join the key, so requests that differ in one (a tenant
+         * header, say) never share an entry. Applies to shared and per-caller entries alike.
+         */
+        private List<String> varyHeaders = new ArrayList<>();
     }
 
     @Data

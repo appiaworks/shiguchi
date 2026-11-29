@@ -1713,6 +1713,12 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
 
     /** Whether {@code rest.compression.mime-types} covers the content type. */
     private boolean compressible(MediaType type) {
+        return compressible(compression, type);
+    }
+
+    /** Whether {@code compression}'s mime types cover the content type. */
+    static boolean compressible(
+            dev.appiaworks.shiguchi.config.RestConfig.CompressionConfig compression, MediaType type) {
         if (type == null) return false;
         for (String configured : compression.getMimeTypes()) {
             MediaType allowed;

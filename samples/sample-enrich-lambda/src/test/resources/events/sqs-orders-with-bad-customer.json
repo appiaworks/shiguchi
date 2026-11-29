@@ -1,0 +1,44 @@
+{
+  "Records": [
+    {
+      "messageId": "msg-5",
+      "receiptHandle": "rh-5",
+      "body": "{\"id\":\"order-5\",\"customerId\":\"cust-1\"}",
+      "attributes": {"ApproximateReceiveCount": "1"},
+      "messageAttributes": {},
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:eu-west-1:123456789012:orders",
+      "awsRegion": "eu-west-1"
+    },
+    {
+      "messageId": "msg-6",
+      "receiptHandle": "rh-6",
+      "body": "{\"id\":\"order-6\",\"customerId\":\"cust-bad\"}",
+      "attributes": {"ApproximateReceiveCount": "1"},
+      "messageAttributes": {},
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:eu-west-1:123456789012:orders",
+      "awsRegion": "eu-west-1"
+    },
+    {
+      "messageId": "msg-7",
+      "receiptHandle": "rh-7",
+      "body": "{\"id\":\"order-7\",\"customerId\":\"cust-2\"}",
+      "attributes": {"ApproximateReceiveCount": "1"},
+      "messageAttributes": {},
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:eu-west-1:123456789012:orders",
+      "awsRegion": "eu-west-1"
+    },
+    {
+      "messageId": "msg-8",
+      "receiptHandle": "rh-8",
+      "body": "{\"id\":\"order-8\",\"customerId\":\"cust-bad\"}",
+      "attributes": {"ApproximateReceiveCount": "1"},
+      "messageAttributes": {},
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:eu-west-1:123456789012:orders",
+      "awsRegion": "eu-west-1"
+    }
+  ]
+}

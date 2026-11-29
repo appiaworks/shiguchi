@@ -123,6 +123,23 @@ final class GraphQlTypeNames {
         return unique != null ? unique : configured;
     }
 
+    /**
+     * The proto full name of the message or enum named {@code graphQlName} so far, or null when no
+     * known type has that GraphQL name (or several do).
+     */
+    String fullNameOf(String graphQlName) {
+        if (graphQlName == null) return null;
+        String found = null;
+        for (Map<String, String> names : List.of(prefixed, byFullName)) {
+            for (Map.Entry<String, String> e : names.entrySet()) {
+                if (!e.getValue().equals(graphQlName)) continue;
+                if (found != null && !found.equals(e.getKey())) return null; // ambiguous
+                found = e.getKey();
+            }
+        }
+        return found;
+    }
+
     /** Whether a configured type name names {@code descriptor}, by GraphQL name or proto full name. */
     boolean matches(String configured, Descriptor descriptor) {
         if (configured == null) return false;

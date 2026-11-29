@@ -54,6 +54,20 @@ public class DataLoaderConfig {
     private Map<String, TypeCache> cache = new LinkedHashMap<>();
 
     /**
+     * Where the {@link #cache} entries live: {@link CacheProvider#SHIGUCHI} (default) keeps each type in
+     * an in-memory Caffeine cache sized by its {@code ttl}/{@code max-size}; {@link CacheProvider#SPRING}
+     * uses the cache {@code shiguchi-<Type>} of the application's Spring {@code CacheManager} for each
+     * listed type, configured through {@code spring.cache.*}, and ignores the per-type settings.
+     */
+    private CacheProvider cacheProvider = CacheProvider.SHIGUCHI;
+
+    /**
+     * Bean name of the {@code CacheManager} the {@link CacheProvider#SPRING} provider uses. Blank = the
+     * primary (or only) {@code CacheManager}. Ignored by the {@link CacheProvider#SHIGUCHI} provider.
+     */
+    private String cacheManager;
+
+    /**
      * What a failed batch load does to the fields waiting on it: {@link OnError#ERROR} (the default)
      * reports a GraphQL error on each of them, {@link OnError#NULL} resolves them to null without one.
      * In YAML quote the value ({@code "NULL"}): a bare {@code NULL} is YAML's null literal and leaves the default.
@@ -96,5 +110,12 @@ public class DataLoaderConfig {
         private Duration ttl = Duration.ofHours(1);
         /** Most entities of this type kept in memory. */
         private long maxSize = 10_000;
+        /**
+         * Age after which a cached entity is reloaded in the background on its next read, while that
+         * read is still served the cached value. Must be shorter than {@link #ttl}. Unset = no refresh.
+         * The reload runs with the identity of the request that read the stale entity. Built-in
+         * provider only.
+         */
+        private Duration refreshAfter;
     }
 }

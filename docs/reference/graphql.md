@@ -232,15 +232,19 @@ An operation is charged `max(1, min(cost, per-minute))`. The caller key follows
 
 ## 5. Response cache
 
-`shiguchi.graphql.response-cache.enabled`. Per-instance Caffeine LRU; no cross-instance
-invalidation; emptied on schema reload.
+`shiguchi.graphql.response-cache.enabled`. `provider: SHIGUCHI` (default): per-instance Caffeine
+LRU of `max-entries`, no cross-instance invalidation, emptied on schema reload. `provider: SPRING`:
+the cache `cache-name` (`shiguchi-graphql-responses`) of a Spring `CacheManager` (`cache-manager`,
+default the unique one), shared by every instance; a mutation moves the epochs of its services, every
+storage key carries the schema fingerprint, and another instance can serve an invalidated entry for
+up to about one second. See [caching.md](../guides/caching.md#where-the-caches-live).
 
 | Aspect | Rule |
 | --- | --- |
 | Cached | queries whose every root field's method has `cache_ttl_seconds > 0`; TTL = minimum |
 | Not cached | unknown root field, root-level fragments (opaque), subscriptions, WebSocket, requests accepting `multipart/mixed`, responses with errors; multi-operation documents need `operationName` |
-| Key | SHA-256 of document, operationName, canonical variables, principal |
-| Principal part | name (or `anonymous`) when `vary-by-principal` is true or any root method has `auth_scopes`; else empty |
+| Key | SHA-256 of document, operationName, canonical variables, caller part, the values of the `vary-headers` |
+| Caller part | principal name (or `anonymous`) and a hash of its sorted granted authorities, when `vary-by-principal` is true, any root method has `auth_scopes` or authz rules, or a custom `GatewayAuthorizer` or a `GatewayPolicy` is active; else empty |
 | Mutations | always run, then evict entries built from the services behind their root fields; opaque root evicts all |
 | Stale | within `stale-while-revalidate` past TTL the entry is served and one background refresh runs |
 
@@ -330,6 +334,91 @@ Apollo federation transformer that DGS applies; the gateway supplies the `_entit
 `__typename` resolution. `_service { sdl }` returns the subgraph SDL without the federation directives,
 as that transformer prints it. Needs at least one keyed type.
 
+### Enrichment without a query
+
+`Enricher` (bean, EXPERIMENTAL) joins relationships onto a batch of messages you already hold (a Kafka
+poll, a batch job) through the same loaders, chunking and per-type cache as the schema, with no query
+parsed or executed. It works in an application with no web server (`spring.main.web-application-type:
+none`). See the [enrichment guide](../guides/enrichment.md).
+
+| Type | Role |
+| --- | --- |
+| `Enricher` | `plan(type)`, `fromSelection(type, "{ ... }")`, `enrich(plan, items[, metadata])` returning `Mono<EnrichResult>` |
+| `EnrichmentPlan` | immutable plan: `include`, `includeAll`, `join`, `joinWith`, `onMissingKey(SKIP\|FAIL)`, `maxBatch`, `trackDependencies` |
+| `EnrichResult` | `items()` in input order, `failures()` by input index, `dependencies()` by input index (`EntityRef` set) |
+| `EnrichmentException` | one failure: join `path()`, `key()`, cause |
+| `DataLoaderCaches` | `put`, `evict`, `evictAll`, `isCached` on the per-type entity caches (both providers); `put` and `evict` return false when the type is not cached or the cache already refused the write; `putAsync`, `evictAsync`, `evictAllAsync` return `Mono<Boolean>`, completing once the write is handed to the cache. `put(type, id, Message)` maps the message as the gRPC loader does. Under `SPRING` each entry carries the shape its loader maps the type in; an entry in another shape is a miss |
+| `EnrichmentView` | `builder(enricher, plan)`, then `build()`; `output()` (`Flux<Enriched>`), `overflow()` (`Flux<Overflow>`), `reenrichAll()` (`Mono<Long>`, the roots queued), `reenrichFrom(fingerprint)` (`Mono<Long>`, the roots re-enriched: needs `output()` subscribed, goes a page at a time, and fails, keeping the old entries, when any root came out failed), `fingerprint()`, static `fingerprint(plan)` |
+| `EnrichmentView.Builder` | see the options below |
+| `EnrichmentView.Overflow` | `ref()` (`EntityRef`), `dependents()`: an entity change past `maxFanOut` |
+| `Change` | `upsert(id, entity[, version])`, `delete(id[, version])`; `id()`, `entity()`, `version()` (`Long`, null when unversioned), `deleted()` |
+| `Enriched` | `of(rootId, item, version, failures)`, `deleted(rootId, version)` (a tombstone, version null when unknown), `failed(rootId, failures)` (a root the view gave up on; non-empty failures); `rootId()`, `item()` (null on a tombstone or failure), `version()`, `failures()` (`List<EnrichmentException>`), `deleted()`, `failed()`, `ok()` |
+| `EntityRef` | what an item was built from, by `kind()`, `name()`, `id()`: `entity(type, id)` (`ENTITY`: GraphQL type and entity id, also a one-to-many child by its batch key), `group(loaderName, parentKey)` (`GROUP`: the children of a one-to-many loader such as `Book#by:authorId` under one parent), `custom(joinName, key)` (`CUSTOM`: a `joinWith` key), `of(kind, name, id)` |
+| `DependencyIndex` | SPI, per plan fingerprint: `replaceAll(fp, List<Replace>)` (each `Replace.of(rootId, version, dependencies, revive)` atomic on its own, one `Boolean` per write, false when a newer version or a tombstone rejected it), `remove(fp, rootId, version)` (leaves a tombstone), `dependentCount(fp, ref)`, `dependents(fp, ref, cursor, limit)`, `rootIds(fp, cursor, limit)` (pages by root id, `Page.of(ids, next)`, `Page.empty()`), `drop(fp)`, `registerFingerprint(viewName, fp)` (atomic; returns the view's earlier fingerprints not yet retired, oldest first, so the plans to migrate from; empty when a newer plan is registered), `retireFingerprint(viewName, fp)` (after a completed migration). `Page` and `Replace` are final classes |
+| `InMemoryDependencyIndex` | default; `new InMemoryDependencyIndex()` or `(tombstoneTtl)`, tombstones kept 24 h by default (`DEFAULT_TOMBSTONE_TTL`) |
+| `RedisDependencyIndex` | package `dev.appiaworks.shiguchi.graphql.redis`; `(redis)`, `(redis, prefix)`, `(redis, prefix, tombstoneTtl)` on a `ReactiveStringRedisTemplate`; prefix `shiguchi:enrich`, tombstones 24 h by default; each replace or remove is one version-conditional Lua script; one plan's keys share a hash tag (one Cluster slot) |
+| `RootStore` | the roots kept for refetching when no loader serves the root type: `put(rootId, root, version)` (`Boolean`, false with nothing changed when the stored copy is newer), `putAll(roots, versions)` (the ids written), `get(rootIds)`, `remove(rootId)`, `asLoader()`; `InMemoryRootStore`, `RedisRootStore(redis, name)` (package `dev.appiaworks.shiguchi.graphql.redis`) or `(redis, prefix, name)` (one `name` per view) |
+
+`EnrichmentView.Builder` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `roots(flux)` | empty | new or changed roots: protobuf messages or JSON-shaped maps carrying `idField` |
+| `rootChanges(Flux<Change>)` | empty | the roots as versioned changes: an upsert enriches (its version is the output's when the root has no `versionField`), a delete removes at its version |
+| `rootDeletes(Flux<String>)` | empty | ids of deleted roots: each forgets its index entries and emits `Enriched.deleted` |
+| `changes(type, Flux<Change>)` | — | changes of the entities of one GraphQL type (`ENTITY`); call once per type |
+| `changes(kind, name, Flux<Change>)` | — | changes of a `GROUP` (loader name; the change id is the parent key) or `CUSTOM` (join name) ref |
+| `name(name)` | unset | registers the plan fingerprint under this name in the index; a changed fingerprint re-enriches the previous plan's roots, then drops and retires its entries. An interrupted migration resumes on the next start; an instance still on an older plan never migrates back |
+| `rootLoader(loader)` / `rootStore(store)` | the `Enricher`'s loader for the root type | how roots are refetched; `build()` fails with none of the three |
+| `index(index)` | `InMemoryDependencyIndex` | where the dependencies live |
+| `caches(caches)` | none | `DataLoaderCaches` entity changes write through to, and roots are put in when their type is cached |
+| `versionField(type, field)` | none | the type's version field by JSON or proto name; `build()` fails on a type the plan does not reach or a field it lacks |
+| `idField(field)` | `id` | the root's id field |
+| `coalesce(duration)` | 1 s | how long roots and changes are gathered into one batch |
+| `pageSize(n)` | 500 | most roots enriched, refetched or paged in one go |
+| `partitions(n)` | 16 | lanes processing roots concurrently; one root always on the same lane, in order |
+| `maxFanOut(n)` | 100 000 | most roots one change re-enriches before it becomes an `Overflow` |
+| `overflowBuffer(n)` | 1024 | overflows held for a slow `overflow()` subscriber before being dropped |
+| `reenrichPerSecond(n)` | 1 000 | pace of `reenrichAll()` and `reenrichFrom` |
+| `retry(maxRetries, minBackoff)` | 3, 100 ms | exponential retry of a failing batch, and of a root whose joins failed transiently; then root by root, a root still failing is `Enriched.failed` with its index entry untouched (never a partial document). `0` goes straight to root by root |
+| `retryOn(predicate)` | gRPC `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED`; any non-gRPC error but `IllegalArgumentException`, `IllegalStateException`, `NullPointerException`, `ClassCastException` | which errors are transient, so retried (an `EnrichmentException` is judged by its cause); a root with only non-transient failures comes out enriched with its `failures()` |
+| `metadata(metadata)` | empty | the gRPC metadata every load carries (no caller: route authorization and per-caller credentials do not apply) |
+| `protoJson(protoJson)` | `ProtoJson.defaults()` | how protobuf roots and changes become maps; pass the gateway's |
+| `meterRegistry(registry)` | none | where the view's meters register |
+| `fingerprint(fp)` | `fingerprint(plan)` | overrides the plan fingerprint |
+
+The output never terminates on a bad root or a backend outage, and never completes, even when the
+input streams do: cancel it to stop the view, never `blockLast()` it. A root a change re-enriches that
+the root loader no longer finds comes out as `Enriched.deleted`. A root copy (`RootStore`) is written
+only when its version is newer than the stored one. A change's dependents are paged and streamed,
+each page read retried on its own. An id-list join with any failed id
+resolves to `null` (the failure is listed), never a partial list; an item with no list joins `[]`,
+also under `onMissingKey(FAIL)`. The GraphQL endpoint does the same under `on-error: NULL`.
+
+Meters: Caffeine cache metrics per cached type (`cache.gets`, `cache.puts`, `cache.evictions`, ... with
+`cache=shiguchi-<TypeName>`), the same through Boot's `CacheMetricsRegistrar` under `SPRING`,
+`shiguchi.graphql.dataloader.cache.refresh` (tags `type`, `outcome` = `success`/`failure`/`not_found`) per
+refreshed entity, and `shiguchi.cache.store.errors` (tags `cache`, `op`) for failed reads and writes of a
+`SPRING` cache, which become misses and no-ops. `op` is `get`, `put` or `decode` (an entry that does
+not read back); `breaker`, a call skipped while the breaker is open (after 5 failures in a row, nothing
+is sent for 5 s, then one probe); `drop`, a write dropped because its epoch was never read on this
+instance (eager epochs only) or the write queue refused it; `collapse`, the REST response cache moving
+its global epoch past 1 000 pending bumps. Refused invalidations stay pending and are resent every
+second. At startup a `SPRING` cache logs a warning when `spring.application.name` is missing or when a
+cache holding per-path or per-type epochs has no entry TTL (those keys expire only through it). An `EnrichmentView` given a `meterRegistry` records,
+tagged `type`:
+
+| Meter | Type | Counts |
+| --- | --- | --- |
+| `shiguchi.enrich.view.fanout` | summary | roots one entity change re-enriches (tag = the changed ref's name) |
+| `shiguchi.enrich.view.overflow` | counter | entity changes not propagated for exceeding `maxFanOut` (tag = the changed ref's name) |
+| `shiguchi.enrich.view.overflow.dropped` | counter | overflows dropped because the `overflow()` subscriber lagged |
+| `shiguchi.enrich.view.missing.roots` | counter | roots a change re-enriches that the root loader no longer finds (emitted as `Enriched.deleted`) |
+| `shiguchi.enrich.view.invalid.roots` | counter | roots skipped for not being a message of the plan's type or having no id |
+| `shiguchi.enrich.view.failed.roots` | counter | roots given up on after retrying, emitted as `Enriched.failed` |
+| `shiguchi.enrich.view.failed.propagations` | counter | entity changes whose roots were not all re-enriched because the index kept failing (the rest wait for the entity's next change) |
+| `shiguchi.enrich.view.stale` | counter | results and deletes the index rejected as older than what it holds |
+
 ### Introspection
 
 `shiguchi.graphql.introspection`: `ENABLED` (default), `AUTHENTICATED` (non-anonymous principal
@@ -380,12 +469,19 @@ All under `shiguchi.graphql`. See [configuration.md](configuration.md).
 | `response-cache.max-entries` | `2000` |
 | `response-cache.stale-while-revalidate` | `PT0S` |
 | `response-cache.vary-by-principal` | `true` |
+| `response-cache.vary-headers` | `[]` |
+| `response-cache.provider` | `SHIGUCHI` (`SPRING` = a cache of the application's `CacheManager`) |
+| `response-cache.cache-manager` | none (the unique `CacheManager`); `SPRING` provider: the bean to use |
+| `response-cache.cache-name` | `shiguchi-graphql-responses` |
 | `data-loader.max-batch-size` | `0` (unlimited) |
 | `data-loader.max-concurrent-batches` | `4` (0 = all at once) |
 | `data-loader.max-children-per-key` | `0` (unlimited; a one-to-many key over it fails) |
 | `data-loader.timeout` | `PT10S` |
 | `data-loader.on-error` | `ERROR` (`NULL` resolves a failed key to null without an error; quote it in YAML) |
-| `data-loader.cache.<TypeName>.ttl` / `.max-size` | `PT1H` / `10000` (cache map empty by default) |
+| `data-loader.cache.<TypeName>.ttl` / `.max-size` | `PT1H` / `10000` (cache map empty by default); `max-size` applies to the built-in provider only. `<TypeName>` is the GraphQL name, the proto full name (in brackets: `cache[rel.Customer]`) or a simple name only one type carries |
+| `data-loader.cache.<TypeName>.refresh-after` | none; shorter than `ttl`: serve the cached entity and reload it in the background (both providers) |
+| `data-loader.cache-provider` | `SHIGUCHI` (`SPRING` = cache `shiguchi-<GraphQL type name>` of the application's `CacheManager`) |
+| `data-loader.cache-manager` | none (the primary `CacheManager`); `SPRING` provider: the `CacheManager` bean to use |
 | `data-loader.types.<TypeName>.endpoint` | none; names the endpoint whose loader serves the type when several declare one (loader only, not the Query field) |
 | `compat-options` | empty; only value `graphql-1079` |
 
