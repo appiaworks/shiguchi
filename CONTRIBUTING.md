@@ -46,9 +46,12 @@ automatic trigger — a run is 20-30 hosted-runner minutes.
 
 ### Integration tests
 
-Tests that need real infrastructure (Kafka and OpenSearch in containers, through Testcontainers)
-live in `integrationTest` suites, outside `check`, so `./gradlew build` and CI's `Build & Test`
-never need Docker. The samples suite is in `samples/sample-enrich-kafka-opensearch`. Samples build
+Tests that need real infrastructure (Kafka, OpenSearch, OPA or OpenFGA in containers, through
+Testcontainers) live in `integrationTest` suites, outside `check`, so `./gradlew build` and CI's
+`Build & Test` never need Docker. The samples suites are in `samples/sample-enrich-kafka-opensearch`
+(the pipeline against Kafka and OpenSearch), `samples/sample-opa-authz` (the authorizer against the
+sample's policy on OPA) and `samples/sample-openfga-authz` (the authorizer against OpenFGA, set up as
+its README does). Samples build
 against published artifacts, so publish this checkout first, under a version of its own so a
 released version in `~/.m2` is not overwritten:
 
