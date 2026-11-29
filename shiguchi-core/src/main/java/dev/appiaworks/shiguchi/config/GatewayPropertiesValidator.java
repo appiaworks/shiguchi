@@ -315,6 +315,14 @@ public class GatewayPropertiesValidator implements Validator {
             }
         }
         if (rest != null
+                && rest.getResponseCache() != null
+                && rest.getResponseCache().getProvider() == CacheProvider.SPRING
+                && (rest.getResponseCache().getCacheName() == null
+                        || rest.getResponseCache().getCacheName().isBlank())) {
+            // checked whatever enabled says: a cache rule's server-cache stores with the cache off
+            reject(errors, "rest.responseCache.cacheName", "must not be blank");
+        }
+        if (rest != null
                 && rest.getCompression() != null
                 && rest.getCompression().isEnabled()
                 && (rest.getCompression().getMinSize() == null
