@@ -10,10 +10,10 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 /** One iteration of the {@code books} loop: poll, enrich, bulk, then commit. */
 public class BooksLoop {
 
-    private final Consumer<String, String> consumer;
+    private final Consumer<String, byte[]> consumer;
     private final BookBatchProcessor processor;
 
-    public BooksLoop(Consumer<String, String> consumer, BookBatchProcessor processor) {
+    public BooksLoop(Consumer<String, byte[]> consumer, BookBatchProcessor processor) {
         this.consumer = consumer;
         this.processor = processor;
     }
@@ -26,11 +26,11 @@ public class BooksLoop {
      * @return the batch's outcome, or {@code null} when the poll returned nothing
      */
     public BookBatchProcessor.Outcome pollOnce(Duration timeout) {
-        ConsumerRecords<String, String> records = consumer.poll(timeout);
+        ConsumerRecords<String, byte[]> records = consumer.poll(timeout);
         if (records.isEmpty()) {
             return null;
         }
-        List<ConsumerRecord<String, String>> batch = new ArrayList<>(records.count());
+        List<ConsumerRecord<String, byte[]>> batch = new ArrayList<>(records.count());
         records.forEach(batch::add);
         BookBatchProcessor.Outcome outcome;
         try {

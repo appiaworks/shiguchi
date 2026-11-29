@@ -92,8 +92,8 @@ class GraphQlEnrichmentRenamedTypesEndToEndTest {
             + " cache")
     void GIVEN_prefixedTypesAndFullNameCacheKey_WHEN_enrichedTwice_SHOULD_loadOnceThenServeFromCache() {
         EnrichmentPlan plan = enricher.plan("rel.Order")
-                .include("id")
-                .join("customer", c -> c.include("id", "name"))
+                .select("id")
+                .join("customer", c -> c.select("id", "name"))
                 .trackDependencies()
                 .build();
 
@@ -130,8 +130,8 @@ class GraphQlEnrichmentRenamedTypesEndToEndTest {
         assertThat(caches.put("rel.Customer", "cust-2", Map.of("id", "cust-2", "name", "Put by full name")))
                 .isTrue();
         EnrichmentPlan plan = enricher.plan("ShopOrder")
-                .include("id")
-                .join("customer", c -> c.include("name"))
+                .select("id")
+                .join("customer", c -> c.select("name"))
                 .build();
 
         EnrichResult result = enricher.enrich(plan, orders(1, 1)).block(Duration.ofSeconds(30));

@@ -29,10 +29,10 @@ import java.util.function.Function;
  *
  * <pre>{@code
  * EnrichmentPlan plan = enricher.plan("Order")
- *         .include("id", "total")
- *         .join("customer", c -> c.include("id", "name"))
- *         .join("products", p -> p.include("sku", "title")
- *                 .join("vendor", v -> v.include("name")))
+ *         .select("id", "total")
+ *         .join("customer", c -> c.select("id", "name"))
+ *         .join("products", p -> p.select("sku", "title")
+ *                 .join("vendor", v -> v.select("name")))
  *         .onMissingKey(EnrichmentPlan.MissingKey.FAIL)
  *         .build();
  * }</pre>
@@ -147,7 +147,7 @@ public final class EnrichmentPlan {
                 throw new IllegalArgumentException(
                         "Aliases, arguments and directives are not supported (field " + field.getName() + ")");
             }
-            if (field.getSelectionSet() == null) builder.include(field.getName());
+            if (field.getSelectionSet() == null) builder.select(field.getName());
             else builder.join(field.getName(), child -> apply(child, field.getSelectionSet()));
         }
     }
@@ -242,7 +242,7 @@ public final class EnrichmentPlan {
         private MissingKey onMissingKey = MissingKey.SKIP;
         private int maxBatch;
         private boolean trackDependencies;
-        private boolean includeAll;
+        private boolean selectAll;
 
         private record PendingJoin(String name, Consumer<Builder> child, BatchLoader loader, String keyField) {}
 
@@ -252,15 +252,18 @@ public final class EnrichmentPlan {
             this.types = types;
         }
 
-        /** Keeps these fields (JSON or proto names), in this order. Without any, every field is kept. */
-        public Builder include(String... fields) {
+        /**
+         * Selects the fields to keep (JSON or proto names), in this order. Without any, every field is
+         * kept.
+         */
+        public Builder select(String... fields) {
             includes.addAll(Arrays.asList(fields));
             return this;
         }
 
-        /** Keeps every field of the source, as well as the joins. */
-        public Builder includeAll() {
-            this.includeAll = true;
+        /** Selects every field of the source, as well as the joins. */
+        public Builder selectAll() {
+            this.selectAll = true;
             return this;
         }
 
@@ -279,12 +282,12 @@ public final class EnrichmentPlan {
          * Batched and chunked like a relationship, but not through the per-type cache.
          */
         public Builder joinWith(String name, BatchLoader loader, String keyField) {
-            return joinWith(name, loader, keyField, Builder::includeAll);
+            return joinWith(name, loader, keyField, Builder::selectAll);
         }
 
         /**
          * As {@link #joinWith(String, BatchLoader, String)}, with the fields to keep of the loaded
-         * entities. Their type is unknown, so {@code child} can include and {@code joinWith}, not join.
+         * entities. Their type is unknown, so {@code child} can select and {@code joinWith}, not join.
          */
         public Builder joinWith(String name, BatchLoader loader, String keyField, Consumer<Builder> child) {
             joins.add(new PendingJoin(
@@ -377,7 +380,7 @@ public final class EnrichmentPlan {
             return new EnrichmentPlan(
                     type,
                     type == null ? null : resolver.names().of(type),
-                    includeAll || (kept.isEmpty() && built.isEmpty()) ? null : List.copyOf(kept),
+                    selectAll || (kept.isEmpty() && built.isEmpty()) ? null : List.copyOf(kept),
                     List.copyOf(built),
                     rootMissing,
                     rootMaxBatch,

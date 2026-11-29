@@ -37,11 +37,16 @@ sample:
   kafka:
     bootstrap-servers: localhost:9092
     group-id: book-enricher
+    # Record values on books and author-updates: protobuf (the generated Book and Author from
+    # library.proto) or json (the same fields as JSON objects, authorId in camelCase).
+    format: protobuf
     books-topic: books
     author-updates-topic: author-updates
     dlq-topic: books-dlq
     max-poll-records: 500
-    enrich-timeout: 2m
+    # Must exceed the per-call shiguchi.graphql.data-loader.timeout (10s) times the join depth, and
+    # stay well under Kafka's max.poll.interval.ms (5 min): the poll thread waits for the batch.
+    enrich-timeout: 30s
   opensearch:
     url: http://localhost:9200
     index: books

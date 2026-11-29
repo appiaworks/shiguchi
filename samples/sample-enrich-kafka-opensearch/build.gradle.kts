@@ -18,6 +18,8 @@ dependencies {
     // The starter exposes the library at runtime only; Enricher, EnrichmentPlan and
     // DataLoaderCaches are compiled against, so it is declared here.
     implementation("io.github.appiaworks:shiguchi-graphql:$gatewayVersion")
+    // ProtoJson: SampleProducer turns JSON lines into Book and Author messages with it.
+    implementation("io.github.appiaworks:protobuf-java-extras:$gatewayVersion")
 
     // Kafka: the plain client, no Spring Kafka, so the poll / enrich / bulk / commit loop is in view.
     implementation("org.apache.kafka:kafka-clients")
@@ -48,3 +50,16 @@ protobuf {
 }
 
 tasks.withType<Test> { useJUnitPlatform() }
+
+// Two classes have a main method; the application is this one.
+springBoot { mainClass = "dev.appiaworks.shiguchi.sample.enrich.kafka.SampleEnrichKafkaApplication" }
+
+// Sends JSON lines from stdin as protobuf Book or Author records:
+//   ./gradlew produce --args="--topic books --header tenant=acme" < books.jsonl
+tasks.register<JavaExec>("produce") {
+    group = "application"
+    description = "Reads JSON lines from stdin and sends them to Kafka as protobuf Book or Author messages."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "dev.appiaworks.shiguchi.sample.enrich.kafka.SampleProducer"
+    standardInput = System.`in`
+}

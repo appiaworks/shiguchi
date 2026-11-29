@@ -14,6 +14,8 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.errors.WakeupException;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.slf4j.Logger;
@@ -47,8 +49,8 @@ public class KafkaRunner implements SmartLifecycle {
     private final JsonMapper json;
 
     private final List<Thread> threads = new ArrayList<>();
-    private final List<KafkaConsumer<String, String>> consumers = new ArrayList<>();
-    private KafkaProducer<String, String> dlqProducer;
+    private final List<KafkaConsumer<String, byte[]>> consumers = new ArrayList<>();
+    private KafkaProducer<String, byte[]> dlqProducer;
     private volatile boolean running;
 
     public KafkaRunner(
@@ -69,35 +71,36 @@ public class KafkaRunner implements SmartLifecycle {
     public synchronized void start() {
         running = true;
         dlqProducer = new KafkaProducer<>(producerConfig());
-        KafkaConsumer<String, String> books = new KafkaConsumer<>(consumerConfig(kafka.groupId()));
+        KafkaConsumer<String, byte[]> books = new KafkaConsumer<>(consumerConfig(kafka.groupId()));
         // A group of its own: author updates are read independently of the books' progress.
-        KafkaConsumer<String, String> authors = new KafkaConsumer<>(consumerConfig(kafka.groupId() + "-authors"));
+        KafkaConsumer<String, byte[]> authors = new KafkaConsumer<>(consumerConfig(kafka.groupId() + "-authors"));
         consumers.add(books);
         consumers.add(authors);
 
         BookBatchProcessor processor = new BookBatchProcessor(
-                enricher, plan, sink, dlqProducer, kafka.dlqTopic(), kafka.enrichTimeout(), json);
+                enricher, plan, sink, dlqProducer, kafka.dlqTopic(), kafka.enrichTimeout(), kafka.format(), json);
         BooksLoop booksLoop = new BooksLoop(books, processor);
-        AuthorUpdatesLoop authorsLoop = new AuthorUpdatesLoop(authors, caches, sink, json);
+        AuthorUpdatesLoop authorsLoop = new AuthorUpdatesLoop(authors, caches, sink, kafka.format(), json);
 
         threads.add(loop("books-enricher", books, kafka.booksTopic(), true, c -> booksLoop.pollOnce(POLL)));
         threads.add(loop(
                 "author-updates", authors, kafka.authorUpdatesTopic(), false, c -> authorsLoop.pollOnce(POLL)));
         threads.forEach(Thread::start);
         log.info(
-                "Consuming {} and {} from {}; dead letters to {}",
+                "Consuming {} and {} ({}) from {}; dead letters to {}",
                 kafka.booksTopic(),
                 kafka.authorUpdatesTopic(),
+                kafka.format(),
                 kafka.bootstrapServers(),
                 kafka.dlqTopic());
     }
 
     private Thread loop(
             String name,
-            KafkaConsumer<String, String> consumer,
+            KafkaConsumer<String, byte[]> consumer,
             String topic,
             boolean ensureIndex,
-            Consumer<KafkaConsumer<String, String>> iteration) {
+            Consumer<KafkaConsumer<String, byte[]>> iteration) {
         // Not a daemon: with no web server, these threads keep the JVM up.
         return Thread.ofPlatform().name(name).daemon(false).unstarted(() -> {
             try {
@@ -175,7 +178,8 @@ public class KafkaRunner implements SmartLifecycle {
         config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         config.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, kafka.maxPollRecords());
         config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
-        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        // Bytes in both formats: the processor decodes them, and a dead letter keeps them as they came.
+        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class);
         return config;
     }
 
@@ -184,7 +188,7 @@ public class KafkaRunner implements SmartLifecycle {
         config.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.bootstrapServers());
         config.put(ProducerConfig.ACKS_CONFIG, "all");
         config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
-        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class);
         return config;
     }
 }

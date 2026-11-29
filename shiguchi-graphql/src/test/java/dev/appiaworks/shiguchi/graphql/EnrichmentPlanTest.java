@@ -188,8 +188,8 @@ class EnrichmentPlanTest {
         items.add(map(DynamicMessage.newBuilder(AUTHOR).build())); // unset id -> "" from ProtoJson
 
         EnrichmentPlan plan = EnrichmentPlan.of(AUTHOR)
-                .include("id", "name")
-                .join("books", b -> b.include("id", "title"))
+                .select("id", "name")
+                .join("books", b -> b.select("id", "title"))
                 .build();
         EnrichResult viaPlan = executor.enrich(plan, items, md("t")).block();
         List<Map<String, Object>> viaGql = gql.data("{ enrichAuthors { id name books { id title } } }", items, "t");
@@ -199,8 +199,8 @@ class EnrichmentPlanTest {
 
         // second level: Book.author resolved by id (resolves_type Author, loader_for Author)
         EnrichmentPlan nested = EnrichmentPlan.of(AUTHOR)
-                .include("id")
-                .join("books", b -> b.include("id", "title").join("author", a -> a.include("name")))
+                .select("id")
+                .join("books", b -> b.select("id", "title").join("author", a -> a.select("name")))
                 .build();
         BOOK_CALLS.clear();
         AUTHOR_CALLS.clear();
@@ -222,8 +222,8 @@ class EnrichmentPlanTest {
         for (int i = 0; i < 40; i++) items.add(map(author(1 + (i % 5))));
         executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id")
-                                .join("books", b -> b.include("id"))
+                                .select("id")
+                                .join("books", b -> b.select("id"))
                                 .build(),
                         items,
                         md("t"))
@@ -234,8 +234,8 @@ class EnrichmentPlanTest {
         BOOK_CALLS.clear();
         executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id")
-                                .join("books", b -> b.include("id"))
+                                .select("id")
+                                .join("books", b -> b.select("id"))
                                 .maxBatch(2)
                                 .build(),
                         items,
@@ -261,7 +261,7 @@ class EnrichmentPlanTest {
         };
         List<Map<String, Object>> items = errorBatch();
         EnrichmentPlan plan = EnrichmentPlan.of(AUTHOR)
-                .include("id", "name")
+                .select("id", "name")
                 .joinWith("extra", extra, "id")
                 .build();
         EnrichResult r = executor.enrich(plan, items, md("t")).block();
@@ -276,8 +276,8 @@ class EnrichmentPlanTest {
         List<Map<String, Object>> small = List.of(map(author(1)), map(author(BAD)), map(author(2)), map(author(BAD)));
         EnrichResult s = executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id")
-                                .join("books", b -> b.include("id"))
+                                .select("id")
+                                .join("books", b -> b.select("id"))
                                 .maxBatch(1)
                                 .build(),
                         small,
@@ -300,8 +300,8 @@ class EnrichmentPlanTest {
         List<Map<String, Object>> deep = List.of(map(author(3)), map(author(1)), map(author(3)), map(author(7)));
         EnrichResult d = executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id")
-                                .join("books", b -> b.include("id").joinWith("x", failing3, "authorId"))
+                                .select("id")
+                                .join("books", b -> b.select("id").joinWith("x", failing3, "authorId"))
                                 .build(),
                         deep,
                         md("t"))
@@ -314,8 +314,8 @@ class EnrichmentPlanTest {
         // (c) whole-chunk failure, 10 000 items/100 distinct, chunk 50: plan vs GraphQL (production cap copy)
         EnrichResult c = executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id", "name")
-                                .join("books", b -> b.include("id", "title"))
+                                .select("id", "name")
+                                .join("books", b -> b.select("id", "title"))
                                 .maxBatch(50)
                                 .build(),
                         items,
@@ -351,8 +351,8 @@ class EnrichmentPlanTest {
         assertThat(items.get(0).get("id")).isEqualTo("");
         EnrichResult r = executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id")
-                                .join("books", b -> b.include("id"))
+                                .select("id")
+                                .join("books", b -> b.select("id"))
                                 .build(),
                         items,
                         md("t"))
@@ -365,8 +365,8 @@ class EnrichmentPlanTest {
         // FAIL policy: the item gets an error instead
         EnrichResult f = executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id")
-                                .join("books", b -> b.include("id"))
+                                .select("id")
+                                .join("books", b -> b.select("id"))
                                 .onMissingKey(EnrichmentPlan.MissingKey.FAIL)
                                 .build(),
                         items,
@@ -383,16 +383,16 @@ class EnrichmentPlanTest {
     @Order(5)
     @DisplayName("GIVEN a typo or an unknown join WHEN built SHOULD throw at build()")
     void given_typo_when_built_should_throw() {
-        assertThatThrownBy(() -> EnrichmentPlan.of(AUTHOR).include("nmae").build())
+        assertThatThrownBy(() -> EnrichmentPlan.of(AUTHOR).select("nmae").build())
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("nmae");
         assertThatThrownBy(() -> EnrichmentPlan.of(AUTHOR)
-                        .join("bookz", b -> b.include("id"))
+                        .join("bookz", b -> b.select("id"))
                         .build())
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("books");
         assertThatThrownBy(() -> EnrichmentPlan.of(AUTHOR)
-                        .join("books", b -> b.include("titel"))
+                        .join("books", b -> b.select("titel"))
                         .build())
                 .hasMessageContaining("Book.titel");
         assertThatThrownBy(() -> EnrichmentPlan.of(AUTHOR)
@@ -401,7 +401,7 @@ class EnrichmentPlanTest {
                 .hasMessageContaining("nope");
         // proto spelling is accepted and normalised
         EnrichmentPlan p = EnrichmentPlan.of(AUTHOR)
-                .join("books", b -> b.include("author_id"))
+                .join("books", b -> b.select("author_id"))
                 .build();
         assertThat(p.joins().get(0).child().includes()).containsExactly("authorId");
     }
@@ -412,8 +412,8 @@ class EnrichmentPlanTest {
     void given_token_when_enriched_should_forwardMetadata() {
         executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id")
-                                .join("books", b -> b.include("id"))
+                                .select("id")
+                                .join("books", b -> b.select("id"))
                                 .build(),
                         List.of(author(1), author(2)), // proto messages as input
                         md("svc-token-123"))
@@ -429,13 +429,115 @@ class EnrichmentPlanTest {
     void given_selection_when_converted_should_matchPlan() {
         EnrichmentPlan fromSel = EnrichmentPlan.fromSelection(AUTHOR, "{ id name books { id title author { name } } }");
         EnrichmentPlan built = EnrichmentPlan.of(AUTHOR)
-                .include("id", "name")
-                .join("books", b -> b.include("id", "title").join("author", a -> a.include("name")))
+                .select("id", "name")
+                .join("books", b -> b.select("id", "title").join("author", a -> a.select("name")))
                 .build();
         assertThat(fromSel.toString()).isEqualTo(built.toString());
         List<Map<String, Object>> items = List.of(map(author(1)), map(author(3)), map(author(7)));
         assertThat(executor.enrich(fromSel, items, md("t")).block().items())
                 .isEqualTo(gql.data("{ enrichAuthors { id name books { id title author { name } } } }", items, "t"));
+    }
+
+    // ================================================================== protobuf Message items
+
+    private static EnrichmentPlan bookWithAuthor() {
+        return EnrichmentPlan.of(BOOK)
+                .select("id", "title")
+                .join("author", a -> a.select("id", "name"))
+                .build();
+    }
+
+    private static DynamicMessage bookMessage(String id, String authorId) {
+        DynamicMessage.Builder b = DynamicMessage.newBuilder(BOOK)
+                .setField(BOOK.findFieldByName("id"), id)
+                .setField(BOOK.findFieldByName("title"), "Title " + id);
+        if (authorId != null) b.setField(BOOK.findFieldByName("author_id"), authorId);
+        return b.build();
+    }
+
+    @Test
+    @Order(9)
+    @DisplayName("GIVEN Book messages WHEN enriched SHOULD give the same items as the same Books passed as maps")
+    void given_bookMessages_when_enriched_should_matchMapPath() {
+        List<DynamicMessage> messages =
+                List.of(bookMessage("b1", "author-1"), bookMessage("b2", "author-3"), bookMessage("b3", "author-1"));
+        List<Map<String, Object>> maps =
+                messages.stream().map(EnrichmentPlanTest::map).toList();
+
+        EnrichResult viaMaps = executor.enrich(bookWithAuthor(), maps, md("t")).block();
+        AUTHOR_CALLS.clear();
+        EnrichResult viaMessages =
+                executor.enrich(bookWithAuthor(), messages, md("t")).block();
+
+        assertThat(viaMessages.items()).isEqualTo(viaMaps.items());
+        assertThat(viaMessages.failures()).isEmpty();
+        assertThat(AUTHOR_CALLS).hasSize(1);
+        assertThat(AUTHOR_CALLS.get(0)).containsExactlyInAnyOrder("author-1", "author-3");
+        assertThat(viaMessages.items().get(0).get("author")).isEqualTo(Map.of("id", "author-1", "name", "Author 1"));
+    }
+
+    @Test
+    @Order(10)
+    @DisplayName("GIVEN a batch mixing a Book message and a Book map WHEN enriched SHOULD enrich both in one load")
+    void given_mixedMessageAndMap_when_enriched_should_enrichBoth() {
+        List<Object> batch = List.of(bookMessage("b1", "author-1"), book("b2", "author-2"));
+
+        EnrichResult r = executor.enrich(bookWithAuthor(), batch, md("t")).block();
+
+        assertThat(r.failures()).isEmpty();
+        assertThat(AUTHOR_CALLS).hasSize(1);
+        assertThat(AUTHOR_CALLS.get(0)).containsExactlyInAnyOrder("author-1", "author-2");
+        assertThat(r.items().get(0))
+                .containsEntry("id", "b1")
+                .containsEntry("author", Map.of("id", "author-1", "name", "Author 1"));
+        assertThat(r.items().get(1))
+                .containsEntry("id", "b2")
+                .containsEntry("author", Map.of("id", "author-2", "name", "Author 2"));
+    }
+
+    @Test
+    @Order(11)
+    @DisplayName("GIVEN an Author message in a Book plan WHEN the enrich is subscribed SHOULD fail with"
+            + " IllegalArgumentException naming both types")
+    void given_messageOfWrongType_when_subscribed_should_throwIllegalArgument() {
+        reactor.core.publisher.Mono<EnrichResult> mono = executor.enrich(bookWithAuthor(), List.of(author(1)), md("t"));
+
+        assertThatThrownBy(mono::block)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(AUTHOR.getFullName())
+                .hasMessageContaining(BOOK.getFullName());
+        assertThat(AUTHOR_CALLS).isEmpty();
+    }
+
+    @Test
+    @Order(12)
+    @DisplayName("GIVEN an item that is neither a Message nor a Map WHEN the enrich is subscribed SHOULD fail with"
+            + " IllegalArgumentException")
+    void given_itemNeitherMessageNorMap_when_subscribed_should_throwIllegalArgument() {
+        reactor.core.publisher.Mono<EnrichResult> mono =
+                executor.enrich(bookWithAuthor(), List.of(book("b1", "author-1"), "b2"), md("t"));
+
+        assertThatThrownBy(mono::block)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("neither a protobuf Message nor a Map");
+        assertThat(AUTHOR_CALLS).isEmpty();
+    }
+
+    @Test
+    @Order(13)
+    @DisplayName("GIVEN a Book message with author_id unset WHEN enriched SHOULD not send an empty key to the loader"
+            + " and resolve its author to null")
+    void given_messageWithUnsetKey_when_enriched_should_resolveNull() {
+        List<DynamicMessage> batch = List.of(bookMessage("b1", null), bookMessage("b2", "author-2"));
+
+        EnrichResult r = executor.enrich(bookWithAuthor(), batch, md("t")).block();
+
+        assertThat(r.failures()).isEmpty();
+        assertThat(AUTHOR_CALLS).hasSize(1);
+        assertThat(AUTHOR_CALLS.get(0)).containsExactly("author-2");
+        assertThat(r.items().get(0)).containsEntry("id", "b1");
+        assertThat(r.items().get(0).get("author")).isNull();
+        assertThat(r.items().get(1).get("author")).isEqualTo(Map.of("id", "author-2", "name", "Author 2"));
     }
 
     // ================================================================== caches and dependencies
@@ -466,11 +568,11 @@ class EnrichmentPlanTest {
 
     private static EnrichmentPlan threeLevels() {
         return EnrichmentPlan.of(AUTHOR)
-                .include("id")
+                .select("id")
                 .join(
                         "books",
-                        b -> b.include("id")
-                                .join("author", a -> a.include("name").join("publisher", p -> p.include("name"))))
+                        b -> b.select("id")
+                                .join("author", a -> a.select("name").join("publisher", p -> p.select("name"))))
                 .build();
     }
 
@@ -527,8 +629,8 @@ class EnrichmentPlanTest {
         List<Map<String, Object>> books =
                 List.of(book("b1", "author-1"), book("b2", MISSING_AUTHOR), book("b3", FAILING_AUTHOR));
         EnrichmentPlan plan = EnrichmentPlan.of(BOOK)
-                .include("id")
-                .join("author", a -> a.include("name"))
+                .select("id")
+                .join("author", a -> a.select("name"))
                 .maxBatch(1) // isolate the failing key in its own call
                 .build();
 
@@ -572,8 +674,8 @@ class EnrichmentPlanTest {
         Baseline cached = cachedBaseline();
         EnrichmentExecutor exec = new EnrichmentExecutor(cached.loaders);
         EnrichmentPlan plan = EnrichmentPlan.of(BOOK)
-                .include("id")
-                .join("author", a -> a.include("name"))
+                .select("id")
+                .join("author", a -> a.select("name"))
                 .build();
         List<Map<String, Object>> books = List.of(book("b1", "author-1"), book("b2", "author-2"));
 
@@ -605,8 +707,8 @@ class EnrichmentPlanTest {
                 book("b4", MISSING_AUTHOR),
                 book("b5", FAILING_AUTHOR));
         EnrichmentPlan.Builder builder = EnrichmentPlan.of(BOOK)
-                .include("id")
-                .join("author", a -> a.include("name").join("publisher", p -> p.include("name")))
+                .select("id")
+                .join("author", a -> a.select("name").join("publisher", p -> p.select("name")))
                 .maxBatch(1);
         EnrichResult untracked =
                 executor.enrich(builder.build(), books, md("t")).block();
@@ -624,7 +726,7 @@ class EnrichmentPlanTest {
         assertThat(r.failures().keySet()).containsExactly(4);
         assertThat(r.dependencies().keySet()).containsExactly(0, 1, 2, 3, 4);
         assertThat(EnrichmentPlan.of(BOOK)
-                        .include("id")
+                        .select("id")
                         .build()
                         .withDependencies()
                         .tracksDependencies())
@@ -633,8 +735,8 @@ class EnrichmentPlanTest {
         // one-to-many: the group (loader name + parent key) and every child loaded
         EnrichResult g = executor.enrich(
                         EnrichmentPlan.of(AUTHOR)
-                                .include("id")
-                                .join("books", b -> b.include("id"))
+                                .select("id")
+                                .join("books", b -> b.select("id"))
                                 .trackDependencies()
                                 .build(),
                         List.of(map(author(1)), map(author(3))),
@@ -659,12 +761,12 @@ class EnrichmentPlanTest {
             + " each publisher once")
     void given_sameTypeAtTwoLevels_when_enriched_should_matchGraphQl() {
         EnrichmentPlan plan = EnrichmentPlan.of(AUTHOR)
-                .include("id")
-                .join("publisher", p -> p.include("name"))
+                .select("id")
+                .join("publisher", p -> p.select("name"))
                 .join(
                         "books",
-                        b -> b.include("id")
-                                .join("author", a -> a.include("id").join("publisher", p -> p.include("name"))))
+                        b -> b.select("id")
+                                .join("author", a -> a.select("id").join("publisher", p -> p.select("name"))))
                 .build();
         String query = "{ enrichAuthors { id publisher { name } books { id author { id publisher { name } } } } }";
         List<Map<String, Object>> items = authors(1, 9);

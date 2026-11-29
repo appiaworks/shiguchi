@@ -1,10 +1,12 @@
 package dev.appiaworks.shiguchi.sample.enrich.kafka;
 
+import com.google.protobuf.InvalidProtocolBufferException;
 import dev.appiaworks.shiguchi.graphql.EnrichResult;
 import dev.appiaworks.shiguchi.graphql.Enricher;
 import dev.appiaworks.shiguchi.graphql.EnrichmentException;
 import dev.appiaworks.shiguchi.graphql.EnrichmentPlan;
 import dev.appiaworks.shiguchi.graphql.EntityRef;
+import dev.appiaworks.shiguchi.sample.enrich.kafka.proto.Book;
 import io.grpc.Metadata;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -30,7 +32,10 @@ import tools.jackson.databind.json.JsonMapper;
  * Turns one polled batch of {@code books} records into one {@code _bulk} write plus dead letters.
  *
  * <ol>
- *   <li>Parse each value; one that is not a JSON object with an {@code id} is dead-lettered as is.
+ *   <li>Decode each value, as {@code sample.kafka.format} says. With {@code protobuf} (the default)
+ *       it is a serialized {@link Book}, handed to the enricher as the message itself; with {@code
+ *       json} it is a JSON object, handed over as a map. A value that does not decode, or has no
+ *       {@code id}, is dead-lettered with its original bytes.
  *   <li>Enrich with the one plan, one {@link Enricher#enrich} call per tenant (the Kafka header
  *       {@code tenant} goes to the backend as gRPC metadata {@code x-tenant}). Within a call, every
  *       author the batch names is loaded in one {@code GetAuthors}, minus those in the cache.
@@ -77,18 +82,20 @@ public class BookBatchProcessor {
     private final Enricher enricher;
     private final EnrichmentPlan plan;
     private final DocumentSink sink;
-    private final Producer<String, String> dlqProducer;
+    private final Producer<String, byte[]> dlqProducer;
     private final String dlqTopic;
     private final Duration enrichTimeout;
+    private final SampleProperties.Format format;
     private final JsonMapper json;
 
     public BookBatchProcessor(
             Enricher enricher,
             EnrichmentPlan plan,
             DocumentSink sink,
-            Producer<String, String> dlqProducer,
+            Producer<String, byte[]> dlqProducer,
             String dlqTopic,
             Duration enrichTimeout,
+            SampleProperties.Format format,
             JsonMapper json) {
         this.enricher = enricher;
         this.plan = plan;
@@ -96,23 +103,28 @@ public class BookBatchProcessor {
         this.dlqProducer = dlqProducer;
         this.dlqTopic = dlqTopic;
         this.enrichTimeout = enrichTimeout;
+        this.format = format;
         this.json = json;
     }
 
-    public Outcome process(List<ConsumerRecord<String, String>> records) {
+    public Outcome process(List<ConsumerRecord<String, byte[]>> records) {
         List<DocumentSink.Document> documents = new ArrayList<>();
-        List<ConsumerRecord<String, String>> documentRecords = new ArrayList<>();
-        List<ProducerRecord<String, String>> deadLetters = new ArrayList<>();
+        List<ConsumerRecord<String, byte[]>> documentRecords = new ArrayList<>();
+        List<ProducerRecord<String, byte[]>> deadLetters = new ArrayList<>();
 
-        // Parse, and group the good records by tenant: metadata is per enrich call.
+        // Decode, and group the good records by tenant: metadata is per enrich call.
         Map<String, List<Integer>> byTenant = new LinkedHashMap<>();
-        List<Map<String, Object>> parsed = new ArrayList<>(records.size());
+        List<Object> decoded = new ArrayList<>(records.size());
         for (int i = 0; i < records.size(); i++) {
-            ConsumerRecord<String, String> record = records.get(i);
-            Map<String, Object> book = parse(record.value());
-            parsed.add(book);
+            ConsumerRecord<String, byte[]> record = records.get(i);
+            Object book = decode(record.value());
+            decoded.add(book);
             if (book == null) {
-                deadLetters.add(deadLetter(record, "not a JSON object with an id"));
+                deadLetters.add(deadLetter(
+                        record,
+                        format == SampleProperties.Format.PROTOBUF
+                                ? "not a protobuf Book with an id"
+                                : "not a JSON object with an id"));
             } else {
                 byTenant.computeIfAbsent(tenant(record), t -> new ArrayList<>()).add(i);
             }
@@ -120,9 +132,10 @@ public class BookBatchProcessor {
 
         for (Map.Entry<String, List<Integer>> group : byTenant.entrySet()) {
             List<Integer> indexes = group.getValue();
-            List<Map<String, Object>> items = new ArrayList<>(indexes.size());
+            // Book messages or maps: the enricher takes either, and returns JSON-shaped maps.
+            List<Object> items = new ArrayList<>(indexes.size());
             for (int i : indexes) {
-                items.add(parsed.get(i));
+                items.add(decoded.get(i));
             }
             Metadata metadata = new Metadata();
             if (group.getKey() != null) {
@@ -140,7 +153,7 @@ public class BookBatchProcessor {
                 }
             }
             for (int j = 0; j < items.size(); j++) {
-                ConsumerRecord<String, String> record = records.get(indexes.get(j));
+                ConsumerRecord<String, byte[]> record = records.get(indexes.get(j));
                 List<EnrichmentException> failures = result.failures().get(j);
                 if (failures != null && !failures.isEmpty()) {
                     deadLetters.add(deadLetter(record, describe(failures)));
@@ -166,9 +179,19 @@ public class BookBatchProcessor {
         return new Outcome(indexed, deadLetters.size());
     }
 
-    private Map<String, Object> parse(String value) {
+    /** A {@link Book} (protobuf) or a map (json) with an id, or {@code null} for a dead letter. */
+    private Object decode(byte[] value) {
         if (value == null) {
-            return null;
+            return null; // a tombstone
+        }
+        if (format == SampleProperties.Format.PROTOBUF) {
+            try {
+                Book book = Book.parseFrom(value);
+                // proto3: an unset string reads as "", so an empty id means none was sent
+                return book.getId().isEmpty() ? null : book;
+            } catch (InvalidProtocolBufferException e) {
+                return null;
+            }
         }
         try {
             Map<String, Object> book = json.readValue(value, MAP);
@@ -178,7 +201,7 @@ public class BookBatchProcessor {
         }
     }
 
-    private static String tenant(ConsumerRecord<String, String> record) {
+    private static String tenant(ConsumerRecord<String, byte[]> record) {
         Header header = record.headers().lastHeader(TENANT_HEADER);
         return header == null || header.value() == null
                 ? null
@@ -206,7 +229,8 @@ public class BookBatchProcessor {
         return String.join("; ", parts);
     }
 
-    private ProducerRecord<String, String> deadLetter(ConsumerRecord<String, String> record, String error) {
+    /** The record as it came, original key and bytes, plus where it came from and why it failed. */
+    private ProducerRecord<String, byte[]> deadLetter(ConsumerRecord<String, byte[]> record, String error) {
         RecordHeaders headers = new RecordHeaders(record.headers().toArray());
         headers.add(DLQ_ERROR_HEADER, error.getBytes(StandardCharsets.UTF_8));
         headers.add(
@@ -216,9 +240,9 @@ public class BookBatchProcessor {
     }
 
     /** Sends every dead letter and waits for all of them: a lost dead letter must stop the commit too. */
-    private void send(List<ProducerRecord<String, String>> deadLetters) {
+    private void send(List<ProducerRecord<String, byte[]>> deadLetters) {
         List<Future<?>> sent = new ArrayList<>(deadLetters.size());
-        for (ProducerRecord<String, String> record : deadLetters) {
+        for (ProducerRecord<String, byte[]> record : deadLetters) {
             sent.add(dlqProducer.send(record));
         }
         for (Future<?> future : sent) {

@@ -26,10 +26,10 @@ works in an application with no web server; see [A headless application](#a-head
 @Autowired Enricher enricher;
 
 EnrichmentPlan plan = enricher.plan("ShopOrder")      // the message type, as named in the schema
-        .include("id", "name")                      // fields to keep (JSON or proto names)
+        .select("id", "name")                       // fields to keep (JSON or proto names)
         .join("customer", c -> c                     // a relationship field, as GraphQL names it
-                .include("id", "name", "tier")
-                .join("region", r -> r.include("name")))
+                .select("id", "name", "tier")
+                .join("region", r -> r.select("name")))
         .onMissingKey(EnrichmentPlan.MissingKey.SKIP) // the default
         .maxBatch(200)                               // at most 200 ids per call for this plan
         .build();
@@ -42,7 +42,7 @@ EnrichmentPlan plan = enricher.plan("ShopOrder")      // the message type, as na
   type carries, the spellings configuration keys accept (`rel.Order` and `ShopOrder` are the same
   plan when the service has `graphql-type-prefix: Shop`). The same goes for `changes`, `versionField`,
   `loader` and `DataLoaderCaches`; dependencies and `EntityRef`s always report the GraphQL name.
-- Without `include`, every field of the type is kept; `includeAll()` says so explicitly next to joins.
+- Without `select`, every field of the type is kept; `selectAll()` says so explicitly next to joins.
 - `build()` checks every field and relationship against the descriptors and throws
   `IllegalArgumentException` listing the known names when one does not exist, so a typo fails at
   startup, not on the first batch.
@@ -63,8 +63,8 @@ chunked like a relationship, but not cached:
 BatchLoader stock = (skus, metadata) -> inventoryClient.levels(skus); // Mono<Map<sku, Map<String, Object>>>
 
 EnrichmentPlan plan = enricher.plan("ShopItem")
-        .include("sku", "qty")
-        .joinWith("stock", stock, "sku", s -> s.include("available"))
+        .select("sku", "qty")
+        .joinWith("stock", stock, "sku", s -> s.select("available"))
         .build();
 ```
 
@@ -84,7 +84,11 @@ Use it to keep the shape in configuration, or to reuse a selection a GraphQL cli
 ## Enriching a batch
 
 Items are protobuf messages of the plan's type or JSON-shaped maps (field names as the JSON mapping
-writes them, `customerId`), which is what a JSON Kafka value deserializes to:
+writes them, `customerId`), which is what a JSON Kafka value deserializes to. A message can be the
+generated class (`ShopOrder.parseFrom(bytes)`) or a `DynamicMessage`; its type must be the plan's
+root type, or the returned `Mono` fails with an `IllegalArgumentException` naming both types. One
+batch may mix messages and maps. An unset id field (proto3 reads it as `""`) loads nothing and leaves
+the join null. Whatever the input, `result.items()` holds JSON-shaped maps:
 
 ```java
 Mono<EnrichResult> result = enricher.enrich(plan, records);            // no metadata
@@ -278,7 +282,7 @@ ConfigurableApplicationContext context = new SpringApplicationBuilder(App.class)
         .web(WebApplicationType.NONE)
         .run(args);
 context.getBean(GraphQlSchemaReadiness.class).await(Duration.ofSeconds(30)); // throws on timeout
-EnrichmentPlan plan = context.getBean(Enricher.class).plan("Order").include("id").build();
+EnrichmentPlan plan = context.getBean(Enricher.class).plan("Order").select("id").build();
 ```
 
 - `await(timeout)` blocks until the schema is ready. When the timeout passes first, it throws
@@ -318,22 +322,30 @@ enricher.enrich(plan, values, md)
 ## A Kafka loop
 
 The [`sample-enrich-kafka-opensearch`](../../samples/sample-enrich-kafka-opensearch/README.md) sample
-is a complete consumer: a headless application that polls a batch of order records, enriches it with
-one plan, writes the enriched documents to OpenSearch with one `_bulk` request, sends the failed
-records to a dead-letter topic and commits the offsets only after the bulk request. In outline:
+is a complete consumer: a headless application that polls a batch of protobuf `Book` records,
+enriches it with one plan, writes the enriched documents to OpenSearch with one `_bulk` request,
+sends the failed records to a dead-letter topic and commits the offsets only after the bulk request.
+In outline:
 
 ```java
 while (running) {
-    ConsumerRecords<String, String> batch = consumer.poll(Duration.ofSeconds(1));
+    ConsumerRecords<String, byte[]> batch = consumer.poll(Duration.ofSeconds(1));
     if (batch.isEmpty()) continue;
-    List<Map<String, Object>> values = parse(batch);
-    EnrichResult r = enricher.enrich(plan, values).block(Duration.ofMinutes(2));
+    List<Book> books = new ArrayList<>();
+    for (ConsumerRecord<String, byte[]> record : batch) {
+        books.add(Book.parseFrom(record.value()));  // one that does not parse is dead-lettered instead
+    }
+    EnrichResult r = enricher.enrich(plan, books).block(Duration.ofSeconds(30));
     if (anyTransient(r.failures())) throw retryBatch(); // backend down: seek back, nothing written
-    bulk(r.items(), r.failures().keySet());     // every record that enriched cleanly
-    deadLetter(batch, r.failures());            // the others, with their errors
+    bulk(r.items(), r.failures().keySet());     // JSON-shaped maps, every book that enriched cleanly
+    deadLetter(batch, r.failures());            // the others, with their original bytes and errors
     consumer.commitSync();                      // after the write: at-least-once
 }
 ```
+
+The messages go to `enrich` as they are, with no conversion to maps first. With
+`sample.kafka.format=json` the sample reads JSON values instead and passes the parsed maps; the plan
+and the output are the same.
 
 Other runtimes: [`sample-enrich-lambda`](../../samples/sample-enrich-lambda/README.md) (an SQS batch
 with partial batch responses) and [`sample-enrich-flink`](../../samples/sample-enrich-flink/README.md).
@@ -362,8 +374,8 @@ selection plan) lists, per item, every entity it was built from, at every level,
 
 ```java
 EnrichmentPlan plan = enricher.plan("ShopOrder")
-        .include("id", "name")
-        .join("customer", c -> c.include("name").join("region", r -> r.include("name")))
+        .select("id", "name")
+        .join("customer", c -> c.select("name").join("region", r -> r.select("name")))
         .trackDependencies()
         .build();
 
@@ -470,7 +482,7 @@ view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline
   only when it and the root's are both RFC 3339 timestamps: two clocks of one kind. A counter on a
   customer is never compared with a timestamp on an order. The root's version also orders the index
   writes, so a stale result never replaces a newer one. A version field is named by its JSON or proto
-  name and has to be in the plan's `include`s. Key it by the type name, or the join name for a
+  name and has to be among the plan's selected fields (`select`). Key it by the type name, or the join name for a
   `joinWith` join.
 - **Fan-out.** An entity that more than `maxFanOut` roots (default 100 000) were built from is not
   re-enriched inline: the view emits an `Overflow` on `overflow()` and moves on.

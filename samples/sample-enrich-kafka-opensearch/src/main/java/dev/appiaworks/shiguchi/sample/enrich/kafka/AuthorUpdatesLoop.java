@@ -1,6 +1,8 @@
 package dev.appiaworks.shiguchi.sample.enrich.kafka;
 
+import com.google.protobuf.InvalidProtocolBufferException;
 import dev.appiaworks.shiguchi.graphql.DataLoaderCaches;
+import dev.appiaworks.shiguchi.sample.enrich.kafka.proto.Author;
 import java.time.Duration;
 import java.util.Map;
 import org.apache.kafka.clients.consumer.Consumer;
@@ -13,10 +15,12 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * One iteration of the {@code author-updates} loop. For each changed author:
+ * One iteration of the {@code author-updates} loop. Each value is a serialized {@link Author} with
+ * {@code sample.kafka.format=protobuf} (the default), or a JSON object with {@code json}; one without
+ * an {@code id} is logged and skipped. For each changed author:
  *
  * <ol>
- *   <li>{@link DataLoaderCaches#put} replaces the cached author, so the next book batch uses the new
+ *   <li>{@link DataLoaderCaches#put} replaces the cached author (the message itself, or the map), so the next book batch uses the new
  *       name without calling {@code GetAuthors};
  *   <li>one {@code _update_by_query} rewrites {@code author.name} in every document whose {@code deps}
  *       contains {@code Author:<id>}, so books indexed earlier catch up too.
@@ -43,28 +47,34 @@ public class AuthorUpdatesLoop {
 
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {};
 
-    private final Consumer<String, String> consumer;
+    private final Consumer<String, byte[]> consumer;
     private final DataLoaderCaches caches;
     private final DocumentSink sink;
+    private final SampleProperties.Format format;
     private final JsonMapper json;
 
     public AuthorUpdatesLoop(
-            Consumer<String, String> consumer, DataLoaderCaches caches, DocumentSink sink, JsonMapper json) {
+            Consumer<String, byte[]> consumer,
+            DataLoaderCaches caches,
+            DocumentSink sink,
+            SampleProperties.Format format,
+            JsonMapper json) {
         this.consumer = consumer;
         this.caches = caches;
         this.sink = sink;
+        this.format = format;
         this.json = json;
     }
 
     /** @return how many author updates were applied */
     public int pollOnce(Duration timeout) {
-        ConsumerRecords<String, String> records = consumer.poll(timeout);
+        ConsumerRecords<String, byte[]> records = consumer.poll(timeout);
         if (records.isEmpty()) {
             return 0;
         }
         int applied = 0;
         try {
-            for (ConsumerRecord<String, String> record : records) {
+            for (ConsumerRecord<String, byte[]> record : records) {
                 if (apply(record)) {
                     applied++;
                 }
@@ -77,7 +87,30 @@ public class AuthorUpdatesLoop {
         return applied;
     }
 
-    private boolean apply(ConsumerRecord<String, String> record) {
+    private boolean apply(ConsumerRecord<String, byte[]> record) {
+        return format == SampleProperties.Format.PROTOBUF ? applyProtobuf(record) : applyJson(record);
+    }
+
+    private boolean applyProtobuf(ConsumerRecord<String, byte[]> record) {
+        Author author;
+        try {
+            author = record.value() == null ? null : Author.parseFrom(record.value());
+        } catch (InvalidProtocolBufferException e) {
+            author = null;
+        }
+        if (author == null || author.getId().isEmpty()) {
+            skip(record, "not a protobuf Author with an id");
+            return false;
+        }
+        // The message goes into the cache as is; the loader serves it like one it fetched.
+        if (!caches.put("Author", author.getId(), author)) {
+            warnNotCached();
+        }
+        rename(author.getId(), author.getName());
+        return true;
+    }
+
+    private boolean applyJson(ConsumerRecord<String, byte[]> record) {
         Map<String, Object> author;
         try {
             author = record.value() == null ? null : json.readValue(record.value(), MAP);
@@ -85,20 +118,28 @@ public class AuthorUpdatesLoop {
             author = null;
         }
         if (author == null || !(author.get("id") instanceof String id)) {
-            log.warn(
-                    "Skipping author update at {}-{}@{}: not a JSON object with an id",
-                    record.topic(),
-                    record.partition(),
-                    record.offset());
+            skip(record, "not a JSON object with an id");
             return false;
         }
         if (!caches.put("Author", id, author)) {
-            log.warn("Author is not cached (shiguchi.graphql.data-loader.cache.Author.* unset); cache not updated");
+            warnNotCached();
         }
         Object name = author.get("name");
-        long updated =
-                sink.updateByQuery("Author:" + id, RENAME_SCRIPT, Map.of("name", name == null ? "" : name));
-        log.info("Author {} updated: cache refreshed, {} documents rewritten", id, updated);
+        rename(id, name == null ? "" : name);
         return true;
+    }
+
+    private static void skip(ConsumerRecord<String, byte[]> record, String reason) {
+        log.warn(
+                "Skipping author update at {}-{}@{}: {}", record.topic(), record.partition(), record.offset(), reason);
+    }
+
+    private static void warnNotCached() {
+        log.warn("Author is not cached (shiguchi.graphql.data-loader.cache.Author.* unset); cache not updated");
+    }
+
+    private void rename(String id, Object name) {
+        long updated = sink.updateByQuery("Author:" + id, RENAME_SCRIPT, Map.of("name", name));
+        log.info("Author {} updated: cache refreshed, {} documents rewritten", id, updated);
     }
 }

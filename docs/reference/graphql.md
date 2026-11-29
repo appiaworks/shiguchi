@@ -352,7 +352,7 @@ none`). See the [enrichment guide](../guides/enrichment.md).
 | --- | --- |
 | `Enricher` | `plan(type)`, `fromSelection(type, "{ ... }")`, `enrich(plan, items[, metadata])` returning `Mono<EnrichResult>` |
 | `GraphQlSchemaReadiness` | bean whenever GraphQL is on, with or without a web server: `ready()` (`Mono<Void>`, completes once every service under `shiguchi.services` has loaded and the schema has been rebuilt with it; never errors), `await(timeout)` (blocks; `IllegalStateException` naming the pending services on timeout), `isReady()`, `pending()`. Latched once ready; ready at once with no configured service; discovery auto-registered services are not counted. See [Waiting for the schema](../guides/enrichment.md#waiting-for-the-schema) |
-| `EnrichmentPlan` | immutable plan: `include`, `includeAll`, `join`, `joinWith`, `onMissingKey(SKIP\|FAIL)`, `maxBatch`, `trackDependencies` |
+| `EnrichmentPlan` | immutable plan: `select`, `selectAll`, `join`, `joinWith`, `onMissingKey(SKIP\|FAIL)`, `maxBatch`, `trackDependencies` |
 | `EnrichResult` | `items()` in input order, `failures()` by input index, `dependencies()` by input index (`EntityRef` set) |
 | `EnrichmentException` | one failure: join `path()`, `key()`, cause |
 | `DataLoaderCaches` | `put`, `evict`, `evictAll`, `isCached` on the per-type entity caches (both providers); `put` and `evict` return false when the type is not cached or the cache already refused the write; `putAsync`, `evictAsync`, `evictAllAsync` return `Mono<Boolean>`, completing once the write is handed to the cache. `put(type, id, Message)` maps the message as the gRPC loader does. Under `SPRING` each entry carries the shape its loader maps the type in; an entry in another shape is a miss |
