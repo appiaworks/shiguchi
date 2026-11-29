@@ -520,6 +520,11 @@ means the endpoint is treated like any other transcoded route (open under `PERMI
 | `gateway-bff-sessions` (BFF, when `shiguchi.bff.enabled`) | one subject's sessions | `DELETE` ends them | **Always gated**, reads too, and needs `shiguchi.bff.admin.role` |
 | `gateway-cache` (`rest.response-cache`) | hit, miss and size counters | `DELETE` empties it or one service's entries | **Follows the mode**: not gated by the gateway |
 
+The table names each endpoint by its URL, `/actuator/<name>`. Since 1.0 the endpoint ids are camelCase
+(`gatewayRoutes`, `gatewayTraffic`, ...), the form Spring Boot accepts without a startup warning; the URLs keep
+their dashes. Spring Boot ignores dashes and case when it matches ids, so `gateway-routes` and `gatewayRoutes`
+both work in `management.endpoints.web.exposure.include` and in `management.endpoint.<id>.*` keys.
+
 Reads of every endpoint follow the mode. Under the default `PERMIT_ALL`, an exposed read is therefore open to
 anyone who can reach the port, and so is the `DELETE` of `gateway-cache`. The routes, relationships and
 discovery reports describe your backends (service names, paths, types), and `gateway-push` reads can list

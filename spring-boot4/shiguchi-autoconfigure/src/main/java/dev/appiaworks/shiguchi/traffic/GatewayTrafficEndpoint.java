@@ -32,7 +32,7 @@ import org.springframework.stereotype.Component;
  * operations move production traffic, so keep it off public exposure.
  */
 @Component
-@Endpoint(id = "gateway-traffic")
+@Endpoint(id = "gatewayTraffic")
 public class GatewayTrafficEndpoint {
 
     private final GatewayTrafficReport report;

@@ -22,6 +22,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.actuate.endpoint.EndpointId;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -285,12 +286,29 @@ public class BffConfiguration {
                 new BffActuatorGuardFilter(environment.getProperty("management.endpoints.web.base-path", "/actuator")));
     }
 
-    /** True when {@code management.endpoints.web.exposure.include} names the sessions endpoint or {@code *}. */
+    /**
+     * True when {@code management.endpoints.web.exposure.include} names the sessions endpoint or
+     * {@code *}. Matched the way Boot matches it, so {@code gatewayBffSessions} and
+     * {@code gateway-bff-sessions} both count.
+     */
     static boolean sessionsEndpointExposed(Environment environment) {
         Set<String> include = Binder.get(environment)
                 .bind("management.endpoints.web.exposure.include", Bindable.setOf(String.class))
                 .orElse(Set.of());
-        return include.stream().map(String::trim).anyMatch(id -> id.equals("*") || id.equals("gateway-bff-sessions"));
+        EndpointId sessions = EndpointId.of(BffSessionsEndpoint.ID);
+        return include.stream()
+                .map(String::trim)
+                .filter(id -> !id.isEmpty())
+                .anyMatch(id -> id.equals("*") || sessions.equals(endpointIdOrNull(id)));
+    }
+
+    /** The endpoint id {@code value} names, or null when it is no valid id (Boot rejects it later). */
+    private static EndpointId endpointIdOrNull(String value) {
+        try {
+            return EndpointId.fromPropertyValue(value);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** Stops anything but the sign-in endpoints from setting the session or a login cookie. */

@@ -46,7 +46,7 @@ import org.springframework.lang.Nullable;
  * gates them) and, when {@code shiguchi.cursus.admin.role} is set, that role; every write is
  * recorded in the audit log.
  */
-@Endpoint(id = "gateway-push")
+@Endpoint(id = "gatewayPush")
 public class PushEndpoint {
 
     private static final Duration BLOCK = Duration.ofSeconds(30);

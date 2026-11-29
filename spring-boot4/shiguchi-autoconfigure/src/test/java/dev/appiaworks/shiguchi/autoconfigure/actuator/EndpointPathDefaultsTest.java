@@ -2,8 +2,17 @@ package dev.appiaworks.shiguchi.autoconfigure.actuator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.appiaworks.shiguchi.cache.GatewayCacheEndpoint;
+import dev.appiaworks.shiguchi.discovery.GatewayDiscoveryEndpoint;
+import dev.appiaworks.shiguchi.refresh.GatewayRefreshController;
+import dev.appiaworks.shiguchi.relationships.GatewayRelationshipsEndpoint;
+import dev.appiaworks.shiguchi.routes.GatewayRoutesEndpoint;
+import dev.appiaworks.shiguchi.traffic.GatewayTrafficEndpoint;
+import java.util.Locale;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.actuate.autoconfigure.endpoint.EndpointAutoConfiguration;
 import org.springframework.boot.actuate.autoconfigure.endpoint.web.WebEndpointAutoConfiguration;
@@ -108,6 +117,27 @@ class EndpointPathDefaultsTest {
                 .isEqualTo(EndpointPathDefaults.NAME);
         assertThat(env.getProperty("management.endpoints.web.path-mapping.gateway-push"))
                 .isEqualTo("gateway-push");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            classes = {
+                GatewayCacheEndpoint.class,
+                GatewayDiscoveryEndpoint.class,
+                GatewayRefreshController.class,
+                GatewayRelationshipsEndpoint.class,
+                GatewayRoutesEndpoint.class,
+                GatewayTrafficEndpoint.class
+            })
+    @DisplayName(
+            "GIVEN a gateway endpoint WHEN reading its id SHOULD be camelCase, which Boot accepts without a warning, with a dashed path default")
+    void given_gatewayEndpoint_when_readingId_should_beCamelCaseWithDashedPathDefault(Class<?> type) {
+        String id = type.getAnnotation(Endpoint.class).id();
+
+        assertThat(id).matches("gateway[A-Z][a-zA-Z]*");
+        String dashed = id.replaceAll("([A-Z])", "-$1").toLowerCase(Locale.ROOT);
+        assertThat(EndpointPathDefaults.PATHS).contains(dashed);
+        assertThat(EndpointId.of(dashed)).isEqualTo(EndpointId.of(id));
     }
 
     @Endpoint(id = "gatewayTraffic")
