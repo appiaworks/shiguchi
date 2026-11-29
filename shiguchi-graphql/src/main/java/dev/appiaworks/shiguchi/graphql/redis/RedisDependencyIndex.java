@@ -1,6 +1,8 @@
-package dev.appiaworks.shiguchi.graphql;
+package dev.appiaworks.shiguchi.graphql.redis;
 
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
+import dev.appiaworks.shiguchi.graphql.DependencyIndex;
+import dev.appiaworks.shiguchi.graphql.EntityRef;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +35,10 @@ import reactor.core.publisher.Mono;
  *
  * <p>Each {@link #replaceAll replace} and {@link #remove} of one root is one Lua script, atomic and
  * version-conditional; a batch sends its scripts concurrently. {@link #drop} scans and unlinks a
- * fingerprint's keys. On Redis Cluster, the {@code {<fp>}} hash tag puts all of one fingerprint's keys
+ * fingerprint's keys. A view's plans live under {@code <prefix>:{view:<name>}}: {@code :plans}, a
+ * hash of each fingerprint to its registration order, and {@code :retired}, the set of the plans
+ * migrated away from; {@link #registerFingerprint} is one Lua script over both. On Redis Cluster,
+ * the {@code {<fp>}} hash tag puts all of one fingerprint's keys
  * in one slot, which the scripts need (they reach keys derived from the ones they are given), so one
  * plan's index lives on one shard.
  */
@@ -99,6 +104,36 @@ public final class RedisDependencyIndex implements DependencyIndex {
             redis.call('SET', KEYS[4], kept, 'PX', ttl)
             return 1
             """, Long.class);
+
+    /**
+     * KEYS: plans (a hash of fingerprint to registration order), retired (a set). ARGV: fingerprint.
+     * Returns the earlier, unretired fingerprints oldest first, one per line; none when a later one is
+     * registered.
+     */
+    private static final RedisScript<String> REGISTER = RedisScript.of("""
+            local fp = ARGV[1]
+            local mine = redis.call('HGET', KEYS[1], fp)
+            local all = redis.call('HGETALL', KEYS[1])
+            local n = #all / 2
+            if not mine then
+              mine = n + 1
+              redis.call('HSET', KEYS[1], fp, mine)
+              n = n + 1
+            end
+            mine = tonumber(mine)
+            if mine < n then return '' end
+            local earlier = {}
+            for i = 1, #all, 2 do
+              local seq = tonumber(all[i + 1])
+              if seq < mine and redis.call('SISMEMBER', KEYS[2], all[i]) == 0 then
+                earlier[#earlier + 1] = {seq, all[i]}
+              end
+            end
+            table.sort(earlier, function(a, b) return a[1] < b[1] end)
+            local out = {}
+            for i, e in ipairs(earlier) do out[i] = e[2] end
+            return table.concat(out, '\\n')
+            """, String.class);
 
     private static final int CONCURRENCY = 64;
 
@@ -212,8 +247,18 @@ public final class RedisDependencyIndex implements DependencyIndex {
     }
 
     @Override
-    public Mono<String> recordFingerprint(String viewName, String fingerprint) {
-        return redis.opsForValue().getAndSet(prefix + ":view:" + viewName, fingerprint);
+    public Mono<List<String>> registerFingerprint(String viewName, String fingerprint) {
+        String base = prefix + ":{view:" + viewName + "}";
+        return redis.execute(REGISTER, List.of(base + ":plans", base + ":retired"), List.of(fingerprint))
+                .next()
+                .defaultIfEmpty("")
+                .map(previous -> previous.isEmpty() ? List.of() : List.of(previous.split("\n")));
+    }
+
+    @Override
+    public Mono<Void> retireFingerprint(String viewName, String fingerprint) {
+        String base = prefix + ":{view:" + viewName + "}";
+        return redis.opsForSet().add(base + ":retired", fingerprint).then();
     }
 
     private Mono<Page> page(String key, String cursor, int limit) {
@@ -222,9 +267,9 @@ public final class RedisDependencyIndex implements DependencyIndex {
                 .rangeByLex(key, range, Limit.limit().count(limit + 1))
                 .collectList()
                 .map(ids -> {
-                    if (ids.size() <= limit) return new Page(ids, null);
+                    if (ids.size() <= limit) return Page.of(ids, null);
                     List<String> head = ids.subList(0, limit);
-                    return new Page(head, head.getLast());
+                    return Page.of(head, head.getLast());
                 });
     }
 }

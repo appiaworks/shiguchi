@@ -1,7 +1,9 @@
-package dev.appiaworks.shiguchi.graphql;
+package dev.appiaworks.shiguchi.graphql.redis;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.appiaworks.shiguchi.graphql.DependencyIndex;
+import dev.appiaworks.shiguchi.graphql.EntityRef;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.util.List;
@@ -41,7 +43,7 @@ class RedisEnrichmentViewStoreTest {
     }
 
     private static DependencyIndex.Replace put(String root, Long version, EntityRef... deps) {
-        return new DependencyIndex.Replace(root, version, Set.of(deps), true);
+        return DependencyIndex.Replace.of(root, version, Set.of(deps), true);
     }
 
     private static boolean replace(DependencyIndex index, String fp, DependencyIndex.Replace r) {
@@ -130,7 +132,7 @@ class RedisEnrichmentViewStoreTest {
         replace(index, "fp", put("o1", 3L, ref));
         assertThat(index.remove("fp", "o1", 5L).block()).isTrue();
 
-        assertThat(replace(index, "fp", new DependencyIndex.Replace("o1", null, Set.of(ref), false)))
+        assertThat(replace(index, "fp", DependencyIndex.Replace.of("o1", null, Set.of(ref), false)))
                 .isFalse();
         assertThat(replace(index, "fp", put("o1", 4L, ref))).isFalse();
         assertThat(index.remove("fp", "o1", 4L).block()).isFalse();
@@ -167,8 +169,6 @@ class RedisEnrichmentViewStoreTest {
 
         assertThat(index.rootIds("old", null, 10).block().ids()).isEmpty();
         assertThat(index.rootIds("new", null, 10).block().ids()).containsExactly("o1");
-        assertThat(index.recordFingerprint("orders", "old").block()).isNull();
-        assertThat(index.recordFingerprint("orders", "new").block()).isEqualTo("old");
     }
 
     @Test
@@ -176,11 +176,13 @@ class RedisEnrichmentViewStoreTest {
     void GIVEN_storedRoots_WHEN_read_SHOULD_returnFound() {
         RedisRootStore store = new RedisRootStore(template, "t4", "orders");
         RedisRootStore other = new RedisRootStore(template, "t4", "invoices");
-        store.putAll(Map.of(
-                        "o1", Map.of("id", "o1", "title", "One", "version", 3),
-                        "o2", Map.of("id", "o2", "title", "Two")))
+        store.putAll(
+                        Map.of(
+                                "o1", Map.of("id", "o1", "title", "One", "version", 3),
+                                "o2", Map.of("id", "o2", "title", "Two")),
+                        Map.of("o1", 3L))
                 .block();
-        other.put("o1", Map.of("id", "o1", "title", "Invoice")).block();
+        other.put("o1", Map.of("id", "o1", "title", "Invoice"), null).block();
 
         Map<String, Map<String, Object>> found =
                 store.get(List.of("o1", "missing", "o2")).block();
@@ -191,5 +193,49 @@ class RedisEnrichmentViewStoreTest {
 
         store.remove("o1").block();
         assertThat(store.get(List.of("o1")).block()).isEmpty();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a root stored at v2 WHEN v1 arrives late and then an unversioned copy SHOULD keep v2 and let the unversioned one through")
+    void GIVEN_newerStoredRoot_WHEN_olderArrives_SHOULD_rejectIt() {
+        RedisRootStore store = new RedisRootStore(template, "t9", "orders");
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "Two"), 2L).block())
+                .isTrue();
+
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "One"), 1L).block())
+                .isFalse();
+        assertThat(store.putAll(Map.of("o1", Map.of("id", "o1", "title", "One")), Map.of("o1", 1L))
+                        .block())
+                .isEmpty();
+        assertThat(store.get(List.of("o1")).block().get("o1")).containsEntry("title", "Two");
+
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "Plain"), null).block())
+                .isTrue();
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "One"), 1L).block())
+                .as("the unversioned write kept v2")
+                .isFalse();
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "Ten"), 10L).block())
+                .isTrue();
+        assertThat(store.get(List.of("o1")).block().get("o1")).containsEntry("title", "Ten");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN plans registered in order WHEN an older plan registers again SHOULD return nothing to migrate and keep retired plans out")
+    void GIVEN_registeredPlans_WHEN_olderRegistersAgain_SHOULD_beSuperseded() {
+        RedisDependencyIndex index = new RedisDependencyIndex(template, "t10");
+
+        assertThat(index.registerFingerprint("orders", "a").block()).isEmpty();
+        assertThat(index.registerFingerprint("orders", "b").block()).containsExactly("a");
+        assertThat(index.registerFingerprint("orders", "c").block()).containsExactly("a", "b");
+        assertThat(index.registerFingerprint("orders", "b").block())
+                .as("superseded")
+                .isEmpty();
+
+        index.retireFingerprint("orders", "a").block();
+        assertThat(index.registerFingerprint("orders", "c").block()).containsExactly("b");
+        assertThat(index.registerFingerprint("orders", "a").block()).isEmpty();
+        assertThat(index.registerFingerprint("invoices", "a").block()).isEmpty();
     }
 }

@@ -11,11 +11,22 @@ import reactor.core.publisher.Mono;
 @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "1.0.0")
 public final class InMemoryRootStore implements RootStore {
 
-    private final Map<String, Map<String, Object>> roots = new ConcurrentHashMap<>();
+    private record Stored(Map<String, Object> root, Long version) {}
+
+    private final Map<String, Stored> roots = new ConcurrentHashMap<>();
 
     @Override
-    public Mono<Void> put(String rootId, Map<String, Object> root) {
-        return Mono.fromRunnable(() -> roots.put(rootId, Map.copyOf(root)));
+    public Mono<Boolean> put(String rootId, Map<String, Object> root, Long version) {
+        return Mono.fromSupplier(() -> {
+            Map<String, Object> copy = Map.copyOf(root);
+            boolean[] applied = {false};
+            roots.compute(rootId, (id, stored) -> {
+                if (stored != null && !DependencyIndex.notOlder(version, stored.version())) return stored;
+                applied[0] = true;
+                return new Stored(copy, version != null ? version : stored == null ? null : stored.version());
+            });
+            return applied[0];
+        });
     }
 
     @Override
@@ -23,8 +34,8 @@ public final class InMemoryRootStore implements RootStore {
         return Mono.fromSupplier(() -> {
             Map<String, Map<String, Object>> found = new LinkedHashMap<>();
             for (String id : rootIds) {
-                Map<String, Object> root = roots.get(id);
-                if (root != null) found.put(id, root);
+                Stored stored = roots.get(id);
+                if (stored != null) found.put(id, stored.root());
             }
             return found;
         });

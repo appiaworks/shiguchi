@@ -52,7 +52,7 @@ import reactor.util.retry.Retry;
  *         .name("orders")
  *         .roots(orders)                        // Flux<Order>
  *         .changes("Customer", customerChanges) // Flux<Change>
- *         .index(new RedisDependencyIndex(redis))
+ *         .index(new RedisDependencyIndex(redis))   // dev.appiaworks.shiguchi.graphql.redis
  *         .caches(caches)
  *         .build();
  * view.output().concatMap(sink::write).subscribe();
@@ -328,21 +328,23 @@ public final class EnrichmentView {
                 .concatMap(this::propagateSafely);
         Mono<Void> migrate = name == null
                 ? Mono.empty()
-                : index.recordFingerprint(name, fingerprint)
-                        .filter(previous -> !previous.equals(fingerprint))
+                : index.registerFingerprint(name, fingerprint)
                         .doOnNext(previous -> {
-                            log.info(
-                                    "View {} changed plan {} -> {}; re-enriching the previous plan's roots",
-                                    name,
-                                    previous,
-                                    fingerprint);
-                            reenrichFrom(previous)
-                                    .subscribe(
-                                            n -> {},
-                                            e -> log.error("Migrating view {} from {} failed", name, previous, e));
+                            for (String from : previous) {
+                                log.info(
+                                        "View {} changed plan {} -> {}; re-enriching the previous plan's roots",
+                                        name,
+                                        from,
+                                        fingerprint);
+                                reenrichFrom(from)
+                                        .then(index.retireFingerprint(name, from))
+                                        .subscribe(
+                                                n -> {},
+                                                e -> log.error("Migrating view {} from {} failed", name, from, e));
+                            }
                         })
                         .onErrorResume(e -> {
-                            log.error("Recording the fingerprint of view {} failed", name, e);
+                            log.error("Registering the fingerprint of view {} failed", name, e);
                             return Mono.empty();
                         })
                         .then();
@@ -579,7 +581,9 @@ public final class EnrichmentView {
                 if (caches != null && caches.isCached(rootType)) caches.put(rootType, i.id(), i.root());
                 copies.put(i.id(), i.root());
             }
-            return rootStore == null ? Mono.empty() : rootStore.putAll(copies);
+            return rootStore == null
+                    ? Mono.empty()
+                    : rootStore.putAll(copies, Map.of()).then();
         });
         Mono<List<Target>> targets = refetch(reenrich).map(loaded -> {
             List<Target> all = new ArrayList<>(ingests.size() + loaded.size());
@@ -652,7 +656,7 @@ public final class EnrichmentView {
                 if (rootVersion == null) rootVersion = t.version();
                 Long version =
                         isTimestamp(raw) ? max(rootVersion, dependencyTimestamps(item, plan, null)) : rootVersion;
-                replaces.add(new DependencyIndex.Replace(t.id(), rootVersion, deps, t.revive()));
+                replaces.add(DependencyIndex.Replace.of(t.id(), rootVersion, deps, t.revive()));
                 outputs.add(Enriched.of(t.id(), item, version, result.failures().getOrDefault(i, List.of())));
             }
             return index.replaceAll(fingerprint, replaces).flatMapMany(applied -> {

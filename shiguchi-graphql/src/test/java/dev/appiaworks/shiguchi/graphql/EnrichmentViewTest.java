@@ -423,8 +423,13 @@ class EnrichmentViewTest {
             }
 
             @Override
-            public Mono<String> recordFingerprint(String viewName, String fingerprint) {
-                return index.recordFingerprint(viewName, fingerprint);
+            public Mono<List<String>> registerFingerprint(String viewName, String fingerprint) {
+                return index.registerFingerprint(viewName, fingerprint);
+            }
+
+            @Override
+            public Mono<Void> retireFingerprint(String viewName, String fingerprint) {
+                return index.retireFingerprint(viewName, fingerprint);
             }
         };
         EnrichmentView view =
@@ -802,7 +807,7 @@ class EnrichmentViewTest {
     void GIVEN_inMemoryIndex_WHEN_paged_SHOULD_pageByCursor() {
         EntityRef ref = EntityRef.custom("customer", "c1");
         for (String id : List.of("b", "a", "d", "c", "e"))
-            index.replaceAll("fp", List.of(new DependencyIndex.Replace(id, null, Set.of(ref), true)))
+            index.replaceAll("fp", List.of(DependencyIndex.Replace.of(id, null, Set.of(ref), true)))
                     .block();
         DependencyIndex.Page first = index.dependents("fp", ref, null, 2).block();
         assertThat(first.ids()).containsExactly("a", "b");
@@ -821,18 +826,18 @@ class EnrichmentViewTest {
             + " upsert revives it")
     void GIVEN_inMemoryTombstone_WHEN_lateReenrich_SHOULD_rejectUntilRevived() {
         EntityRef ref = EntityRef.custom("customer", "c1");
-        index.replaceAll("fp", List.of(new DependencyIndex.Replace("o1", 3L, Set.of(ref), true)))
+        index.replaceAll("fp", List.of(DependencyIndex.Replace.of("o1", 3L, Set.of(ref), true)))
                 .block();
         assertThat(index.remove("fp", "o1", 5L).block()).isTrue();
 
-        assertThat(index.replaceAll("fp", List.of(new DependencyIndex.Replace("o1", null, Set.of(ref), false)))
+        assertThat(index.replaceAll("fp", List.of(DependencyIndex.Replace.of("o1", null, Set.of(ref), false)))
                         .block())
                 .containsExactly(false);
-        assertThat(index.replaceAll("fp", List.of(new DependencyIndex.Replace("o1", 4L, Set.of(ref), true)))
+        assertThat(index.replaceAll("fp", List.of(DependencyIndex.Replace.of("o1", 4L, Set.of(ref), true)))
                         .block())
                 .containsExactly(false);
         assertThat(index.remove("fp", "o1", 4L).block()).isFalse();
-        assertThat(index.replaceAll("fp", List.of(new DependencyIndex.Replace("o1", 6L, Set.of(ref), true)))
+        assertThat(index.replaceAll("fp", List.of(DependencyIndex.Replace.of("o1", 6L, Set.of(ref), true)))
                         .block())
                 .containsExactly(true);
         assertThat(index.rootIds("fp", null, 10).block().ids()).containsExactly("o1");

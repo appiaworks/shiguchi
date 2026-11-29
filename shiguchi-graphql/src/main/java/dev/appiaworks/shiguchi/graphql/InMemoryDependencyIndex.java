@@ -4,6 +4,7 @@ import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +40,14 @@ public final class InMemoryDependencyIndex implements DependencyIndex {
     }
 
     private final Map<String, Shard> shards = new ConcurrentHashMap<>();
-    private final Map<String, String> fingerprints = new ConcurrentHashMap<>();
+    /** Per view: its plans in registration order, and the retired ones; guarded by the map's monitor. */
+    private final Map<String, Plans> plans = new HashMap<>();
+
+    private static final class Plans {
+        final List<String> order = new ArrayList<>();
+        final Set<String> retired = new HashSet<>();
+    }
+
     private final long tombstoneTtlNanos;
     private final LongSupplier clock;
 
@@ -176,18 +184,42 @@ public final class InMemoryDependencyIndex implements DependencyIndex {
     }
 
     @Override
-    public Mono<String> recordFingerprint(String viewName, String fingerprint) {
-        return Mono.fromSupplier(() -> fingerprints.put(viewName, fingerprint));
+    public Mono<List<String>> registerFingerprint(String viewName, String fingerprint) {
+        return Mono.fromSupplier(() -> {
+            synchronized (plans) {
+                Plans view = plans.computeIfAbsent(viewName, v -> new Plans());
+                int at = view.order.indexOf(fingerprint);
+                if (at < 0) {
+                    view.order.add(fingerprint);
+                    at = view.order.size() - 1;
+                }
+                if (at < view.order.size() - 1) return List.of();
+                List<String> previous = new ArrayList<>();
+                for (String fp : view.order.subList(0, at)) {
+                    if (!view.retired.contains(fp)) previous.add(fp);
+                }
+                return List.copyOf(previous);
+            }
+        });
+    }
+
+    @Override
+    public Mono<Void> retireFingerprint(String viewName, String fingerprint) {
+        return Mono.fromRunnable(() -> {
+            synchronized (plans) {
+                plans.computeIfAbsent(viewName, v -> new Plans()).retired.add(fingerprint);
+            }
+        });
     }
 
     private static Page page(NavigableSet<String> ids, String cursor, int limit) {
-        if (ids == null) return new Page(List.of(), null);
+        if (ids == null) return Page.empty();
         NavigableSet<String> tail = cursor == null ? ids : ids.tailSet(cursor, false);
         List<String> out = new ArrayList<>(Math.min(limit, 64));
         for (String id : tail) {
-            if (out.size() == limit) return new Page(out, out.getLast());
+            if (out.size() == limit) return Page.of(out, out.getLast());
             out.add(id);
         }
-        return new Page(out, null);
+        return Page.of(out, null);
     }
 }
