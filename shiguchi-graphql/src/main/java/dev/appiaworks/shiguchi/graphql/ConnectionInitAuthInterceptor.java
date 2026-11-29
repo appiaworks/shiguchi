@@ -62,8 +62,11 @@ public class ConnectionInitAuthInterceptor implements WebSocketGraphQlIntercepto
     static final String ATTRIBUTE = ConnectionInitAuthInterceptor.class.getName() + ".AUTHENTICATION";
     static final String TOKEN_ATTRIBUTE = ConnectionInitAuthInterceptor.class.getName() + ".TOKEN";
 
-    /** GraphQL-context key under which an operation carries its socket's bearer token. */
-    static final String TOKEN_CONTEXT_KEY = ConnectionInitAuthInterceptor.class.getName() + ".TOKEN";
+    /**
+     * GraphQL-context key under which an operation carries its socket's bearer token. An alias of
+     * {@link GraphQlCallerContext#SOCKET_TOKEN}, which readers use so they do not load this class.
+     */
+    static final String TOKEN_CONTEXT_KEY = GraphQlCallerContext.SOCKET_TOKEN;
 
     private static final String BEARER = "bearer ";
 

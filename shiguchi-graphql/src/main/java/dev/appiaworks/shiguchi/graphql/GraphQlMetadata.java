@@ -4,17 +4,23 @@ import dev.appiaworks.shiguchi.gateway.GrpcMetadataPopulator;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import graphql.GraphQLContext;
 import io.grpc.Metadata;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.security.core.context.SecurityContext;
+import org.springframework.util.LinkedCaseInsensitiveMap;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 /**
  * Builds the outbound gRPC metadata for a GraphQL operation the way the REST surface does:
  * {@link GrpcMetadataPopulator#build} over the inbound request, run inside the request's Reactor
- * context so the caller's principal, credential and forwarded headers are the ones sent.
+ * context so the caller's principal, credential and forwarded headers are the ones sent. An
+ * operation run in-process has no request: {@link GrpcMetadataPopulator#buildWithoutRequest} over
+ * the values the caller put under the {@link GraphQlCallerContext} keys.
  */
 final class GraphQlMetadata {
 
@@ -38,6 +44,15 @@ final class GraphQlMetadata {
 
     /** As above, naming the route so a per-backend credential source can choose; {@code null} when unknown. */
     static Mono<Metadata> build(GraphQLContext graphQlContext, GrpcMetadataPopulator populator, RouteDefinition route) {
+        if (GraphQlRequestContext.inProcess(graphQlContext)) {
+            Metadata callerMetadata = callerMetadata(graphQlContext);
+            Map<String, List<String>> callerHeaders = callerHeaders(graphQlContext);
+            if (populator == null) {
+                return Mono.just(authorizationOnly(callerMetadata, callerHeaders));
+            }
+            return GraphQlRequestContext.within(
+                    graphQlContext, populator.buildWithoutRequest(callerMetadata, callerHeaders, route));
+        }
         ServerWebExchange exchange = exchange(graphQlContext);
         if (populator == null) {
             return Mono.just(authorizationOnly(exchange));
@@ -66,19 +81,60 @@ final class GraphQlMetadata {
             GraphQLContext graphQlContext, GrpcMetadataPopulator populator, Metadata md) {
         if (populator.hasCredentialSource() || md.containsKey(AUTHORIZATION_KEY)) return md;
         if (graphQlContext != null
-                && graphQlContext.get(ConnectionInitAuthInterceptor.TOKEN_CONTEXT_KEY) instanceof String token
+                && graphQlContext.get(GraphQlCallerContext.SOCKET_TOKEN) instanceof String token
                 && !token.isBlank()) {
             md.put(AUTHORIZATION_KEY, "Bearer " + token);
         }
         return md;
     }
 
-    /** The inbound request headers of {@code graphQlContext}'s operation; empty when there is no exchange. */
-    static java.util.Map<String, java.util.List<String>> requestHeaders(GraphQLContext graphQlContext) {
-        ServerWebExchange exchange = exchange(graphQlContext);
+    /**
+     * The inbound request headers of {@code graphQlContext}'s operation. Without an exchange (an
+     * in-process operation), the headers the caller put under {@link GraphQlCallerContext#HEADERS};
+     * empty when there are none.
+     */
+    static Map<String, List<String>> requestHeaders(GraphQLContext graphQlContext) {
+        ServerWebExchange exchange = GraphQlRequestContext.inProcess(graphQlContext) ? null : exchange(graphQlContext);
         return exchange == null
-                ? java.util.Map.of()
+                ? callerHeaders(graphQlContext)
                 : exchange.getRequest().getHeaders().asMultiValueMap();
+    }
+
+    private static Metadata callerMetadata(GraphQLContext graphQlContext) {
+        Object value = GraphQlRequestContext.get(graphQlContext, GraphQlCallerContext.METADATA);
+        if (value == null || value instanceof Metadata) return (Metadata) value;
+        log.warn(
+                "Ignoring {}: expected io.grpc.Metadata, found {}",
+                GraphQlCallerContext.METADATA,
+                value.getClass().getName());
+        return null;
+    }
+
+    /** The caller's headers as a case-insensitive map; String values count as one-element lists. */
+    private static Map<String, List<String>> callerHeaders(GraphQLContext graphQlContext) {
+        Object value = GraphQlRequestContext.get(graphQlContext, GraphQlCallerContext.HEADERS);
+        if (value == null) return Map.of();
+        if (!(value instanceof Map<?, ?> map)) {
+            log.warn(
+                    "Ignoring {}: expected a Map<String, List<String>>, found {}",
+                    GraphQlCallerContext.HEADERS,
+                    value.getClass().getName());
+            return Map.of();
+        }
+        Map<String, List<String>> headers = new LinkedCaseInsensitiveMap<>();
+        map.forEach((name, values) -> {
+            if (!(name instanceof String key)) return;
+            List<String> strings = new ArrayList<>();
+            if (values instanceof Iterable<?> iterable) {
+                iterable.forEach(v -> {
+                    if (v != null) strings.add(v.toString());
+                });
+            } else if (values != null) {
+                strings.add(values.toString());
+            }
+            if (!strings.isEmpty()) headers.put(key, List.copyOf(strings));
+        });
+        return headers;
     }
 
     private static ServerWebExchange exchange(GraphQLContext graphQlContext) {
@@ -97,6 +153,20 @@ final class GraphQlMetadata {
             if (auth != null && !auth.isBlank()) {
                 metadata.put(AUTHORIZATION_KEY, auth);
             }
+        }
+        return metadata;
+    }
+
+    /** As {@link #authorizationOnly(ServerWebExchange)}, from an in-process caller's own values. */
+    private static Metadata authorizationOnly(Metadata callerMetadata, Map<String, List<String>> callerHeaders) {
+        Metadata metadata = new Metadata();
+        String auth = callerMetadata == null ? null : callerMetadata.get(AUTHORIZATION_KEY);
+        if (auth == null || auth.isBlank()) {
+            List<String> values = callerHeaders.get("Authorization");
+            auth = values == null || values.isEmpty() ? null : values.get(0);
+        }
+        if (auth != null && !auth.isBlank()) {
+            metadata.put(AUTHORIZATION_KEY, auth);
         }
         return metadata;
     }

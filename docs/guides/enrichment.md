@@ -145,6 +145,36 @@ A background cache refresh triggered by the batch uses the same metadata.
 > loaded for one tenant is served to every tenant that asks for that id; when a backend answers
 > differently per tenant, use one cache per tenant or put the tenant in the key.
 
+### A GraphQL operation in-process
+
+To run a real GraphQL document in the same JVM (with its selection, arguments and route checks), call
+Spring's `ExecutionGraphQlService` bean. The gateway wraps that bean so an operation run this way
+reaches the backends as an HTTP request would: the principal comes from the Reactor security context,
+and the caller's metadata and headers come from two keys of `GraphQlCallerContext`, put in the Reactor
+context or in the request's GraphQL context:
+
+```java
+Metadata md = new Metadata();
+md.put(Metadata.Key.of("x-tenant", Metadata.ASCII_STRING_MARSHALLER), tenant);
+
+graphQlService.execute(request)
+        .contextWrite(ctx -> ctx.put(GraphQlCallerContext.METADATA, md)
+                .put(GraphQlCallerContext.HEADERS, Map.of("x-correlation-id", List.of(id))))
+        .contextWrite(ReactiveSecurityContextHolder.withAuthentication(authentication));
+```
+
+- `METADATA` (`io.grpc.Metadata`) is copied onto every backend call. Its `x-principal` entry is
+  dropped: the gateway always sends the authenticated principal, or `anonymous`. Its
+  `authorization` entry, if any, is the caller's own credential.
+- `HEADERS` (`Map<String, List<String>>`, names case-insensitive) stands in for the inbound request
+  headers: its `Authorization` is the caller's credential when `METADATA` has none, and the headers
+  listed in `shiguchi.client.forward-headers` (and the tracing headers) are forwarded, as for HTTP.
+  Fetchers that read request headers see this map.
+
+The operation runs as that caller even when the code calling it is itself serving an HTTP request:
+the outer request's headers are not used. Operations that come in over HTTP or a WebSocket are
+passed through unchanged.
+
 ### Per-item errors
 
 A failed load does not fail the `Mono`. The join is `null` in the items that needed it, and

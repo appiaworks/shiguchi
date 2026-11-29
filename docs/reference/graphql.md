@@ -419,6 +419,22 @@ tagged `type`:
 | `shiguchi.enrich.view.failed.propagations` | counter | entity changes whose roots were not all re-enriched because the index kept failing (the rest wait for the entity's next change) |
 | `shiguchi.enrich.view.stale` | counter | results and deletes the index rejected as older than what it holds |
 
+### In-process execution
+
+An operation run through Spring's `ExecutionGraphQlService` bean (a request that is not a
+`WebGraphQlRequest`) gets its caller from its Reactor context. The gateway wraps the bean, keeping
+Spring Boot's own service as the delegate; web operations pass through it unchanged.
+
+| Key (`GraphQlCallerContext`) | Type | Effect |
+| --- | --- | --- |
+| `METADATA` | `io.grpc.Metadata` | copied onto every backend call; `x-principal` dropped; `authorization` is the caller's own credential |
+| `HEADERS` | `Map<String, List<String>>` | the inbound headers: `Authorization` when `METADATA` has none, `client.forward-headers` and tracing headers forwarded, read by header-reading fetchers |
+
+Both keys are read from the Reactor context of the `execute` call or from the request's GraphQL
+context (`configureExecutionInput`), the GraphQL context first. A value of another type is ignored
+with a `WARN`. `x-principal` is the security context's principal, or `anonymous`. The class is
+`EXPERIMENTAL` (since 1.0.0).
+
 ### Introspection
 
 `shiguchi.graphql.introspection`: `ENABLED` (default), `AUTHENTICATED` (non-anonymous principal

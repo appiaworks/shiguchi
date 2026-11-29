@@ -243,6 +243,11 @@ On every outbound call the gateway puts on the gRPC metadata:
 | tracing headers | `traceparent`, `tracestate`, `b3`/`x-b3-*`, `x-request-id`, `x-amzn-trace-id`, `x-cloud-trace-context` when present (`client.forward-tracing-headers`, on by default) |
 | `client.forward-headers` | any further inbound header you list, lowercased; `authorization` and `x-principal` are skipped even when listed, so a caller cannot set its own principal |
 
+A GraphQL operation run in-process through `ExecutionGraphQlService` has no inbound request: its
+principal comes from the Reactor security context, and its `authorization` and forwarded headers from
+the `GraphQlCallerContext` keys (see the [enrichment guide](enrichment.md#a-graphql-operation-in-process)).
+An `x-principal` put there is dropped, as an inbound header would be.
+
 So a backend can validate the same token, or trust `x-principal` when the hop is one it
 trusts. To forward less, or something else — a service token instead of the caller's, a tenant
 claim as its own key — register a subclass of `GrpcMetadataPopulator` marked `@Primary`.
