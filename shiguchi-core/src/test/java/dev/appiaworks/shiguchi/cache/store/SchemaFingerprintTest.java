@@ -8,7 +8,13 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.DescriptorProtos.SourceCodeInfo;
 import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.Descriptors.FileDescriptor;
+import dev.appiaworks.shiguchi.config.CacheVisibility;
+import dev.appiaworks.shiguchi.config.RelationshipConfig;
+import dev.appiaworks.shiguchi.config.ServiceDefinition;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -64,6 +70,54 @@ class SchemaFingerprintTest {
         assertThat(SchemaFingerprint.of(List.of(before), "type Query { a: Int }"))
                 .as("the rendering is part of it")
                 .isNotEqualTo(old);
+    }
+
+    private static ServiceDefinition service(String host, int port, CacheVisibility visibility, String relatedField) {
+        ServiceDefinition service = new ServiceDefinition();
+        service.setName("books");
+        service.setHost(host);
+        service.setPort(port);
+        ServiceDefinition.CacheRule rule = new ServiceDefinition.CacheRule();
+        rule.setMethods(new ArrayList<>(List.of("GetBook")));
+        rule.setVisibility(visibility);
+        service.setCache(new ArrayList<>(List.of(rule)));
+        RelationshipConfig relationship = new RelationshipConfig();
+        relationship.setFrom("Book");
+        relationship.setTo("Author");
+        relationship.setField(relatedField);
+        service.setRelationships(new ArrayList<>(List.of(relationship)));
+        Map<String, String> keys = new LinkedHashMap<>();
+        keys.put("b", "id");
+        keys.put("a", "id");
+        service.setBatchKeys(keys);
+        return service;
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN equal service configurations built apart WHEN shaped SHOULD be equal, and differ on a shape change only")
+    void GIVEN_equal_service_configurations_WHEN_shaped_SHOULD_be_equal_and_differ_on_a_shape_change() {
+        String shape = SchemaFingerprint.shapeOf(service("a", 1, CacheVisibility.AUTO, "authorId"));
+        ServiceDefinition reordered = service("b", 2, CacheVisibility.AUTO, "authorId");
+        Map<String, String> keys = new LinkedHashMap<>();
+        keys.put("a", "id");
+        keys.put("b", "id");
+        reordered.setBatchKeys(keys);
+
+        assertThat(SchemaFingerprint.shapeOf(reordered))
+                .as("map order, address and port change no shape")
+                .isEqualTo(shape)
+                .doesNotContain("host");
+        assertThat(SchemaFingerprint.shapeOf(service("a", 1, CacheVisibility.PUBLIC, "authorId")))
+                .as("cache visibility")
+                .isNotEqualTo(shape);
+        assertThat(SchemaFingerprint.shapeOf(service("a", 1, CacheVisibility.AUTO, "writerId")))
+                .as("a relationship")
+                .isNotEqualTo(shape);
+        assertThat(SchemaFingerprint.of(List.of(), "books=" + shape))
+                .isNotEqualTo(SchemaFingerprint.of(
+                        List.of(),
+                        "books=" + SchemaFingerprint.shapeOf(service("a", 1, CacheVisibility.PUBLIC, "authorId"))));
     }
 
     @Test
