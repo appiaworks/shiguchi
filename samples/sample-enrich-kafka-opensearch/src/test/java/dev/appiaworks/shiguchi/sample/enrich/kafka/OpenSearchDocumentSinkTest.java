@@ -124,13 +124,14 @@ class OpenSearchDocumentSinkTest {
     @Test
     @DisplayName("GIVEN an update by query that hit version conflicts WHEN updateByQuery is called SHOULD run it again and sum the updates")
     void GIVEN_version_conflicts_WHEN_updateByQuery_SHOULD_rerun() {
+        scripted.add(Map.entry(200, "{}")); // the refresh
         scripted.add(Map.entry(200, "{\"updated\":2,\"version_conflicts\":1,\"failures\":[]}"));
         reply = "{\"updated\":1,\"version_conflicts\":0,\"failures\":[]}";
 
         long updated = sink.updateByQuery("Author:auth-1", AuthorUpdatesLoop.RENAME_SCRIPT, Map.of("name", "N"));
 
         assertThat(updated).isEqualTo(3);
-        assertThat(requests).hasSize(2);
+        assertThat(requests).hasSize(3); // one refresh, then two runs
     }
 
     @Test
@@ -150,12 +151,26 @@ class OpenSearchDocumentSinkTest {
         long updated = sink.updateByQuery("Author:auth-1", AuthorUpdatesLoop.RENAME_SCRIPT, Map.of("name", "New Name"));
 
         assertThat(updated).isEqualTo(3);
-        Request request = requests.getFirst();
+        assertThat(requests).hasSize(2);
+        assertThat(requests.getFirst().method()).isEqualTo("POST");
+        assertThat(requests.getFirst().uri()).isEqualTo("/books/_refresh");
+        Request request = requests.get(1);
         assertThat(request.uri()).isEqualTo("/books/_update_by_query?conflicts=proceed&refresh=true");
         JsonNode body = json.readTree(request.body());
         assertThat(body.path("query").path("term").path("deps").asString()).isEqualTo("Author:auth-1");
         assertThat(body.path("script").path("source").asString()).isEqualTo(AuthorUpdatesLoop.RENAME_SCRIPT);
         assertThat(body.path("script").path("params").path("name").asString()).isEqualTo("New Name");
+    }
+
+    @Test
+    @DisplayName("GIVEN the refresh fails WHEN updateByQuery is called SHOULD throw without running the update")
+    void GIVEN_refresh_fails_WHEN_updateByQuery_SHOULD_throw_without_update() {
+        status = 503;
+        reply = "{\"error\":\"unavailable\"}";
+
+        assertThatThrownBy(() -> sink.updateByQuery("Author:auth-1", AuthorUpdatesLoop.RENAME_SCRIPT, Map.of("name", "N")))
+                .hasMessageContaining("Refresh before update by query failed");
+        assertThat(requests).extracting(Request::uri).containsExactly("/books/_refresh");
     }
 
     @Test

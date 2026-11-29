@@ -44,6 +44,44 @@ Actions tab so it is compared against the stored baseline, and quote the numbers
 (see `shiguchi-benchmarks/README.md`, section CI). The suite is not wired to any
 automatic trigger — a run is 20-30 hosted-runner minutes.
 
+### Integration tests
+
+Tests that need real infrastructure (Kafka and OpenSearch in containers, through Testcontainers)
+live in `integrationTest` suites, outside `check`, so `./gradlew build` and CI's `Build & Test`
+never need Docker. Today the suite is in `samples/sample-enrich-kafka-opensearch`. Samples build
+against published artifacts, so publish this checkout first, under a version of its own so a
+released version in `~/.m2` is not overwritten:
+
+```bash
+./gradlew publishToMavenLocal -PnexusVersion=0.0.0-local
+./gradlew -p samples integrationTest -PgatewayVersion=0.0.0-local
+```
+
+Use `-PnexusVersion`, never `-Pversion`. Delete `~/.m2/repository/io/github/appiaworks/*/0.0.0-local`
+when you are done.
+
+With Docker running, nothing else is needed. With Podman, Testcontainers needs to find the
+socket. On Windows (a rootful `podman machine`):
+
+```bash
+export DOCKER_HOST=npipe:////./pipe/podman-machine-default   # Git Bash
+$env:DOCKER_HOST = "npipe:////./pipe/podman-machine-default" # PowerShell
+```
+
+On Linux, enable the rootless socket and point at it:
+
+```bash
+systemctl --user enable --now podman.socket
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
+```
+
+On macOS, `podman machine start` prints the socket path to set as `DOCKER_HOST`. Give the machine
+at least 2 GB of memory (each container's heap is capped at 512 MB). Without a reachable container
+engine the task fails rather than skipping, so a green run always means the tests ran.
+
+On CI the suite runs on demand: dispatch the *Integration tests* workflow from the Actions tab, or
+add the `run-integration` label to a PR.
+
 Rebuild the UI frontend (bundled into `shiguchi-ui` static resources):
 
 ```bash
