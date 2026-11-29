@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Startup: `DYNAMIC` / `PB_FILE` services no longer log "Route load deferred … `cachedCompositeRouteLocator` …" with the REST/OpenAPI stack on the classpath, and are no longer read over reflection a second time once the application is ready. Registering their Spring Cloud Gateway routes published a route refresh while beans were still being created, which created the route locator early and ran into a bean cycle back to the route loader. The refresh now waits until every bean exists; Spring Cloud Gateway's own refresh at context start picks up the routes written before that.
 - GraphQL type name collisions are now reported. Two proto messages or enums with the same simple name in different packages were silently merged into one GraphQL type; the gateway now logs one `WARN` per collision naming both full names and both services. The merge itself is unchanged unless `fail-on-type-collision` is set.
 - GraphQL relationships: a failed load of a one-to-many relationship resolved to `[]`, indistinguishable from "no children"; it is now `null` (with the error reported), for every relationship shape. An id list with any failed id is `null` (the failures reported), never a partial list that reads as complete, both in GraphQL under `on-error: NULL` and in enrichment; an item with no list still joins `[]`.
 - GraphQL relationships: a blank id (`""`) no longer triggers a backend load; blank entries of an id list are skipped.

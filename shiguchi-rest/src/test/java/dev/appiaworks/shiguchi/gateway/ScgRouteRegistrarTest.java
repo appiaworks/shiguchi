@@ -81,6 +81,7 @@ class ScgRouteRegistrarTest {
             }
         };
         ScgRouteRegistrar registrar = new ScgRouteRegistrar(writer, publisher);
+        registrar.afterSingletonsInstantiated();
 
         ServiceDefinition svcDef = buildServiceDef("inventory");
         svcDef.setPathPrefix("/inv");
@@ -135,6 +136,7 @@ class ScgRouteRegistrarTest {
         FakeRouteDefinitionWriter writer = new FakeRouteDefinitionWriter();
         ApplicationEventPublisher publisher = event -> {};
         ScgRouteRegistrar registrar = new ScgRouteRegistrar(writer, publisher);
+        registrar.afterSingletonsInstantiated();
 
         ServiceDefinition svcDef = buildServiceDef("inventory");
         svcDef.setPathPrefix("/api/v2");
@@ -167,6 +169,7 @@ class ScgRouteRegistrarTest {
         FakeRouteDefinitionWriter writer = new FakeRouteDefinitionWriter();
         ApplicationEventPublisher publisher = event -> {};
         ScgRouteRegistrar registrar = new ScgRouteRegistrar(writer, publisher);
+        registrar.afterSingletonsInstantiated();
 
         ServiceDefinition svcDef = buildServiceDef("inventory");
         svcDef.setPathPrefix("");
@@ -195,6 +198,7 @@ class ScgRouteRegistrarTest {
         FakeRouteDefinitionWriter writer = new FakeRouteDefinitionWriter();
         ApplicationEventPublisher publisher = event -> {};
         ScgRouteRegistrar registrar = new ScgRouteRegistrar(writer, publisher);
+        registrar.afterSingletonsInstantiated();
 
         ServiceDefinition svcDef = buildServiceDef("inventory");
         ServiceEndpointContext ctx = new ServiceEndpointContext(svcDef, null);
@@ -226,6 +230,7 @@ class ScgRouteRegistrarTest {
             }
         };
         ScgRouteRegistrar registrar = new ScgRouteRegistrar(writer, publisher);
+        registrar.afterSingletonsInstantiated();
 
         ServiceDefinition svcDef = buildServiceDef("inventory");
         ServiceEndpointContext ctx = new ServiceEndpointContext(svcDef, null);
@@ -322,5 +327,35 @@ class ScgRouteRegistrarTest {
         assertThat(ScgRouteRegistrar.prefixSegments("/inv")).isEqualTo(1);
         assertThat(ScgRouteRegistrar.prefixSegments("/api/v2")).isEqualTo(2);
         assertThat(ScgRouteRegistrar.prefixSegments("/api/v2/")).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN singletons still being created WHEN register SHOULD write the routes but publish RefreshRoutesEvent only once they all exist")
+    void given_singletonsInCreation_when_register_should_notPublishUntilReady() {
+        FakeRouteDefinitionWriter writer = new FakeRouteDefinitionWriter();
+        AtomicInteger eventCount = new AtomicInteger(0);
+        ApplicationEventPublisher publisher = event -> {
+            if (event instanceof RefreshRoutesEvent) {
+                eventCount.incrementAndGet();
+            }
+        };
+        ScgRouteRegistrar registrar = new ScgRouteRegistrar(writer, publisher);
+        ServiceEndpointContext ctx = new ServiceEndpointContext(buildServiceDef("inventory"), null);
+        ctx.addRoute(dev.appiaworks.shiguchi.routing.RouteDefinition.builder(
+                        "inventory", "getItem", MethodDescriptor.MethodType.UNARY, "")
+                .httpUpstream("http://inv:8080")
+                .httpBinding("GET", "/items/{sku}")
+                .build());
+
+        registrar.register(ctx);
+
+        assertThat(writer.get("inventory/getItem#GET:/items/{sku}")).isNotNull();
+        assertThat(eventCount.get()).isZero();
+
+        registrar.afterSingletonsInstantiated();
+        registrar.register(ctx);
+
+        assertThat(eventCount.get()).isEqualTo(1);
     }
 }
