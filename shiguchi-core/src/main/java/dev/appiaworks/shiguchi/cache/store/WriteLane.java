@@ -4,6 +4,8 @@ import java.util.Queue;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
@@ -12,8 +14,15 @@ import reactor.core.scheduler.Schedulers;
  * scheduler, which calls the cache's blocking {@code put} and {@code evict}. When the queue is full
  * the newest write is dropped and counted ({@code drop}); a write that throws is counted
  * ({@code put}). Nothing waits for a backend acknowledgement.
+ *
+ * <p>A write's future completes on the lane thread; callers that continue on it must hop off first
+ * (the store's {@code Mono}s publish on {@link Schedulers#parallel()}), or one slow subscriber would
+ * hold every later write. Nothing a write or its bookkeeping throws, an {@link Error} included, stops
+ * the lane, and when the scheduler refuses the drain the queued writes are completed as dropped.
  */
 public final class WriteLane {
+
+    private static final Logger log = LoggerFactory.getLogger(WriteLane.class);
 
     /** How many writes may wait. */
     public static final int CAPACITY = 10_000;
@@ -58,7 +67,7 @@ public final class WriteLane {
             done.complete(false);
             return done;
         }
-        if (wip.getAndIncrement() == 0) scheduler.schedule(this::drain);
+        if (wip.getAndIncrement() == 0) schedule();
         return done;
     }
 
@@ -67,27 +76,50 @@ public final class WriteLane {
         return queue.size();
     }
 
+    private void schedule() {
+        try {
+            scheduler.schedule(this::drain);
+        } catch (RuntimeException | Error e) {
+            // RejectedExecutionException (a disposed or saturated scheduler) or worse: nothing will
+            // drain what is queued, so fail it now and let the next submit try to schedule again.
+            log.warn("Cache {}: write lane could not be scheduled; dropping queued writes", errors.cache(), e);
+            int missed = wip.get();
+            do {
+                Task task;
+                while ((task = queue.poll()) != null) {
+                    errors.record("drop", e);
+                    task.done().complete(false);
+                }
+                missed = wip.addAndGet(-missed);
+            } while (missed != 0);
+        }
+    }
+
     private void drain() {
         int missed = 1;
         do {
             Task task;
             while ((task = queue.poll()) != null) {
-                boolean ok;
-                try {
-                    task.write().run();
-                    ok = true;
-                } catch (Exception | LinkageError e) {
-                    errors.record("put", e);
-                    ok = false;
-                }
-                try {
-                    (ok ? onSuccess : onFailure).run();
-                } catch (RuntimeException ignored) {
-                    // bookkeeping must not stop the lane
-                }
-                task.done().complete(ok);
+                run(task);
             }
             missed = wip.addAndGet(-missed);
         } while (missed != 0);
+    }
+
+    private void run(Task task) {
+        boolean ok = false;
+        try {
+            task.write().run();
+            ok = true;
+        } catch (Throwable e) {
+            errors.record("put", e);
+        } finally {
+            try {
+                (ok ? onSuccess : onFailure).run();
+            } catch (Throwable ignored) {
+                // bookkeeping must not stop the lane
+            }
+            task.done().complete(ok);
+        }
     }
 }

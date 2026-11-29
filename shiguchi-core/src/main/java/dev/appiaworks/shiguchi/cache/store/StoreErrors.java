@@ -12,8 +12,9 @@ import org.slf4j.LoggerFactory;
  * Counts a cache's store errors by operation and logs them at WARN, at most once a minute per cache.
  * A store error never fails a request: the caller turns it into a miss or a no-op and reports it here.
  *
- * <p>The operations are {@code get}, {@code put}, {@code decode}, {@code timeout}, {@code breaker}
- * and {@code drop}. The listener, when set, is told of each one (the modules with Micrometer turn it
+ * <p>The operations are {@code get}, {@code put}, {@code decode}, {@code timeout}, {@code breaker},
+ * {@code drop} (a write not made: the lane full or unschedulable, or an epoch unknown here) and
+ * {@code collapse} (too many pending epoch bumps, traded for one bump of the epoch all entries carry). The listener, when set, is told of each one (the modules with Micrometer turn it
  * into {@code shiguchi.cache.store.errors{cache,op}}).
  */
 public final class StoreErrors {

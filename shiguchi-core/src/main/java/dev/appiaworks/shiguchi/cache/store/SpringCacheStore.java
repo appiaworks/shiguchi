@@ -23,7 +23,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
@@ -49,9 +51,18 @@ import reactor.core.scheduler.Schedulers;
  *
  * <p><b>Epochs</b> are random nonces under {@code shiguchi:<ns>:<cache>:epoch:<name>}, cached
  * locally for one second. A missing epoch is initialised with {@code putIfAbsent} and the winning
- * value adopted, so an entry written under an evicted epoch never matches again. A bump writes a new
- * nonce through the lane and is used locally at once. One that fails is sent again on the next
- * {@link #epochs} call, and until it lands the remote value of that epoch is ignored.
+ * value adopted, so an entry written under an evicted epoch never matches again. Names the
+ * {@code lazyEpochs} predicate accepts (one per request path, say: unbounded) are never written on a
+ * read: a missing one is the initial epoch, {@link #INITIAL_EPOCH}, and only a bump creates the key.
+ * Such keys rely on the cache's entry TTL to go away, and on outliving the entries written before
+ * them, which a TTL gives (a bump is written after the entries it invalidates).
+ *
+ * <p>A bump writes a new nonce through the lane and is used locally at once. One that fails stays
+ * pending, and until it lands the remote value of that epoch is ignored; pending bumps are sent again
+ * by a one-shot timer, re-armed while any remain, never on a read. With a {@code collapseEpoch} the
+ * pending bumps are bounded: past {@link #MAX_PENDING_BUMPS}, the others are dropped and that epoch,
+ * which every entry carries, is bumped instead (counted as {@code collapse}). A read of an epoch
+ * started before a local bump never overwrites it when it lands late.
  *
  * @param <V> the cached value
  */
@@ -63,6 +74,13 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
     public static final Duration READ_TIMEOUT = Duration.ofMillis(250);
 
     static final long EPOCH_REFRESH_MILLIS = 1_000;
+    static final long RESEND_MILLIS = 1_000;
+    static final int MAX_PENDING_BUMPS = 1_000;
+
+    /** The value of a lazy epoch whose key does not exist. Never a nonce: those are 32 hex digits. */
+    public static final String INITIAL_EPOCH = "0";
+
+    private static final Set<String> WARNED = ConcurrentHashMap.newKeySet();
     static final int MAX_LOCAL_EPOCHS = 10_000;
     static final int GET_ALL_CONCURRENCY = 32;
     static final byte FORMAT = 1;
@@ -79,17 +97,32 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
     private final Breaker breaker;
     private final WriteLane lane;
     private final boolean asyncRetrieve;
-    private final Cache<String, String> localEpochs;
+    private final Scheduler timer;
+    private final String collapseEpoch;
+    private final Predicate<String> lazyEpochs;
+    private final Cache<String, Local> localEpochs;
+    /** The last epochs seen, never expiring: what a lane write uses, as it may not read the cache. */
+    private final Cache<String, Local> lastKnown;
+
     private final Map<String, PendingBump> pending = new ConcurrentHashMap<>();
+    private final AtomicBoolean resendArmed = new AtomicBoolean();
+    /** Increases with every local bump; a read keeps what it found only if no later bump is known. */
+    private final AtomicLong bumps = new AtomicLong();
+
     private final Set<String> unencodable = ConcurrentHashMap.newKeySet();
+
+    /** An epoch's value as known here, and the bump sequence it was current at. */
+    private record Local(String nonce, long seq) {}
 
     /** A bump not yet handed to the cache. */
     private static final class PendingBump {
         final String nonce;
+        final long seq;
         final AtomicBoolean inFlight = new AtomicBoolean();
 
-        PendingBump(String nonce) {
+        PendingBump(String nonce, long seq) {
             this.nonce = nonce;
+            this.seq = seq;
         }
     }
 
@@ -111,7 +144,35 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
             ValueCodec<V> codec,
             StoreErrors errors,
             LongSupplier clock) {
-        this(cache, namespace, codec, errors, clock, READ_TIMEOUT, WriteLane.CAPACITY, Schedulers.boundedElastic());
+        this(cache, namespace, codec, errors, clock, null, null);
+    }
+
+    /**
+     * @param collapseEpoch the epoch every entry is written under, which replaces the pending bumps
+     *     once there are too many of them; null = pending bumps are not bounded (their names must be)
+     * @param lazyEpochs the epoch names never initialised on a read (a missing one is
+     *     {@link #INITIAL_EPOCH}); for unbounded names, on a cache with an entry TTL. Null = none
+     */
+    public SpringCacheStore(
+            org.springframework.cache.Cache cache,
+            String namespace,
+            ValueCodec<V> codec,
+            StoreErrors errors,
+            LongSupplier clock,
+            String collapseEpoch,
+            Predicate<String> lazyEpochs) {
+        this(
+                cache,
+                namespace,
+                codec,
+                errors,
+                clock,
+                READ_TIMEOUT,
+                WriteLane.CAPACITY,
+                Schedulers.boundedElastic(),
+                Schedulers.parallel(),
+                collapseEpoch,
+                lazyEpochs);
     }
 
     SpringCacheStore(
@@ -123,8 +184,35 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
             Duration timeout,
             int laneCapacity,
             Scheduler blocking) {
+        this(
+                cache,
+                namespace,
+                codec,
+                errors,
+                clock,
+                timeout,
+                laneCapacity,
+                blocking,
+                Schedulers.parallel(),
+                null,
+                null);
+    }
+
+    SpringCacheStore(
+            org.springframework.cache.Cache cache,
+            String namespace,
+            ValueCodec<V> codec,
+            StoreErrors errors,
+            LongSupplier clock,
+            Duration timeout,
+            int laneCapacity,
+            Scheduler blocking,
+            Scheduler timer,
+            String collapseEpoch,
+            Predicate<String> lazyEpochs) {
         this.cache = cache;
-        String ns = namespace == null || namespace.isBlank() ? "default" : namespace;
+        boolean unnamed = namespace == null || namespace.isBlank();
+        String ns = unnamed ? "default" : namespace;
         this.prefix = "shiguchi:" + ns + ":" + cache.getName() + ":";
         this.codec = codec;
         this.errors = errors;
@@ -134,12 +222,33 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
         this.breaker = new Breaker(clock);
         this.lane = new WriteLane(laneCapacity, errors, blocking, breaker::success, breaker::failure);
         this.asyncRetrieve = supportsRetrieve(cache);
+        this.timer = timer;
+        this.collapseEpoch = collapseEpoch;
+        this.lazyEpochs = lazyEpochs == null ? name -> false : lazyEpochs;
         this.localEpochs = Caffeine.newBuilder()
                 .maximumSize(MAX_LOCAL_EPOCHS)
                 .expireAfterWrite(EPOCH_REFRESH_MILLIS, TimeUnit.MILLISECONDS)
                 .ticker(() -> TimeUnit.MILLISECONDS.toNanos(clock.getAsLong()))
                 .executor(Runnable::run)
                 .build();
+        this.lastKnown = Caffeine.newBuilder()
+                .maximumSize(MAX_LOCAL_EPOCHS)
+                .executor(Runnable::run)
+                .build();
+        if (unnamed && WARNED.add("namespace:" + cache.getName())) {
+            log.warn(
+                    "Cache {}: spring.application.name is not set, so its shared entries use the namespace"
+                            + " 'default', shared with every other unnamed application on the same store;"
+                            + " set spring.application.name",
+                    cache.getName());
+        }
+        if (lazyEpochs != null && Boolean.FALSE.equals(CacheTtl.expires(cache)) && WARNED.add("ttl:" + prefix)) {
+            log.warn(
+                    "Cache {}: the cache has no entry TTL, so its per-path epoch keys and its entries never"
+                            + " expire; give it one (spring.cache.redis.time-to-live, or the"
+                            + " RedisCacheConfiguration's entryTtl)",
+                    cache.getName());
+        }
     }
 
     /** Whether {@code cache} serves {@code retrieve}; decided once, never revised at runtime. */
@@ -251,7 +360,7 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
 
     @Override
     public Mono<Boolean> putAsync(String key, Envelope<V> envelope) {
-        return Mono.fromFuture(enqueuePut(key, envelope));
+        return offLane(enqueuePut(key, envelope));
     }
 
     @Override
@@ -261,7 +370,12 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
 
     @Override
     public Mono<Boolean> evictAsync(String key) {
-        return Mono.fromFuture(enqueueEvict(key));
+        return offLane(enqueueEvict(key));
+    }
+
+    /** A lane future as a Mono that never continues on the lane thread, which must stay free. */
+    private static Mono<Boolean> offLane(CompletableFuture<Boolean> done) {
+        return Mono.fromFuture(done).publishOn(Schedulers.parallel());
     }
 
     private CompletableFuture<Boolean> enqueuePut(String key, Envelope<V> envelope) {
@@ -285,8 +399,11 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
     /**
      * Writes {@code envelope} under the epochs {@code epochNames} have when the write runs, ignoring the
      * envelope's own: resolved inside the write lane, so this write and every other write of this store
-     * land in call order, an evict after it included. Completes with true once handed to the cache;
-     * false when the value cannot be encoded, the lane is full, or the epochs cannot be read.
+     * land in call order, an evict after it included. The lane never reads the cache for them: it takes
+     * the newest value known here (a pending bump, else the last one read), which is never newer than
+     * the store's, so at worst the entry misses. Completes with true once handed to the cache; false
+     * when the value cannot be encoded, the lane is full, or an epoch was never read here (counted as
+     * {@code drop}). Completes on {@link Schedulers#parallel()}.
      */
     public Mono<Boolean> putCurrent(String key, List<String> epochNames, Envelope<V> envelope) {
         byte[] value;
@@ -304,9 +421,18 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
             return Mono.just(false);
         }
         List<String> names = List.copyOf(epochNames);
-        return Mono.fromFuture(lane.submit(() -> {
-            List<String> epochs = epochs(names).block(timeout.multipliedBy(names.size() + 1L));
-            if (epochs == null) throw new IllegalStateException("epochs unavailable");
+        AtomicBoolean skipped = new AtomicBoolean();
+        CompletableFuture<Boolean> done = lane.submit(() -> {
+            List<String> epochs = new ArrayList<>(names.size());
+            for (String name : names) {
+                String known = knownEpoch(name);
+                if (known == null) {
+                    skipped.set(true);
+                    errors.record("drop", null);
+                    return;
+                }
+                epochs.add(known);
+            }
             byte[] bytes = format(
                     envelope.storedAtMillis(),
                     envelope.freshUntilMillis(),
@@ -315,7 +441,17 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
                     epochs,
                     value);
             cache.put(key, Base64.getEncoder().encodeToString(bytes));
-        }));
+        });
+        return offLane(done.thenApply(ok -> ok && !skipped.get()));
+    }
+
+    /** The newest value of {@code name} known here without reading the cache; null when never read. */
+    private String knownEpoch(String name) {
+        PendingBump bump = pending.get(name);
+        if (bump != null) return bump.nonce;
+        Local local = localEpochs.getIfPresent(name);
+        if (local == null) local = lastKnown.getIfPresent(name);
+        return local == null ? null : local.nonce();
     }
 
     private CompletableFuture<Boolean> enqueueEvict(String key) {
@@ -336,7 +472,6 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
     @Override
     public Mono<List<String>> epochs(List<String> names) {
         if (names.isEmpty()) return Mono.just(List.of());
-        pending.forEach(this::send);
         return Flux.fromIterable(names)
                 .flatMapSequential(this::epoch)
                 .collectList()
@@ -346,18 +481,35 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
     private Mono<String> epoch(String name) {
         PendingBump bump = pending.get(name);
         if (bump != null) return Mono.just(bump.nonce);
-        String local = localEpochs.getIfPresent(name);
-        if (local != null) return Mono.just(local);
+        Local local = localEpochs.getIfPresent(name);
+        if (local != null) return Mono.just(local.nonce());
+        long seq = bumps.get();
         String key = epochKey(name);
-        return attempt(key)
-                .map(SpringCacheStore::nonce)
-                .switchIfEmpty(Mono.defer(() -> initialise(key)))
-                .map(nonce -> {
-                    PendingBump since = pending.get(name);
-                    if (since != null) return since.nonce;
-                    localEpochs.put(name, nonce);
-                    return nonce;
-                });
+        Mono<String> remote = attempt(key).map(SpringCacheStore::nonce);
+        remote = lazyEpochs.test(name)
+                ? remote.defaultIfEmpty(INITIAL_EPOCH)
+                : remote.switchIfEmpty(Mono.defer(() -> initialise(key)));
+        return remote.map(nonce -> adopt(name, nonce, seq));
+    }
+
+    /**
+     * Keeps {@code nonce}, read when the bump sequence was {@code seq}, unless a bump made here since
+     * is newer: a read that started before a local bump and lands after it must not undo it.
+     */
+    private String adopt(String name, String nonce, long seq) {
+        PendingBump since = pending.get(name);
+        if (since != null) return since.nonce;
+        return remember(name, new Local(nonce, seq)).nonce();
+    }
+
+    private Local remember(String name, Local candidate) {
+        Local kept = localEpochs.asMap().compute(name, (k, old) -> newer(old, candidate));
+        lastKnown.asMap().compute(name, (k, old) -> newer(old, kept));
+        return kept;
+    }
+
+    private static Local newer(Local old, Local candidate) {
+        return old != null && old.seq() > candidate.seq() ? old : candidate;
     }
 
     /** Writes a new nonce unless another instance got there first; returns whichever won. */
@@ -379,22 +531,54 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
 
     @Override
     public void bump(String name) {
-        PendingBump bump = new PendingBump(newNonce());
-        pending.put(name, bump);
-        localEpochs.put(name, bump.nonce);
-        send(name, bump);
+        String target = name;
+        if (collapseEpoch != null
+                && !name.equals(collapseEpoch)
+                && !pending.containsKey(name)
+                && pending.size() >= MAX_PENDING_BUMPS) {
+            // Too many bumps waiting for the store: trade them for one of the epoch every entry has.
+            pending.keySet().removeIf(n -> !n.equals(collapseEpoch));
+            errors.record("collapse", null);
+            target = collapseEpoch;
+        }
+        PendingBump bump = new PendingBump(newNonce(), bumps.incrementAndGet());
+        pending.put(target, bump);
+        remember(target, new Local(bump.nonce, bump.seq));
+        send(target, bump);
+        armResend();
+    }
+
+    /** Pending bumps, for tests. */
+    int pendingBumps() {
+        return pending.size();
+    }
+
+    /** Sends every pending bump again; what the timer runs. */
+    void resendPending() {
+        resendArmed.set(false);
+        pending.forEach(this::send);
+        armResend();
+    }
+
+    private void armResend() {
+        if (pending.isEmpty() || !resendArmed.compareAndSet(false, true)) return;
+        try {
+            timer.schedule(this::resendPending, RESEND_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException e) {
+            // a disposed timer: the next bump arms it again
+            resendArmed.set(false);
+        }
     }
 
     private void send(String name, PendingBump bump) {
         if (!bump.inFlight.compareAndSet(false, true)) return;
         if (!breaker.allow()) {
-            errors.record("breaker", null);
             bump.inFlight.set(false);
             return;
         }
         lane.submit(() -> cache.put(epochKey(name), bump.nonce)).thenAccept(ok -> {
             if (ok) {
-                localEpochs.put(name, bump.nonce);
+                remember(name, new Local(bump.nonce, bump.seq));
                 pending.remove(name, bump);
             } else {
                 bump.inFlight.set(false);

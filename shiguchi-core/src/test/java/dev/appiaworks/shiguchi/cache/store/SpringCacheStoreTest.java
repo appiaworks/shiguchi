@@ -8,8 +8,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -21,6 +23,7 @@ import org.springframework.cache.Cache;
 import org.springframework.cache.concurrent.ConcurrentMapCache;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
+import reactor.test.scheduler.VirtualTimeScheduler;
 
 @DisplayName("SpringCacheStore")
 class SpringCacheStoreTest {
@@ -57,6 +60,8 @@ class SpringCacheStoreTest {
     /** A map cache whose reads and writes can be made to fail or hang, counting calls. */
     static class FlakyCache extends ConcurrentMapCache {
         final AtomicInteger gets = new AtomicInteger();
+        final AtomicInteger puts = new AtomicInteger();
+        volatile CompletableFuture<Object> heldEpochRead;
         volatile boolean failGets;
         volatile Predicate<Object> failPuts = key -> false;
         volatile boolean neverAnswer;
@@ -72,11 +77,14 @@ class SpringCacheStoreTest {
             if (neverAnswer) return new CompletableFuture<>();
             if (failGets) throw new IllegalStateException("backend down");
             if (missEpochReads && key.toString().contains(":epoch:")) return null;
+            CompletableFuture<Object> held = heldEpochRead;
+            if (held != null && key.toString().contains(":epoch:")) return held;
             return super.retrieve(key);
         }
 
         @Override
         public void put(Object key, Object value) {
+            puts.incrementAndGet();
             if (failPuts.test(key)) throw new IllegalStateException("write refused");
             super.put(key, value);
         }
@@ -237,7 +245,7 @@ class SpringCacheStoreTest {
         assertThat(store.get("k").block().validFor(after)).isFalse();
 
         refused.set(false);
-        store.epochs(List.of("global")).block(); // sends the bump again
+        store.resendPending(); // what the timer runs
         awaitLane(store);
         now.addAndGet(2_000);
         assertThat(store.epochs(List.of("global")).block())
@@ -316,6 +324,170 @@ class SpringCacheStoreTest {
         assertThat(key).startsWith("shiguchi:app:responses:v1:fp:").doesNotContain("secret", "/v1/books");
         assertThat(b.key("fp", "svc", "/v1/books", "Bearer secret")).isNotEqualTo(key);
         assertThat(a.key("fp", "ab", "c")).isNotEqualTo(a.key("fp", "a", "bc"));
+    }
+
+    private SpringCacheStore<Object> lazyStore(Cache cache, Scheduler timer) {
+        return new SpringCacheStore<>(
+                cache,
+                "app",
+                TaggedValueCodec.INSTANCE,
+                new StoreErrors(cache.getName(), null),
+                now::get,
+                Duration.ofSeconds(5),
+                WriteLane.CAPACITY,
+                Schedulers.boundedElastic(),
+                timer,
+                "global",
+                name -> name.startsWith("path:"));
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN the store down WHEN many paths are bumped SHOULD bound the pending bumps and collapse them into global")
+    void GIVEN_the_store_down_WHEN_many_paths_bumped_SHOULD_bound_pending_and_collapse_into_global() {
+        FlakyCache cache = new FlakyCache("c");
+        VirtualTimeScheduler timer = VirtualTimeScheduler.create();
+        SpringCacheStore<Object> store = lazyStore(cache, timer);
+        List<String> before = store.epochs(List.of("global")).block(Duration.ofSeconds(5));
+        assertThat(store.putAsync("k", envelope("v", before)).block(Duration.ofSeconds(5)))
+                .isTrue();
+
+        AtomicBoolean down = new AtomicBoolean(true);
+        cache.failPuts = key -> down.get() && key.toString().contains(":epoch:");
+        for (int i = 0; i < SpringCacheStore.MAX_PENDING_BUMPS * 3; i++) store.bump("path:" + i);
+        awaitLane(store);
+
+        assertThat(store.pendingBumps()).isLessThanOrEqualTo(SpringCacheStore.MAX_PENDING_BUMPS);
+        assertThat(store.errors().count("collapse")).isPositive();
+
+        int puts = cache.puts.get();
+        for (int i = 0; i < 100; i++)
+            store.epochs(List.of("global", "path:x" + i)).block(Duration.ofSeconds(5));
+        awaitLane(store);
+        assertThat(cache.puts)
+                .as("a read neither resends bumps nor writes lazy epochs")
+                .hasValue(puts);
+
+        down.set(false);
+        now.addAndGet(Breaker.OPEN_MILLIS);
+        for (int round = 0; round < 10 && store.pendingBumps() > 0; round++) {
+            timer.advanceTimeBy(Duration.ofMillis(SpringCacheStore.RESEND_MILLIS));
+            awaitLane(store);
+        }
+        assertThat(store.pendingBumps())
+                .as("the timer landed every pending bump")
+                .isZero();
+
+        now.addAndGet(2_000); // past the local epoch cache: what the store holds now
+        List<String> after = store.epochs(List.of("global")).block(Duration.ofSeconds(5));
+        assertThat(after).isNotEqualTo(before);
+        assertThat(store.get("k").block(Duration.ofSeconds(5)).validFor(after))
+                .as("the collapsed bump invalidated the older entry")
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("GIVEN a lazy epoch never bumped WHEN read SHOULD be the initial epoch and write no key")
+    void GIVEN_a_lazy_epoch_never_bumped_WHEN_read_SHOULD_be_the_initial_epoch_and_write_no_key() {
+        ConcurrentMapCache cache = new ConcurrentMapCache("c");
+        SpringCacheStore<Object> store = lazyStore(cache, VirtualTimeScheduler.create());
+
+        assertThat(store.epochs(List.of("path:a")).block(Duration.ofSeconds(5)))
+                .containsExactly(SpringCacheStore.INITIAL_EPOCH);
+        awaitLane(store);
+
+        assertThat(cache.getNativeCache()).doesNotContainKey(store.epochKey("path:a"));
+    }
+
+    @Test
+    @DisplayName("GIVEN a bumped lazy epoch evicted WHEN reading an entry written under the bump SHOULD miss")
+    void GIVEN_a_bumped_lazy_epoch_evicted_WHEN_reading_an_entry_under_the_bump_SHOULD_miss() {
+        ConcurrentMapCache cache = new ConcurrentMapCache("c");
+        SpringCacheStore<Object> store = lazyStore(cache, VirtualTimeScheduler.create());
+        store.bump("path:a");
+        awaitLane(store);
+        List<String> bumped = store.epochs(List.of("path:a")).block(Duration.ofSeconds(5));
+        assertThat(bumped).doesNotContain(SpringCacheStore.INITIAL_EPOCH);
+        store.putAsync("k", envelope("v", bumped)).block(Duration.ofSeconds(5));
+
+        cache.evict(store.epochKey("path:a")); // the backend dropped the bumped epoch
+        now.addAndGet(2_000);
+
+        List<String> after = store.epochs(List.of("path:a")).block(Duration.ofSeconds(5));
+        assertThat(after).containsExactly(SpringCacheStore.INITIAL_EPOCH);
+        assertThat(store.get("k").block(Duration.ofSeconds(5)).validFor(after)).isFalse();
+    }
+
+    @Test
+    @DisplayName("GIVEN a read of an epoch started before a bump WHEN it lands after SHOULD keep the bump")
+    void GIVEN_a_read_started_before_a_bump_WHEN_it_lands_after_SHOULD_keep_the_bump() throws Exception {
+        FlakyCache cache = new FlakyCache("c");
+        SpringCacheStore<Object> store = new SpringCacheStore<>(
+                cache,
+                "app",
+                TaggedValueCodec.INSTANCE,
+                new StoreErrors("c", null),
+                now::get,
+                Duration.ofSeconds(5),
+                WriteLane.CAPACITY,
+                Schedulers.boundedElastic());
+        List<String> before = store.epochs(List.of("global")).block(Duration.ofSeconds(5));
+        Object stored = cache.getNativeCache().get(store.epochKey("global"));
+        now.addAndGet(2_000); // the next read goes to the store
+
+        CompletableFuture<Object> held = new CompletableFuture<>();
+        cache.heldEpochRead = held;
+        CompletableFuture<List<String>> late = store.epochs(List.of("global")).toFuture();
+        store.bump("global");
+        awaitLane(store); // the bump landed
+        List<String> bumped = store.epochs(List.of("global")).block(Duration.ofSeconds(5));
+        held.complete(stored); // the old value arrives late
+
+        assertThat(late.get(5, TimeUnit.SECONDS)).isEqualTo(bumped);
+        cache.heldEpochRead = null;
+        assertThat(store.epochs(List.of("global")).block(Duration.ofSeconds(5)))
+                .as("the late read did not undo the bump")
+                .isEqualTo(bumped)
+                .isNotEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("GIVEN a subscriber that blocks on a write result WHEN more writes follow SHOULD not stall them")
+    void GIVEN_a_blocking_subscriber_WHEN_more_writes_follow_SHOULD_not_stall_them() throws Exception {
+        SpringCacheStore<Object> store = store(new ConcurrentMapCache("c"));
+        CountDownLatch blocked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        store.putAsync("a", envelope("1", List.of())).subscribe(ok -> {
+            blocked.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            assertThat(blocked.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(store.putAsync("b", envelope("2", List.of())).block(Duration.ofSeconds(5)))
+                    .isTrue();
+            assertThat(store.putCurrent("c", List.of(), envelope("3", List.of()))
+                            .block(Duration.ofSeconds(5)))
+                    .isTrue();
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN an epoch never read here WHEN putCurrent SHOULD return false and count a drop")
+    void GIVEN_an_epoch_never_read_here_WHEN_putCurrent_SHOULD_return_false_and_count_a_drop() {
+        ConcurrentMapCache cache = new ConcurrentMapCache("c");
+        SpringCacheStore<Object> store = store(cache);
+
+        assertThat(store.putCurrent("k", List.of("type:A"), envelope("v", List.of()))
+                        .block(Duration.ofSeconds(5)))
+                .isFalse();
+        assertThat(store.errors().count("drop")).isEqualTo(1);
+        assertThat(cache.getNativeCache()).doesNotContainKey("k");
     }
 
     private static void awaitLane(SpringCacheStore<?> store) {

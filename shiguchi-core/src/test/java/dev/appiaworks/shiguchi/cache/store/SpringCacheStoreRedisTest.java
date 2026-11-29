@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,10 +15,12 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.cache.Cache;
+import org.springframework.cache.concurrent.ConcurrentMapCache;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
 import org.springframework.data.redis.cache.RedisCacheManager;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -134,5 +137,66 @@ class SpringCacheStoreRedisTest {
                 .block(Duration.ofSeconds(5));
         assertThat((byte[]) store.get(bytesKey).block(Duration.ofSeconds(5)).value())
                 .containsExactly(raw);
+    }
+
+    @Test
+    @DisplayName("GIVEN redis caches with and without an entry TTL WHEN inspected SHOULD tell which expire")
+    void GIVEN_redis_caches_with_and_without_a_ttl_WHEN_inspected_SHOULD_tell_which_expire() {
+        Cache forever = RedisCacheManager.builder(connections)
+                .cacheDefaults(RedisCacheConfiguration.defaultCacheConfig())
+                .build()
+                .getCache("forever");
+
+        assertThat(CacheTtl.expires(cache("ttl", new StringRedisSerializer()))).isTrue();
+        assertThat(CacheTtl.expires(forever)).isFalse();
+        assertThat(CacheTtl.expires(new ConcurrentMapCache("local")))
+                .as("unknown")
+                .isNull();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a TTL cache WHEN a lazy epoch is bumped after an entry SHOULD create its key then, outliving the entry")
+    void GIVEN_a_ttl_cache_WHEN_a_lazy_epoch_bumped_after_an_entry_SHOULD_create_its_key_outliving_the_entry() {
+        Cache cache = cache("lazy", new StringRedisSerializer());
+        SpringCacheStore<Object> store = new SpringCacheStore<>(
+                cache,
+                "app",
+                TaggedValueCodec.INSTANCE,
+                new StoreErrors("lazy", null),
+                System::currentTimeMillis,
+                Duration.ofSeconds(5),
+                WriteLane.CAPACITY,
+                Schedulers.boundedElastic(),
+                Schedulers.parallel(),
+                "global",
+                name -> name.startsWith("path:"));
+        byte[] epochKey = ("lazy::" + store.epochKey("path:a")).getBytes(StandardCharsets.UTF_8);
+        String key = store.key("fp", "lazy");
+        byte[] entryKey = ("lazy::" + key).getBytes(StandardCharsets.UTF_8);
+        List<String> epochs = store.epochs(List.of("global", "path:a")).block(Duration.ofSeconds(5));
+        assertThat(epochs.get(1)).isEqualTo(SpringCacheStore.INITIAL_EPOCH);
+        long now = System.currentTimeMillis();
+        assertThat(store.putAsync(key, new Envelope<>("v", now, now + 60_000, now + 120_000, epochs, 1))
+                        .block(Duration.ofSeconds(5)))
+                .isTrue();
+
+        try (var connection = connections.getConnection()) {
+            assertThat(connection.keyCommands().exists(epochKey))
+                    .as("a read writes no lazy epoch")
+                    .isFalse();
+
+            store.bump("path:a");
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (!Boolean.TRUE.equals(connection.keyCommands().exists(epochKey))) {
+                assertThat(System.nanoTime()).as("the bump landed").isLessThan(deadline);
+                Thread.onSpinWait();
+            }
+
+            assertThat(connection.keyCommands().pTtl(epochKey))
+                    .as("the epoch key expires, and no earlier than the entry written before it")
+                    .isPositive()
+                    .isGreaterThanOrEqualTo(connection.keyCommands().pTtl(entryKey));
+        }
     }
 }
