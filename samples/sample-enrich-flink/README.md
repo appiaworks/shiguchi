@@ -33,7 +33,8 @@ orders ──partitionCustom(customerId)──▶ EnrichOperator (parallelism 2)
   `EnrichOperator.FAILED` as a `FailedOrder` carrying the error; the rest of the batch is emitted
   normally. A failed backend call fails every key it asked for, and failures are not cached.
 - **Transient failures fail the task.** A gRPC `UNAVAILABLE`, `DEADLINE_EXCEEDED`,
-  `RESOURCE_EXHAUSTED` or `ABORTED` means the backend is down, not that the order is bad. The operator
+  `RESOURCE_EXHAUSTED` or `ABORTED`, or a timeout or I/O error anywhere in the failure's cause chain,
+  means the backend is down, not that the order is bad. The operator
   throws instead, and Flink restarts the task from the last checkpoint under its restart strategy, so
   an outage does not write every order off to the side output. The demo backend fails `cust-bad` with
   `INTERNAL` (permanent) and `cust-down` with `UNAVAILABLE` (transient).

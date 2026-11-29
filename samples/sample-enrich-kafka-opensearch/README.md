@@ -19,9 +19,9 @@ Each poll of the `books` topic goes through these steps:
    fails, nothing is committed: the consumer goes back to the start of the batch and tries again
    (at-least-once delivery).
 
-A failure is sorted by its gRPC status before anything is written. `UNAVAILABLE`,
-`DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED` and `ABORTED` mean the backend is having trouble, not that
-the record is bad. One of those anywhere in the batch throws before the bulk request, so the whole
+A failure is sorted before anything is written. `UNAVAILABLE`, `DEADLINE_EXCEEDED`,
+`RESOURCE_EXHAUSTED` and `ABORTED`, or a timeout or I/O error anywhere in the failure's cause chain,
+mean the backend is having trouble, not that the record is bad. One of those anywhere in the batch throws before the bulk request, so the whole
 batch is retried and nothing goes to the DLQ: an outage does not empty the topic into `books-dlq`.
 Any other status (`NOT_FOUND`, `INVALID_ARGUMENT`, `INTERNAL`...) is permanent, and only that record
 is dead-lettered.
