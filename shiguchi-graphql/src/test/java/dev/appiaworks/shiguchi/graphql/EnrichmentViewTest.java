@@ -1020,4 +1020,148 @@ class EnrichmentViewTest {
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
     }
+
+    /** The shared in-memory index, whose dependents pages fail for {@code ref} while {@code failing} says so. */
+    private DependencyIndex flakyDependents(EntityRef ref, java.util.function.BooleanSupplier failing) {
+        return new DependencyIndex() {
+            @Override
+            public Mono<List<Boolean>> replaceAll(String fingerprint, List<Replace> replaces) {
+                return index.replaceAll(fingerprint, replaces);
+            }
+
+            @Override
+            public Mono<Boolean> remove(String fingerprint, String rootId, Long version) {
+                return index.remove(fingerprint, rootId, version);
+            }
+
+            @Override
+            public Mono<Long> dependentCount(String fingerprint, EntityRef r) {
+                return index.dependentCount(fingerprint, r);
+            }
+
+            @Override
+            public Mono<Page> dependents(String fingerprint, EntityRef r, String cursor, int limit) {
+                if (r.equals(ref) && failing.getAsBoolean()) {
+                    return Mono.error(new java.io.UncheckedIOException(new java.io.IOException("index down")));
+                }
+                return index.dependents(fingerprint, r, cursor, limit);
+            }
+
+            @Override
+            public Mono<Page> rootIds(String fingerprint, String cursor, int limit) {
+                return index.rootIds(fingerprint, cursor, limit);
+            }
+
+            @Override
+            public Mono<Void> drop(String fingerprint) {
+                return index.drop(fingerprint);
+            }
+
+            @Override
+            public Mono<List<String>> registerFingerprint(String viewName, String fingerprint) {
+                return index.registerFingerprint(viewName, fingerprint);
+            }
+
+            @Override
+            public Mono<Void> retireFingerprint(String viewName, String fingerprint) {
+                return index.retireFingerprint(viewName, fingerprint);
+            }
+        };
+    }
+
+    @Test
+    @DisplayName("GIVEN more dependents than one page WHEN the entity changes SHOULD page through them and re-enrich"
+            + " every root once")
+    void GIVEN_dependentsOverManyPages_WHEN_propagated_SHOULD_pageThroughThem() {
+        EnrichmentView view = view(plan()).pageSize(2).partitions(1).build();
+        List<Enriched> out = new ArrayList<>();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(
+                        order("o1", "c1", 1), order("o2", "c1", 1), order("o3", "c1", 1), order("o4", "c1", 1)))
+                .thenAwait(COALESCE)
+                .expectNextCount(4)
+                .then(() -> customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1"))))
+                .thenAwait(PROPAGATE.multipliedBy(2))
+                .recordWith(() -> out)
+                .expectNextCount(4)
+                .expectNoEvent(PROPAGATE)
+                .then(() ->
+                        assertThat(out).extracting(Enriched::rootId).containsExactlyInAnyOrder("o1", "o2", "o3", "o4"))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN two changed entities feeding the same roots WHEN propagated in one batch SHOULD re-enrich each"
+            + " root once")
+    void GIVEN_entitiesSharingRoots_WHEN_propagated_SHOULD_dedupeWithinThePageWindow() {
+        EnrichmentView view = view(plan()).partitions(1).build();
+        List<Enriched> out = new ArrayList<>();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1), order("o2", "c1", 1), order("o3", "c1", 1)))
+                .thenAwait(COALESCE)
+                .expectNextCount(3)
+                .then(() -> {
+                    clearCalls();
+                    customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
+                    regionChanges.tryEmitNext(Change.upsert("r1", regions.get("r1")));
+                })
+                .thenAwait(PROPAGATE)
+                .recordWith(() -> out)
+                .expectNextCount(3)
+                .expectNoEvent(PROPAGATE)
+                .then(() -> {
+                    assertThat(out).extracting(Enriched::rootId).containsExactlyInAnyOrder("o1", "o2", "o3");
+                    assertThat(orderCalls).hasSize(1);
+                })
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN an index whose dependents read fails twice WHEN a change propagates SHOULD retry the page and"
+            + " re-enrich the roots")
+    void GIVEN_dependentsReadFailsTwice_WHEN_propagated_SHOULD_retryThePage() {
+        java.util.concurrent.atomic.AtomicInteger failures = new java.util.concurrent.atomic.AtomicInteger(2);
+        EnrichmentView view = view(plan())
+                .index(flakyDependents(EntityRef.custom("customer", "c1"), () -> failures.getAndDecrement() > 0))
+                .retry(3, Duration.ofMillis(100))
+                .partitions(1)
+                .build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1)))
+                .thenAwait(COALESCE)
+                .expectNextCount(1)
+                .then(() -> customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1"))))
+                .thenAwait(PROPAGATE.plusSeconds(2))
+                .assertNext(e -> assertThat(e.rootId()).isEqualTo("o1"))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN an index whose dependents read keeps failing for one entity WHEN a batch of changes propagates"
+            + " SHOULD count the failed propagation and still re-enrich the other entity's roots")
+    void GIVEN_dependentsReadKeepsFailing_WHEN_propagated_SHOULD_countAndGoOn() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        EnrichmentView view = view(plan())
+                .index(flakyDependents(EntityRef.custom("customer", "c1"), () -> true))
+                .retry(1, Duration.ofMillis(100))
+                .partitions(1)
+                .meterRegistry(meters)
+                .build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1), order("o2", "c2", 1)))
+                .thenAwait(COALESCE)
+                .expectNextCount(2)
+                .then(() -> {
+                    customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
+                    customerChanges.tryEmitNext(Change.upsert("c2", customers.get("c2")));
+                })
+                .thenAwait(PROPAGATE.plusSeconds(2))
+                .assertNext(e -> assertThat(e.rootId()).isEqualTo("o2"))
+                .then(() -> assertThat(count(meters, "failed.propagations")).isEqualTo(1.0))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
 }

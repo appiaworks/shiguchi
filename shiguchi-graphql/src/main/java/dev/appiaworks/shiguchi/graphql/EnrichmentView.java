@@ -178,6 +178,7 @@ public final class EnrichmentView {
     private final Counter missingRoots;
     private final Counter invalidRoots;
     private final Counter failedRoots;
+    private final Counter failedPropagations;
     private final Counter staleWrites;
     private final Counter overflowDropped;
     private final Map<String, DistributionSummary> fanout = new ConcurrentHashMap<>();
@@ -231,6 +232,9 @@ public final class EnrichmentView {
                 counter("invalid.roots", "Roots skipped for not being a message of the plan's type or having no id");
         this.failedRoots =
                 counter("failed.roots", "Roots the view gave up on after retrying, emitted as Enriched.failed");
+        this.failedPropagations = counter(
+                "failed.propagations",
+                "Entity changes whose roots were not all re-enriched because the index kept failing");
         this.staleWrites = counter("stale", "Results and deletes the index rejected as older than what it holds");
         this.overflowDropped = counter("overflow.dropped", "Overflows dropped because the overflow subscriber lagged");
     }
@@ -477,58 +481,68 @@ public final class EnrichmentView {
         return false;
     }
 
+    /**
+     * The re-enriches a batch of changes causes, streamed: each entity's dependents are paged as the
+     * lanes take them, each page read retried on its own, and duplicates dropped within a window of
+     * {@link Builder#pageSize} ids, so memory stays bounded however many roots an entity feeds. An
+     * entity whose pages keep failing is logged and counted ({@code failed.propagations}); the roots
+     * already queued for it are re-enriched, the others wait for the entity's next change, and the
+     * other entities of the batch go on. Never fails.
+     */
     private Flux<Op> propagateSafely(List<EntityRef> batch) {
-        return propagate(batch)
-                .collectList()
-                .retryWhen(retry())
-                .flatMapIterable(ops -> ops)
-                .onErrorResume(e -> {
+        return Flux.fromIterable(new LinkedHashSet<>(batch))
+                .concatMap(ref -> propagate(ref).onErrorResume(e -> {
+                    increment(failedPropagations);
                     log.error(
-                            "Propagating {} changes of {} failed; their roots were not re-enriched",
-                            batch.size(),
+                            "Propagating the change of {} failed; some of its {} roots were not re-enriched",
+                            ref,
                             rootType,
                             unwrap(e));
                     return Flux.empty();
-                });
-    }
-
-    private Flux<Op> propagate(List<EntityRef> batch) {
-        return Flux.fromIterable(new LinkedHashSet<>(batch))
-                .concatMap(ref -> index.dependentCount(fingerprint, ref).flatMapMany(count -> {
-                    if (meters != null) {
-                        fanout.computeIfAbsent(
-                                        ref.name(),
-                                        n -> DistributionSummary.builder("shiguchi.enrich.view.fanout")
-                                                .description("Roots one entity change re-enriches")
-                                                .tag("type", n)
-                                                .register(meters))
-                                .record(count);
-                    }
-                    if (count > maxFanOut) {
-                        if (meters != null) {
-                            overflows
-                                    .computeIfAbsent(
-                                            ref.name(),
-                                            n -> Counter.builder("shiguchi.enrich.view.overflow")
-                                                    .description(
-                                                            "Entity changes not propagated for exceeding max-fan-out")
-                                                    .tag("type", n)
-                                                    .register(meters))
-                                    .increment();
-                        }
-                        if (overflow.tryEmitNext(new Overflow(ref, count)).isFailure()) increment(overflowDropped);
-                        return Flux.<String>empty();
-                    }
-                    return dependents(ref);
                 }))
-                .distinct()
+                .buffer(pageSize)
+                .concatMapIterable(LinkedHashSet::new)
                 .map(Reenrich::new);
     }
 
+    private Flux<String> propagate(EntityRef ref) {
+        return index.dependentCount(fingerprint, ref).retryWhen(retry()).flatMapMany(count -> {
+            if (meters != null) {
+                fanout.computeIfAbsent(
+                                ref.name(),
+                                n -> DistributionSummary.builder("shiguchi.enrich.view.fanout")
+                                        .description("Roots one entity change re-enriches")
+                                        .tag("type", n)
+                                        .register(meters))
+                        .record(count);
+            }
+            if (count > maxFanOut) {
+                if (meters != null) {
+                    overflows
+                            .computeIfAbsent(
+                                    ref.name(),
+                                    n -> Counter.builder("shiguchi.enrich.view.overflow")
+                                            .description("Entity changes not propagated for exceeding max-fan-out")
+                                            .tag("type", n)
+                                            .register(meters))
+                            .increment();
+                }
+                if (overflow.tryEmitNext(new Overflow(ref, count)).isFailure()) increment(overflowDropped);
+                return Flux.<String>empty();
+            }
+            return dependents(ref);
+        });
+    }
+
     private Flux<String> dependents(EntityRef ref) {
-        return index.dependents(fingerprint, ref, null, pageSize)
-                .expand(p -> p.next() == null ? Mono.empty() : index.dependents(fingerprint, ref, p.next(), pageSize))
+        return dependentsPage(ref, null)
+                .expand(p -> p.next() == null ? Mono.empty() : dependentsPage(ref, p.next()))
                 .concatMapIterable(DependencyIndex.Page::ids);
+    }
+
+    private Mono<DependencyIndex.Page> dependentsPage(EntityRef ref, String cursor) {
+        return Mono.defer(() -> index.dependents(fingerprint, ref, cursor, pageSize))
+                .retryWhen(retry());
     }
 
     private Retry retry() {

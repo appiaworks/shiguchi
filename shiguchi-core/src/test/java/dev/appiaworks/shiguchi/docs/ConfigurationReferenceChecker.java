@@ -36,6 +36,7 @@ public final class ConfigurationReferenceChecker {
             "shiguchi.enrich.view.missing.roots",
             "shiguchi.enrich.view.invalid.roots",
             "shiguchi.enrich.view.failed.roots",
+            "shiguchi.enrich.view.failed.propagations",
             "shiguchi.enrich.view.overflow.dropped",
             "shiguchi.enrich.view.stale",
             "shiguchi.cache.store.errors");

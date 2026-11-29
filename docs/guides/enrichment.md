@@ -353,7 +353,12 @@ view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline
   burst on one customer re-enriches each of its roots once; a change older than one already applied
   to the entity is skipped. The roots built from the entity, at any depth, are refetched and enriched
   again, page by page. A change is gathered for one `coalesce` window and its roots for another, so it
-  reaches the output after up to about two windows plus the enrichment.
+  reaches the output after up to about two windows plus the enrichment. The dependents are streamed as
+  the lanes take them, so memory stays bounded however many roots an entity feeds; a root reached from
+  two changed entities is re-enriched once within a window of `pageSize` ids (more than once beyond
+  it, which is harmless). Each page read is retried on its own (`retry`); an entity whose reads keep
+  failing is logged and counted (`failed.propagations`), and the roots not reached wait for its next
+  change or a `reenrichAll()`.
 - **Other change kinds.** `changes("Customer", ...)` names an `ENTITY` type. For the children of a
   one-to-many join use `changes(EntityRef.Kind.GROUP, "Book#by:authorId", ...)` (a change's id is the
   parent key, sent when a child is added or removed), and for a `joinWith` join
