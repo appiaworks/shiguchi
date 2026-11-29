@@ -79,23 +79,34 @@ On macOS, `podman machine start` prints the socket path to set as `DOCKER_HOST`.
 at least 2 GB of memory (each container's heap is capped at 512 MB). Without a reachable container
 engine the task fails rather than skipping, so a green run always means the tests ran.
 
-The libraries' Redis tests (tagged `redis`, in `shiguchi-core`, `-rest`, `-graphql`, `-bff`, `-cursus`
-and the BFF and Cursus starters) run twice. `test` runs them on embedded-redis (Redis 5 on Windows,
-6.x elsewhere), so the normal build needs no Docker. `integrationTest` runs the same classes against
-a container of `-PredisImage` (default `redis:8.2`), where the client speaks RESP3. These are root
-modules, so nothing has to be published first:
+The libraries' Redis and Postgres tests run twice. `test` runs them on embedded servers, so the normal
+build needs no Docker: embedded-redis (Redis 5 on Windows, 6.x elsewhere) and embedded Postgres 18
+(zonky). The container tasks run the same classes against official images. These are root modules,
+so nothing has to be published first:
+
+- `redisIntegrationTest`: classes tagged `redis` (in `shiguchi-core`, `-rest`, `-graphql`, `-bff`,
+  `-cursus` and the BFF and Cursus starters), on `-PredisImage` (default `redis:8.2`, where the client
+  speaks RESP3).
+- `postgresIntegrationTest`: classes tagged `postgres` (in `shiguchi-bff`, `-cursus` and the two
+  starters), on `-PpostgresImage` (default `postgres:15`, the oldest major the Postgres community
+  still supports).
+- `integrationTest` runs both.
 
 ```bash
-./gradlew integrationTest                                # redis:8.2
-./gradlew integrationTest -PredisImage=valkey/valkey:8.1
-./gradlew :shiguchi-cursus:integrationTest              # one module
+./gradlew integrationTest                                     # redis:8.2 and postgres:15
+./gradlew redisIntegrationTest -PredisImage=valkey/valkey:8.1
+./gradlew postgresIntegrationTest -PpostgresImage=postgres:18
+./gradlew :shiguchi-cursus:postgresIntegrationTest            # one module
 ```
 
-A Redis test starts its server through `TestRedis` (`test-support/redis/java`, added to those modules'
-test sources by the root build): connect to its `host()` and `port()`, never a fixed `localhost`.
+A test reaches its server through `TestRedis` (`test-support/redis/java`) or `TestPostgres`
+(`test-support/postgres/java`), which the root build adds to those modules' test sources. Connect to
+their `host()` and `port()`, never a fixed `localhost`. `TestPostgres` is one server per test JVM, so
+each Postgres test class uses tables of its own.
 
-On CI both run on demand, the Redis tests on `redis:8.2` and `valkey/valkey:8.1`: dispatch the *Integration tests* workflow from the Actions tab, or
-add the `run-integration` label to a PR.
+On CI they run on demand: the samples suite, the Redis tests on `redis:8.2` and `valkey/valkey:8.1`,
+and the Postgres tests on `postgres:15` and `postgres:18`. Dispatch the *Integration tests* workflow
+from the Actions tab, or add the `run-integration` label to a PR.
 
 Rebuild the UI frontend (bundled into `shiguchi-ui` static resources):
 

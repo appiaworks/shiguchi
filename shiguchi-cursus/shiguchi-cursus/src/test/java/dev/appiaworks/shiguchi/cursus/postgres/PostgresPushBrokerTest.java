@@ -7,6 +7,7 @@ import dev.appiaworks.shiguchi.cursus.PushEvent;
 import dev.appiaworks.shiguchi.cursus.PushException;
 import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.Topic;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -17,12 +18,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.r2dbc.core.DatabaseClient;
 import reactor.core.Disposable;
 
 @DisplayName("PostgresPushBroker (real Postgres LISTEN/NOTIFY)")
+@Tag(TestPostgres.TAG)
 class PostgresPushBrokerTest {
 
     private static final String TABLE = "push_event_broker_test";

@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.appiaworks.shiguchi.cursus.PushMetrics;
 import dev.appiaworks.shiguchi.cursus.PushStore;
 import dev.appiaworks.shiguchi.cursus.Topic;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
@@ -15,6 +15,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -69,6 +70,7 @@ import tools.jackson.databind.json.JsonMapper;
             "shiguchi.cursus.connection.max-lifetime=0"
         })
 @DisplayName("Push over Postgres, two instances, end to end (Boot 4)")
+@Tag(TestPostgres.TAG)
 class PushPostgresEndToEndTest {
 
     static final String ADMIN_TOKEN = "admin-token";
@@ -104,7 +106,6 @@ class PushPostgresEndToEndTest {
     private static final ParameterizedTypeReference<ServerSentEvent<String>> SSE =
             new ParameterizedTypeReference<>() {};
 
-    private static EmbeddedPostgres postgres;
     private static String r2dbcUrl;
     private static ConfigurableApplicationContext second;
     private static WebClient secondClient;
@@ -118,8 +119,7 @@ class PushPostgresEndToEndTest {
 
     @BeforeAll
     static void startPostgresAndSecondInstance() throws IOException {
-        postgres = EmbeddedPostgres.start();
-        r2dbcUrl = "r2dbc:postgresql://localhost:" + postgres.getPort() + "/postgres";
+        r2dbcUrl = TestPostgres.r2dbcUrl();
         second = instance();
         secondClient = WebClient.create("http://localhost:" + port(second));
     }
@@ -127,7 +127,6 @@ class PushPostgresEndToEndTest {
     @AfterAll
     static void stop() throws IOException {
         if (second != null) second.close();
-        if (postgres != null) postgres.close();
     }
 
     /** Another gateway instance on the same database, booted the way an application would be. */

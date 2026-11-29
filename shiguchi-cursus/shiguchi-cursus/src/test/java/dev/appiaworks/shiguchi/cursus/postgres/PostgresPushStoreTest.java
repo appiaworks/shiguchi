@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import dev.appiaworks.shiguchi.cursus.PushEvent;
 import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.Topic;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -17,11 +18,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.r2dbc.core.DatabaseClient;
 import reactor.test.StepVerifier;
 
 @DisplayName("PostgresPushStore (real Postgres)")
+@Tag(TestPostgres.TAG)
 class PostgresPushStoreTest {
 
     private static final String TABLE = "push_event_store_test";
@@ -136,10 +139,11 @@ class PostgresPushStoreTest {
     @Test
     @DisplayName("GIVEN a short ttl WHEN it elapses SHOULD hide the row at once and delete it on sweep")
     void given_shortTtl_when_elapsed_should_hideThenSweep() throws InterruptedException {
-        store.append(event("{}"), 100, Duration.ofMillis(200)).block();
+        // 1 s, not less: on a loaded build the read below can come later than a shorter ttl.
+        store.append(event("{}"), 100, Duration.ofSeconds(1)).block();
         assertThat(store.range(topic, null, 10).collectList().block()).hasSize(1);
 
-        Thread.sleep(400);
+        Thread.sleep(1200);
 
         assertThat(store.range(topic, null, 10).collectList().block()).isEmpty();
         assertThat(store.historyLength(topic)).isZero();

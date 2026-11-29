@@ -6,23 +6,29 @@ import dev.appiaworks.shiguchi.cursus.PushEvent;
 import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.PushStore.Claimed;
 import dev.appiaworks.shiguchi.cursus.Topic;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.r2dbc.core.DatabaseClient;
 
 @DisplayName("PostgresPushStore consumer groups: KEY ordering and seek")
+@Tag(TestPostgres.TAG)
 class PostgresPushStoreOrderingTest {
 
     private static final String GROUP = "workers";
     /** Long enough that a slow CI round trip never counts as an expired claim. */
     private static final Duration DEADLINE = Duration.ofSeconds(3);
-    /** Only the expiry scenario uses it. */
-    private static final Duration SHORT_DEADLINE = Duration.ofMillis(300);
+    /**
+     * Only the expiry scenario uses it. It must outlast two claim round trips (m1 claims, m2 is refused), or
+     * m2 finds the claim already expired: 300 ms did not on a loaded build, nor against a container.
+     */
+    private static final Duration SHORT_DEADLINE = Duration.ofSeconds(1);
 
     private static final Duration EXPIRY = Duration.ofHours(1);
     private static final Duration HOUR = Duration.ofHours(1);

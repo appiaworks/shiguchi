@@ -1,13 +1,12 @@
 package dev.appiaworks.shiguchi.cursus.jdbc;
 
-import dev.appiaworks.shiguchi.cursus.postgres.EmbeddedPg;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import javax.sql.DataSource;
 import org.h2.jdbcx.JdbcDataSource;
-import org.postgresql.ds.PGSimpleDataSource;
 
 /**
  * The databases the JDBC engine tests run on: H2 in its native mode (not {@code MODE=PostgreSQL},
- * which would hide dialect bugs) and the embedded Postgres through pgjdbc. Each test class passes
+ * which would hide dialect bugs) and the shared TestPostgres through pgjdbc. Each test class passes
  * its own name, so classes never share tables (Postgres) or a database (H2).
  */
 enum JdbcTestDatabase {
@@ -22,11 +21,7 @@ enum JdbcTestDatabase {
     POSTGRES("pg") {
         @Override
         DataSource dataSource(String name) {
-            PGSimpleDataSource ds = new PGSimpleDataSource();
-            ds.setUrl("jdbc:postgresql://localhost:" + EmbeddedPg.port() + "/postgres");
-            ds.setUser("postgres");
-            ds.setPassword("postgres");
-            return ds;
+            return TestPostgres.dataSource();
         }
     };
 

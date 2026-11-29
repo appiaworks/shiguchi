@@ -320,13 +320,15 @@ configure(subprojects.filter { it.name in functionalTestModules }) {
     }
 }
 
-// Redis tests on a current Redis, on demand.
+// Redis and Postgres tests on real servers, on demand.
 //
-// `test` runs every Redis test on embedded-redis (Redis 5 on Windows, 6.x elsewhere), so `check` needs
-// no Docker. `integrationTest` runs the same classes (JUnit tag "redis") against a current Redis or
-// Valkey in a container, where Lettuce speaks RESP3: `./gradlew integrationTest -PredisImage=valkey/valkey:8.1`.
-// TestRedis (test-support/redis) picks one or the other from a system property. Not part of `check`; on
-// CI, the Integration tests workflow runs it per image.
+// `test` runs every Redis test on embedded-redis (Redis 5 on Windows, 6.x elsewhere) and every
+// Postgres test on embedded Postgres (zonky), so `check` needs no Docker. The same classes run again
+// against a container: `redisIntegrationTest` (JUnit tag "redis", -PredisImage, default redis:8.2,
+// where Lettuce speaks RESP3) and `postgresIntegrationTest` (tag "postgres", -PpostgresImage, default
+// postgres:15, the oldest major the Postgres community still supports). `integrationTest` runs both.
+// TestRedis and TestPostgres (test-support/) pick embedded or container from a system property. Not
+// part of `check`; on CI, the Integration tests workflow runs them per image.
 val redisTestModules = setOf(
     "shiguchi-bff",
     "shiguchi-core",
@@ -336,22 +338,46 @@ val redisTestModules = setOf(
     "shiguchi-bff-spring-boot4-starter",
     "shiguchi-cursus-spring-boot4-starter",
 )
+val postgresTestModules = setOf(
+    "shiguchi-bff",
+    "shiguchi-cursus",
+    "shiguchi-bff-spring-boot4-starter",
+    "shiguchi-cursus-spring-boot4-starter",
+)
 val redisImage = providers.gradleProperty("redisImage").orElse("redis:8.2")
-configure(subprojects.filter { it.name in redisTestModules }) {
+val postgresImage = providers.gradleProperty("postgresImage").orElse("postgres:15")
+configure(subprojects.filter { it.name in redisTestModules || it.name in postgresTestModules }) {
     val sourceSets = the<SourceSetContainer>()
-    sourceSets.named("test") { java.srcDir(rootProject.layout.projectDirectory.dir("test-support/redis/java")) }
-    dependencies {
-        "testImplementation"("com.github.codemonstur:embedded-redis:1.4.4")
-        "testImplementation"("org.testcontainers:testcontainers")
-    }
-    tasks.register<Test>("integrationTest") {
+    val integrationTest = tasks.register("integrationTest") {
         group = "verification"
-        description = "Runs the Redis tests against a Redis container (-PredisImage, needs Docker or Podman)."
-        testClassesDirs = sourceSets["test"].output.classesDirs
-        classpath = sourceSets["test"].runtimeClasspath
-        useJUnitPlatform { includeTags("redis") }
-        systemProperty("shiguchi.test.redis.image", redisImage.get())
-        shouldRunAfter(tasks.named("test"))
+        description = "Runs this module's Redis and Postgres tests against containers (needs Docker or Podman)."
+    }
+    fun containerTests(taskName: String, tag: String, image: Provider<String>) {
+        val task = tasks.register<Test>(taskName) {
+            group = "verification"
+            description = "Runs the $tag tests against a $tag container (-P${tag}Image, needs Docker or Podman)."
+            testClassesDirs = sourceSets["test"].output.classesDirs
+            classpath = sourceSets["test"].runtimeClasspath
+            useJUnitPlatform { includeTags(tag) }
+            systemProperty("shiguchi.test.$tag.image", image.get())
+            shouldRunAfter(tasks.named("test"))
+        }
+        integrationTest { dependsOn(task) }
+    }
+    dependencies { "testImplementation"("org.testcontainers:testcontainers") }
+    if (name in redisTestModules) {
+        sourceSets.named("test") { java.srcDir(rootProject.layout.projectDirectory.dir("test-support/redis/java")) }
+        dependencies { "testImplementation"("com.github.codemonstur:embedded-redis:1.4.4") }
+        containerTests("redisIntegrationTest", "redis", redisImage)
+    }
+    if (name in postgresTestModules) {
+        sourceSets.named("test") { java.srcDir(rootProject.layout.projectDirectory.dir("test-support/postgres/java")) }
+        dependencies {
+            "testImplementation"("org.postgresql:postgresql")
+            "testImplementation"("io.zonky.test:embedded-postgres:2.2.2")
+            "testImplementation"(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0"))
+        }
+        containerTests("postgresIntegrationTest", "postgres", postgresImage)
     }
 }
 

@@ -2,15 +2,18 @@ package dev.appiaworks.shiguchi.cursus.postgres;
 
 import dev.appiaworks.shiguchi.cursus.PushGapStoreContract;
 import dev.appiaworks.shiguchi.cursus.PushProperties;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import java.time.Duration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.r2dbc.core.DatabaseClient;
 
 @DisplayName("PostgresPushStore: the highest id the history dropped")
+@Tag(TestPostgres.TAG)
 class PostgresPushStoreGapTest {
 
     private static final String TABLE = "push_event_gap_test";
