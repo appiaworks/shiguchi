@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -114,17 +115,18 @@ class SpringCacheStoreTest {
         cache.failGets = true;
         cache.gets.set(0); // the construction probe
 
-        for (int i = 0; i < 5; i++) assertThat(store.get("k").block()).isNull();
+        for (int i = 0; i < 5; i++)
+            assertThat(store.get("k").block(Duration.ofSeconds(10))).isNull();
         assertThat(cache.gets).hasValue(5);
         assertThat(store.errors().count("get")).isEqualTo(5);
 
-        assertThat(store.get("k").block()).isNull();
+        assertThat(store.get("k").block(Duration.ofSeconds(10))).isNull();
         assertThat(cache.gets).as("skipped while open").hasValue(5);
         assertThat(store.errors().count("breaker")).isEqualTo(1);
 
         now.addAndGet(5_000);
         cache.failGets = false;
-        store.get("k").block();
+        store.get("k").block(Duration.ofSeconds(10));
         assertThat(cache.gets).as("tried again after five seconds").hasValue(6);
     }
 
@@ -138,9 +140,9 @@ class SpringCacheStoreTest {
             assertThat(store.evict("k")).isTrue();
         }
         store.put("other", envelope("last", List.of()));
-        assertThat(store.evictAsync("k").block()).isTrue();
+        assertThat(store.evictAsync("k").block(Duration.ofSeconds(10))).isTrue();
 
-        assertThat(store.get("k").block())
+        assertThat(store.get("k").block(Duration.ofSeconds(10)))
                 .as("the last write to k was the evict")
                 .isNull();
     }
@@ -242,10 +244,11 @@ class SpringCacheStoreTest {
         };
         SpringCacheStore<Object> store = store(cache);
         assertThat(store.asyncRetrieve()).isTrue();
-        assertThat(store.putAsync("k", envelope("v", List.of())).block()).isTrue();
+        assertThat(store.putAsync("k", envelope("v", List.of())).block(Duration.ofSeconds(10)))
+                .isTrue();
 
         String thread =
-                store.get("k").map(e -> Thread.currentThread().getName()).block();
+                store.get("k").map(e -> Thread.currentThread().getName()).block(Duration.ofSeconds(10));
 
         assertThat(thread).startsWith("parallel-");
     }
@@ -254,12 +257,12 @@ class SpringCacheStoreTest {
     @DisplayName("GIVEN an envelope past staleUntil WHEN get SHOULD miss")
     void GIVEN_an_envelope_past_staleUntil_WHEN_get_SHOULD_miss() {
         SpringCacheStore<Object> store = store(new ConcurrentMapCache("c"));
-        store.putAsync("k", envelope("v", List.of())).block();
+        store.putAsync("k", envelope("v", List.of())).block(Duration.ofSeconds(10));
 
         now.addAndGet(119_999);
-        assertThat(store.get("k").block()).isNotNull();
+        assertThat(store.get("k").block(Duration.ofSeconds(10))).isNotNull();
         now.addAndGet(1);
-        assertThat(store.get("k").block()).isNull();
+        assertThat(store.get("k").block(Duration.ofSeconds(10))).isNull();
     }
 
     @Test
@@ -267,8 +270,8 @@ class SpringCacheStoreTest {
     void GIVEN_a_failed_bump_WHEN_epochs_refresh_SHOULD_still_miss_older_entries() {
         FlakyCache cache = new FlakyCache("c");
         SpringCacheStore<Object> store = store(cache);
-        List<String> before = store.epochs(List.of("global")).block();
-        store.putAsync("k", envelope("v", before)).block();
+        List<String> before = store.epochs(List.of("global")).block(Duration.ofSeconds(10));
+        store.putAsync("k", envelope("v", before)).block(Duration.ofSeconds(10));
 
         AtomicBoolean refused = new AtomicBoolean(true);
         cache.failPuts = key -> refused.get() && key.toString().contains(":epoch:");
@@ -276,15 +279,15 @@ class SpringCacheStoreTest {
         awaitLane(store);
         now.addAndGet(2_000); // past the local epoch cache
 
-        List<String> after = store.epochs(List.of("global")).block();
+        List<String> after = store.epochs(List.of("global")).block(Duration.ofSeconds(10));
         assertThat(after).isNotEqualTo(before);
-        assertThat(store.get("k").block().validFor(after)).isFalse();
+        assertThat(store.get("k").block(Duration.ofSeconds(10)).validFor(after)).isFalse();
 
         refused.set(false);
         store.resendPending(); // what the timer runs
         awaitLane(store);
         now.addAndGet(2_000);
-        assertThat(store.epochs(List.of("global")).block())
+        assertThat(store.epochs(List.of("global")).block(Duration.ofSeconds(10)))
                 .as("the resent bump landed: the remote value is the bumped one")
                 .isEqualTo(after);
     }
@@ -294,15 +297,15 @@ class SpringCacheStoreTest {
     void GIVEN_an_epoch_key_evicted_WHEN_reading_an_older_entry_SHOULD_miss() {
         ConcurrentMapCache cache = new ConcurrentMapCache("c");
         SpringCacheStore<Object> store = store(cache);
-        List<String> before = store.epochs(List.of("svc:a")).block();
-        store.putAsync("k", envelope("v", before)).block();
+        List<String> before = store.epochs(List.of("svc:a")).block(Duration.ofSeconds(10));
+        store.putAsync("k", envelope("v", before)).block(Duration.ofSeconds(10));
 
         cache.evict(store.epochKey("svc:a")); // the backend dropped the epoch (TTL, memory)
         now.addAndGet(2_000);
 
-        List<String> after = store.epochs(List.of("svc:a")).block();
+        List<String> after = store.epochs(List.of("svc:a")).block(Duration.ofSeconds(10));
         assertThat(after).isNotEqualTo(before);
-        assertThat(store.get("k").block().validFor(after)).isFalse();
+        assertThat(store.get("k").block(Duration.ofSeconds(10)).validFor(after)).isFalse();
     }
 
     @Test
@@ -313,8 +316,8 @@ class SpringCacheStoreTest {
         SpringCacheStore<Object> first = store(cache);
         SpringCacheStore<Object> second = store(cache);
 
-        List<String> a = first.epochs(List.of("global")).block();
-        List<String> b = second.epochs(List.of("global")).block();
+        List<String> a = first.epochs(List.of("global")).block(Duration.ofSeconds(10));
+        List<String> b = second.epochs(List.of("global")).block(Duration.ofSeconds(10));
 
         assertThat(b).isEqualTo(a);
     }
@@ -327,7 +330,7 @@ class SpringCacheStoreTest {
         assertThat(store.put("k", envelope(Map.of("when", new Object()), List.of())))
                 .isFalse();
         assertThat(store.putAsync("k", envelope(Map.of("when", new Object()), List.of()))
-                        .block())
+                        .block(Duration.ofSeconds(10)))
                 .isFalse();
         assertThat(store.errors().count("put")).isEqualTo(2);
     }
@@ -338,9 +341,9 @@ class SpringCacheStoreTest {
         SpringCacheStore<Object> store = store(new ConcurrentMapCache("c"));
         long t = now.get();
         store.putAsync("k", new Envelope<>(null, t, t, t + 30_000, List.of("e"), 42))
-                .block();
+                .block(Duration.ofSeconds(10));
 
-        Envelope<Object> found = store.get("k").block();
+        Envelope<Object> found = store.get("k").block(Duration.ofSeconds(10));
 
         assertThat(found.tombstone()).isTrue();
         assertThat(found.generation()).isEqualTo(42);
@@ -490,25 +493,56 @@ class SpringCacheStoreTest {
     @Test
     @DisplayName("GIVEN a subscriber that blocks on a write result WHEN more writes follow SHOULD not stall them")
     void GIVEN_a_blocking_subscriber_WHEN_more_writes_follow_SHOULD_not_stall_them() throws Exception {
-        SpringCacheStore<Object> store = store(new ConcurrentMapCache("c"));
+        // The first write is held in the lane until the subscriber is attached, so its result cannot be
+        // known yet and the subscriber is called back off the subscribing thread. Without the gate a
+        // quick lane completes the write first, putAsync answers in place, and the subscriber blocks the
+        // test thread itself, which nothing then releases.
+        CountDownLatch gate = new CountDownLatch(1);
+        ConcurrentMapCache cache = new ConcurrentMapCache("c") {
+            @Override
+            public void put(Object key, Object value) {
+                if ("a".equals(key)) {
+                    try {
+                        if (!gate.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("gate never opened");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                super.put(key, value);
+            }
+        };
+        SpringCacheStore<Object> store = store(cache);
         CountDownLatch blocked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Thread> subscriber = new AtomicReference<>();
+        Thread test = Thread.currentThread();
         store.putAsync("a", envelope("1", List.of())).subscribe(ok -> {
+            subscriber.set(Thread.currentThread());
             blocked.countDown();
             try {
-                release.await();
+                release.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         });
         try {
-            assertThat(blocked.await(5, TimeUnit.SECONDS)).isTrue();
-            assertThat(store.putAsync("b", envelope("2", List.of())).block(Duration.ofSeconds(5)))
-                    .isTrue();
-            assertThat(store.putCurrent("c", List.of(), envelope("3", List.of()))
-                            .block(Duration.ofSeconds(5)))
-                    .isTrue();
+            gate.countDown();
+            assertThat(blocked.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(subscriber.get()).isNotSameAs(test);
+            assertThat(subscriber.get().getName()).as("never the lane thread").doesNotStartWith("boundedElastic");
+
+            // Later writes land although that subscriber holds a thread. Their results are not awaited
+            // with block(): with a one-thread parallel pool their continuation queues behind the
+            // blocked subscriber, and only the lane thread is promised to stay free.
+            store.putAsync("b", envelope("2", List.of())).subscribe();
+            store.putCurrent("c", List.of(), envelope("3", List.of())).subscribe();
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (!cache.getNativeCache().keySet().containsAll(List.of("a", "b", "c"))) {
+                assertThat(System.nanoTime()).as("the later writes landed").isLessThan(deadline);
+                Thread.sleep(5);
+            }
         } finally {
+            gate.countDown();
             release.countDown();
         }
     }
