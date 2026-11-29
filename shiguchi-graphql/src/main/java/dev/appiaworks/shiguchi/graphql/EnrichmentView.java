@@ -6,6 +6,9 @@ import com.google.protobuf.Message;
 import dev.appiaworks.protobuf.extras.ProtoJson;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import io.grpc.Metadata;
+import io.grpc.Status;
+import io.grpc.StatusException;
+import io.grpc.StatusRuntimeException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -75,8 +78,13 @@ import reactor.util.retry.Retry;
  *
  * <p><b>Failures.</b> A failing batch is retried ({@link Builder#retry}); when it keeps failing, its
  * roots are retried one by one, and a root that still fails comes out as {@link Enriched#failed()}
- * for a dead-letter queue. The output does not terminate on a bad root or a backend outage. Roots
- * that are not a message of the plan's type or have no id are skipped and counted.
+ * for a dead-letter queue. A join that fails inside an enrichment is judged by {@link
+ * Builder#retryOn}: a transient failure (a backend outage) is retried the same way, and a root still
+ * failing comes out as {@link Enriched#failed()} with its index entry left as it was, never as a
+ * partial document that would overwrite a complete one; a permanent failure (a missing key, a
+ * {@code NOT_FOUND}) comes out enriched, with its {@link Enriched#failures()}. The output does not
+ * terminate on a bad root or a backend outage. Roots that are not a message of the plan's type or
+ * have no id are skipped and counted.
  *
  * <p><b>Refetching roots.</b> A change re-enriches roots the view no longer holds, so it reads them
  * again: through {@link Builder#rootLoader}, else the root type's own batch loader ({@link
@@ -294,7 +302,9 @@ public final class EnrichmentView {
      * Every enriched, deleted or failed root: the roots as they arrive, the root deletes, and the
      * roots each change re-enriches. Subscribe once; the view does its work while this is subscribed.
      * It does not terminate on errors: a root that keeps failing comes out as {@link
-     * Enriched#failed()}.
+     * Enriched#failed()}. It never completes either, even when the root and change streams do, since
+     * {@link #reenrichAll()} and the plan migration feed it too: subscribe to it and cancel it to stop
+     * the view, never {@code blockLast()} it.
      */
     public Flux<Enriched> output() {
         if (!subscribed.compareAndSet(false, true)) {
@@ -671,16 +681,38 @@ public final class EnrichmentView {
 
     /** Enriches {@code targets}, records their dependencies, and rechecks the ones a change raced. */
     private Flux<Enriched> enrich(List<Target> targets, int attempt) {
+        return enrich(targets, attempt, false);
+    }
+
+    /**
+     * Enriches {@code targets}. A root with a transient failure (one whose cause {@link
+     * Builder#retryOn} matches, such as a backend outage) is neither indexed nor emitted: emitting it
+     * would replace a complete document with a partial one. Those roots are enriched again as one
+     * batch, with the {@link Builder#retry} backoff, and come out as {@link Enriched#failed()} when
+     * the retries run out, leaving the index as it was. With {@code strict}, any transient failure
+     * fails the whole call with {@link TransientFailures} before anything is written, which is what
+     * the retry of those roots needs.
+     */
+    private Flux<Enriched> enrich(List<Target> targets, int attempt, boolean strict) {
         if (targets.isEmpty()) return Flux.empty();
         List<Map<String, Object>> items = new ArrayList<>(targets.size());
         for (Target t : targets) items.add(t.root());
         long start = seq.get();
         return enricher.enrich(plan, items, metadata).flatMapMany(result -> {
+            List<Target> done = new ArrayList<>(targets.size());
             List<DependencyIndex.Replace> replaces = new ArrayList<>(targets.size());
             List<Enriched> outputs = new ArrayList<>(targets.size());
+            List<Target> transients = new ArrayList<>();
+            Map<String, List<EnrichmentException>> transientFailures = new LinkedHashMap<>();
             String rootField = versionFields.get(rootType);
             for (int i = 0; i < targets.size(); i++) {
                 Target t = targets.get(i);
+                List<EnrichmentException> failures = result.failures().getOrDefault(i, List.of());
+                if (anyTransient(failures)) {
+                    transients.add(t);
+                    transientFailures.put(t.id(), failures);
+                    continue;
+                }
                 Map<String, Object> item =
                         i < result.items().size() ? result.items().get(i) : t.root();
                 Set<EntityRef> deps = result.dependencies().getOrDefault(i, Set.of());
@@ -688,28 +720,92 @@ public final class EnrichmentView {
                 Long rootVersion = rootVersion(t.root(), t.version());
                 Long version =
                         isTimestamp(raw) ? max(rootVersion, dependencyTimestamps(item, plan, null)) : rootVersion;
+                done.add(t);
                 replaces.add(DependencyIndex.Replace.of(t.id(), rootVersion, deps, t.revive()));
-                outputs.add(Enriched.of(t.id(), item, version, result.failures().getOrDefault(i, List.of())));
+                outputs.add(Enriched.of(t.id(), item, version, failures));
             }
-            return index.replaceAll(fingerprint, replaces).flatMapMany(applied -> {
-                List<Enriched> out = new ArrayList<>(targets.size());
-                List<Target> again = new ArrayList<>();
-                for (int i = 0; i < targets.size(); i++) {
-                    if (i >= applied.size() || !Boolean.TRUE.equals(applied.get(i))) {
-                        increment(staleWrites);
-                        continue;
-                    }
-                    if (attempt < MAX_RECHECKS
-                            && changedSince(start, replaces.get(i).dependencies())) {
-                        Target t = targets.get(i);
-                        again.add(new Target(t.id(), t.root(), t.version(), false));
-                        continue;
-                    }
-                    out.add(outputs.get(i));
-                }
-                return Flux.fromIterable(out).concatWith(Flux.defer(() -> enrich(again, attempt + 1)));
-            });
+            if (strict && !transients.isEmpty()) return Flux.error(new TransientFailures(transientFailures));
+            return record(done, replaces, outputs, start, attempt)
+                    .concatWith(Flux.defer(() -> retryTransient(transients, transientFailures, attempt)));
         });
+    }
+
+    /** Writes the dependency sets of {@code done} and emits the outputs the index accepted. */
+    private Flux<Enriched> record(
+            List<Target> done,
+            List<DependencyIndex.Replace> replaces,
+            List<Enriched> outputs,
+            long start,
+            int attempt) {
+        if (done.isEmpty()) return Flux.empty();
+        return index.replaceAll(fingerprint, replaces).flatMapMany(applied -> {
+            List<Enriched> out = new ArrayList<>(done.size());
+            List<Target> again = new ArrayList<>();
+            for (int i = 0; i < done.size(); i++) {
+                if (i >= applied.size() || !Boolean.TRUE.equals(applied.get(i))) {
+                    increment(staleWrites);
+                    continue;
+                }
+                if (attempt < MAX_RECHECKS
+                        && changedSince(start, replaces.get(i).dependencies())) {
+                    Target t = done.get(i);
+                    again.add(new Target(t.id(), t.root(), t.version(), false));
+                    continue;
+                }
+                out.add(outputs.get(i));
+            }
+            return Flux.fromIterable(out).concatWith(Flux.defer(() -> enrich(again, attempt + 1)));
+        });
+    }
+
+    /**
+     * Enriches again the roots that failed transiently, as one batch, until none does or the
+     * retries run out; then each root still failing comes out as {@link Enriched#failed()} with its
+     * last failures, and the index keeps what it had.
+     */
+    private Flux<Enriched> retryTransient(
+            List<Target> targets, Map<String, List<EnrichmentException>> failures, int attempt) {
+        if (targets.isEmpty()) return Flux.empty();
+        // the first pass was attempt one: wait one backoff, then retry with the backoff doubling from there
+        Flux<Enriched> again = maxRetries == 0
+                ? Flux.error(new TransientFailures(failures))
+                : Mono.delay(minBackoff).thenMany(Flux.defer(() -> enrich(targets, attempt, true)));
+        return again.collectList()
+                .retryWhen(Retry.backoff(Math.max(0, maxRetries - 1), minBackoff.multipliedBy(2))
+                        .filter(TransientFailures.class::isInstance))
+                .flatMapIterable(out -> out)
+                .onErrorResume(e -> unwrap(e) instanceof TransientFailures, e -> {
+                    Map<String, List<EnrichmentException>> last = ((TransientFailures) unwrap(e)).failures;
+                    List<Enriched> gaveUp = new ArrayList<>(last.size());
+                    for (Map.Entry<String, List<EnrichmentException>> f : last.entrySet()) {
+                        increment(failedRoots);
+                        log.warn(
+                                "Giving up on root {} of {} after transient failures: {}",
+                                f.getKey(),
+                                rootType,
+                                f.getValue().getFirst().toString());
+                        gaveUp.add(Enriched.failed(f.getKey(), f.getValue()));
+                    }
+                    return Flux.fromIterable(gaveUp);
+                });
+    }
+
+    /** Whether one of {@code failures} has a cause {@link Builder#retryOn} retries. */
+    private boolean anyTransient(List<EnrichmentException> failures) {
+        for (EnrichmentException f : failures) {
+            if (f.getCause() != null && retryOn.test(f.getCause())) return true;
+        }
+        return false;
+    }
+
+    /** The roots of a batch still failing transiently, with their failures; internal to the retry. */
+    private static final class TransientFailures extends RuntimeException {
+        final transient Map<String, List<EnrichmentException>> failures;
+
+        TransientFailures(Map<String, List<EnrichmentException>> failures) {
+            super("transient enrichment failures", null, false, false);
+            this.failures = failures;
+        }
     }
 
     /** The latest RFC 3339 timestamp among the dependencies' version fields, below the root. */
@@ -816,10 +912,25 @@ public final class EnrichmentView {
         }
 
         private static boolean transientByDefault(Throwable e) {
-            return !(e instanceof IllegalArgumentException
-                    || e instanceof IllegalStateException
-                    || e instanceof NullPointerException
-                    || e instanceof ClassCastException);
+            Throwable t = e;
+            for (int depth = 0; t instanceof EnrichmentException && t.getCause() != null && depth < 8; depth++) {
+                t = t.getCause();
+            }
+            if (t instanceof StatusRuntimeException s)
+                return transientCode(s.getStatus().getCode());
+            if (t instanceof StatusException s)
+                return transientCode(s.getStatus().getCode());
+            return !(t instanceof IllegalArgumentException
+                    || t instanceof IllegalStateException
+                    || t instanceof NullPointerException
+                    || t instanceof ClassCastException);
+        }
+
+        private static boolean transientCode(Status.Code code) {
+            return switch (code) {
+                case UNAVAILABLE, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED, ABORTED -> true;
+                default -> false;
+            };
         }
 
         /**
@@ -972,9 +1083,16 @@ public final class EnrichmentView {
         }
 
         /**
-         * Which errors are retried; by default every error but {@code IllegalArgumentException},
-         * {@code IllegalStateException}, {@code NullPointerException} and {@code ClassCastException},
-         * which retrying does not fix.
+         * Which errors are transient, so retried: a failing batch, and a root whose enrichment
+         * reported a failure (the predicate sees the {@link EnrichmentException}'s cause, the
+         * backend's error). A root still failing transiently after the retries comes out as {@link
+         * Enriched#failed()} and its index entry is left as it was; a root with only other failures
+         * comes out enriched, with its {@link Enriched#failures()}. By default a gRPC status is
+         * transient only for {@code UNAVAILABLE}, {@code DEADLINE_EXCEEDED}, {@code
+         * RESOURCE_EXHAUSTED} and {@code ABORTED}; any other error is, except {@code
+         * IllegalArgumentException}, {@code IllegalStateException}, {@code NullPointerException} and
+         * {@code ClassCastException}, which retrying does not fix. An {@link EnrichmentException} is
+         * judged by its cause.
          */
         public Builder retryOn(Predicate<Throwable> retryOn) {
             this.retryOn = Objects.requireNonNull(retryOn, "retryOn");

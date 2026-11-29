@@ -913,4 +913,111 @@ class EnrichmentViewTest {
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
     }
+
+    /** A customer loader that fails with {@code status} while {@code down} says so. */
+    private BatchLoader flakyCustomers(java.util.function.BooleanSupplier down, io.grpc.Status status) {
+        BatchLoader healthy = loader(customers, customerCalls);
+        return (keys, md) -> {
+            if (down.getAsBoolean()) {
+                customerCalls.add(List.copyOf(keys));
+                return Mono.error(status.asRuntimeException());
+            }
+            return healthy.loadMapped(keys, md);
+        };
+    }
+
+    @Test
+    @DisplayName("GIVEN a customer backend down for two attempts WHEN a root is enriched SHOULD retry and emit the"
+            + " complete document, never a partial one")
+    void GIVEN_backendDownTwice_WHEN_enriched_SHOULD_retryToTheCompleteDocument() {
+        java.util.concurrent.atomic.AtomicInteger outages = new java.util.concurrent.atomic.AtomicInteger(2);
+        EnrichmentPlan plan = plan(
+                flakyCustomers(() -> outages.getAndDecrement() > 0, io.grpc.Status.UNAVAILABLE),
+                "id",
+                "title",
+                "version");
+        EnrichmentView view =
+                view(plan).retry(3, Duration.ofMillis(100)).partitions(1).build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1)))
+                .thenAwait(COALESCE)
+                .thenAwait(Duration.ofSeconds(2))
+                .assertNext(e -> {
+                    assertThat(e.ok()).isTrue();
+                    assertThat(e.failures()).isEmpty();
+                    assertThat(customerName(e)).isEqualTo("Ada");
+                    assertThat(regionName(e)).isEqualTo("North");
+                })
+                .then(() -> assertThat(customerCalls).hasSize(3))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN an indexed root WHEN its customer backend stays down past the retries SHOULD emit it as failed"
+            + " and leave its index entry as it was")
+    void GIVEN_persistentOutage_WHEN_retriesRunOut_SHOULD_emitFailedAndKeepTheIndex() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        AtomicBoolean down = new AtomicBoolean();
+        EnrichmentPlan plan = plan(flakyCustomers(down::get, io.grpc.Status.UNAVAILABLE), "id", "title", "version");
+        EnrichmentView view = view(plan)
+                .retry(2, Duration.ofMillis(100))
+                .partitions(1)
+                .meterRegistry(meters)
+                .build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1)))
+                .thenAwait(COALESCE)
+                .assertNext(e -> assertThat(customerName(e)).isEqualTo("Ada"))
+                .then(() -> {
+                    down.set(true);
+                    customerCalls.clear();
+                    emitRoots(order("o1", "c2", 2));
+                })
+                .thenAwait(COALESCE)
+                .thenAwait(Duration.ofSeconds(2))
+                .assertNext(e -> {
+                    assertThat(e.rootId()).isEqualTo("o1");
+                    assertThat(e.failed()).isTrue();
+                    assertThat(e.failures()).isNotEmpty();
+                    assertThat(e.failures().getFirst().getCause()).isInstanceOf(io.grpc.StatusRuntimeException.class);
+                })
+                .then(() -> {
+                    assertThat(customerCalls).hasSize(3);
+                    String fp = view.fingerprint();
+                    assertThat(index.dependents(fp, EntityRef.custom("customer", "c1"), null, 10)
+                                    .block()
+                                    .ids())
+                            .containsExactly("o1");
+                    assertThat(index.dependents(fp, EntityRef.custom("customer", "c2"), null, 10)
+                                    .block()
+                                    .ids())
+                            .isEmpty();
+                    assertThat(count(meters, "failed.roots")).isEqualTo(1.0);
+                })
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN a customer backend answering NOT_FOUND WHEN a root is enriched SHOULD emit it at once, with"
+            + " the failure attached")
+    void GIVEN_permanentFailure_WHEN_enriched_SHOULD_emitWithFailures() {
+        EnrichmentPlan plan = plan(flakyCustomers(() -> true, io.grpc.Status.NOT_FOUND), "id", "title", "version");
+        EnrichmentView view =
+                view(plan).retry(3, Duration.ofMillis(100)).partitions(1).build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1)))
+                .thenAwait(COALESCE)
+                .assertNext(e -> {
+                    assertThat(e.failed()).isFalse();
+                    assertThat(e.item()).containsEntry("title", "Order o1");
+                    assertThat(e.failures())
+                            .singleElement()
+                            .satisfies(f -> assertThat(f.path()).contains("customer"));
+                })
+                .then(() -> assertThat(customerCalls).hasSize(1))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
 }

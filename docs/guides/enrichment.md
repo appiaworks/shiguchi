@@ -336,10 +336,11 @@ EnrichmentView view = EnrichmentView.builder(enricher, plan)
         .index(new RedisDependencyIndex(redis))         // default: in memory
         .build();
 
-view.output().subscribe(e -> {
-    if (e.failed()) deadLetter(e.rootId(), e.failures());      // gave up on this root after retrying
+view.output().subscribe(e -> {                                // never completes: don't blockLast() on it
+    if (e.failed()) deadLetter(e.rootId(), e.failures());      // gave up after retrying; the sink keeps its copy
     else if (e.deleted()) sink.delete(e.rootId(), e.version());
-    else sink.upsert(e.rootId(), e.item(), e.version());       // e.failures() lists what could not be joined
+    else if (e.ok()) sink.upsert(e.rootId(), e.item(), e.version());
+    else partial(e);                                           // permanent join failures: your call, see Failures
 });
 view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline", o.ref(), o.dependents()));
 ```
@@ -363,12 +364,28 @@ view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline
   completes.
 - **Failures.** A failing batch is retried (`retry(maxRetries, minBackoff)`, default 3 times from
   100 ms); when it keeps failing, its roots are tried one by one, and a root that still fails comes out
-  as `Enriched.failed`, with `failures()` saying why, for a dead-letter queue. The output does not
-  terminate on a bad root or a backend outage.
+  as `Enriched.failed`, with `failures()` saying why, for a dead-letter queue. A join that fails
+  inside an enrichment is sorted by `retryOn(predicate)`, which sees the backend's error. A
+  *transient* failure (by default a gRPC `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED` or
+  `ABORTED`, or any error other than an `IllegalArgumentException`, `IllegalStateException`,
+  `NullPointerException` or `ClassCastException`) is retried with the same backoff, and a root that
+  still fails comes out as `Enriched.failed` with its index entry left as it was: during an outage the
+  sink keeps the last complete document instead of receiving one with the customer missing. A
+  *permanent* failure (a missing key, `NOT_FOUND`, `PERMISSION_DENIED`) comes out at once as an
+  enriched root whose `failures()` is not empty. Upserting it writes a document with that join
+  missing; the example routes it to `partial(e)` so you choose: upsert it, keep the old document, or
+  dead-letter it. The output does not terminate on a bad root or a backend outage.
+- **The output never completes.** `output()` runs until it is cancelled, even when the root and
+  change streams are finite, because `reenrichAll()` and the plan migration feed it too. Subscribe to
+  it; never `blockLast()` it. In a test, take the elements you expect (`take(n)`, `StepVerifier`
+  with `thenCancel()`).
 - **Refetching a root** goes through, in this order: `rootLoader(BatchLoader)`, the `Enricher`'s
   loader for the plan's root type (a type with a GraphQL batch loader), or a `RootStore`
   (`InMemoryRootStore`, `RedisRootStore`) that keeps every ingested root. With none of them `build()`
-  fails. A root the loader no longer returns is skipped and counted.
+  fails. A root the loader no longer returns is gone: it is counted (`missing.roots`), removed from the
+  index and the store, and emitted as `Enriched.deleted` with a null version. The store keeps a copy
+  version-conditionally, like the index: an upsert older than the stored copy is dropped and counted
+  as stale, so a late v1 never replaces v2 and a later change re-enriches from v2.
 - **Versions.** `Enriched.version()` is the root's version field, else the version of the root change
   behind it, so write with an external version (`version_type=external_gte` in OpenSearch) and an
   older result that arrives late is dropped. A dependency's version is folded in (the latest wins)
