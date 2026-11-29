@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GraphQL response cache key:** a per-caller entry is now keyed by the principal's name and its granted authorities, and every entry by the values of the `vary-headers`, so one name holding different authorities (a token re-issued with fewer roles) never shares an entry. Entries stored before the upgrade miss once.
 - `CachingBatchLoader` (`shiguchi-graphql`) is now package-private; it was public but unmarked and not meant for use outside the module.
 - **REST response cache on `SPRING`:** `DELETE /actuator/gateway-cache` and the per-service evict answer `-1` (the count of entries is unknown on a shared cache; invalidation is by epoch), and the endpoint reports no `entries` or `weightBytes` there. The endpoint now reports `provider` and `errors` on both providers (`errors` is always `0` on the built-in one), which otherwise answers as before.
+- **DataLoader cache under `SPRING`:** a `CacheManager` with no `shiguchi-<Type>` cache for a type listed under `data-loader.cache` now fails startup, instead of failing loads of that type at run time. A type a service brings in after startup logs an `ERROR` and is loaded uncached; a `cache` key that names no type is still only logged.
 
 ### Added
 
@@ -35,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GraphQL relationships: a failed load of a one-to-many relationship resolved to `[]`, indistinguishable from "no children"; it is now `null` (with the error reported), for every relationship shape. An id list with any failed id is `null` (the failures reported), never a partial list that reads as complete, both in GraphQL under `on-error: NULL` and in enrichment; an item with no list still joins `[]`.
 - GraphQL relationships: a blank id (`""`) no longer triggers a backend load; blank entries of an id list are skipped.
 - Enrichment and the DataLoader cache over renamed or prefixed GraphQL types: `Enricher.plan`, `loader`, `EnrichmentView.changes`/`versionField`, `DataLoaderCaches` and `data-loader.cache.<Type>` keys accept the GraphQL name, the proto full name or a unique simple name and reach the same loader and cache entries; dependencies and `EntityRef`s report the GraphQL name, and the `SPRING` cache is `shiguchi-<GraphQL name>`. With no rename or prefix nothing changes.
+- DataLoader cache: the name lookup behind `DataLoaderCaches` no longer remembers names that resolve to no cached type (a caller passing arbitrary type names grew it without bound), and remembers at most 1 024 cached spellings.
+- DataLoader cache: a schema reload that drops or renames a cached type now releases the old name's cache once every service has loaded; the built-in provider frees its entries and removes its `cache=shiguchi-<old name>` meters, and under `SPRING` the remote entries expire on the cache TTL. A type that comes back with the same loader now uses its new cache, so puts and evicts reach what loads read.
+- `RedisDependencyIndex`: documented that its replace and remove scripts touch `:rev:<entity>` keys they do not declare (all under the plan's hash tag, so Redis Cluster accepts them), and that servers or proxies that only allow declared keys are not supported.
 
 ## [0.29.0] - 2026-11-27
 

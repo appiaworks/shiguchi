@@ -48,6 +48,11 @@ final class GraphQlTypeNames {
     /** No prefixes: every type is named by its explicit name or its simple name. */
     static final GraphQlTypeNames IDENTITY = new GraphQlTypeNames(Map.of(), GraphQlOptionReader.of(null), false);
 
+    /** Names where each proto full name in {@code prefixed} goes by its GraphQL name there; for tests. */
+    static GraphQlTypeNames ofPrefixed(Map<String, String> prefixed) {
+        return new GraphQlTypeNames(Map.copyOf(prefixed), GraphQlOptionReader.of(null), true);
+    }
+
     /** Proto full name → prefixed GraphQL name, for types a prefixed service reaches. */
     private final Map<String, String> prefixed;
     /** Proto full name → GraphQL name of every type named so far; read by {@link #canonical}. */

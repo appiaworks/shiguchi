@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -644,5 +645,107 @@ class DataLoaderCachesTest {
                 .as("a generated message maps as its dynamic copy")
                 .isEqualTo(ProtoMapConverter.dynamicToMap(
                         DynamicMessage.parseFrom(Int64Value.getDescriptor(), generated.toByteString())));
+    }
+
+    // ============================================================ names memo and reloads
+
+    private static DataLoaderConfig keyedByFullName() {
+        DataLoaderConfig config = new DataLoaderConfig();
+        DataLoaderConfig.TypeCache author = new DataLoaderConfig.TypeCache();
+        author.setTtl(Duration.ofMinutes(5));
+        author.setMaxSize(100);
+        config.getCache().put("acme.Author", author);
+        return config;
+    }
+
+    @Test
+    @DisplayName("GIVEN type names WHEN called with many unknown type names SHOULD remember none of them")
+    void given_typeNames_when_unknownNames_should_rememberNone() {
+        DataLoaderCaches caches = new DataLoaderCaches(keyedByFullName());
+        GraphQlTypeNames names = GraphQlTypeNames.ofPrefixed(Map.of("acme.Author", "Author"));
+        caches.names(() -> names);
+
+        for (int i = 0; i < 5_000; i++) {
+            assertThat(caches.isCached("Unknown" + i)).isFalse();
+        }
+        assertThat(caches.rememberedNames()).isZero();
+
+        assertThat(caches.isCached("acme.Author")).isTrue();
+        assertThat(caches.isCached("Author")).isTrue();
+        assertThat(caches.rememberedNames()).isEqualTo(2); // both spellings of the cached type
+        assertThat(caches.openCaches()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("GIVEN more cached spellings than the memo holds WHEN all are used SHOULD remember at most the cap")
+    void given_manyCachedTypes_when_used_should_capMemo() {
+        DataLoaderConfig config = new DataLoaderConfig();
+        int types = DataLoaderCaches.MAX_REMEMBERED_NAMES + 100;
+        for (int i = 0; i < types; i++) {
+            DataLoaderConfig.TypeCache c = new DataLoaderConfig.TypeCache();
+            c.setMaxSize(10);
+            config.getCache().put("T" + i, c);
+        }
+        DataLoaderCaches caches = new DataLoaderCaches(config);
+        caches.names(() -> GraphQlTypeNames.IDENTITY);
+
+        for (int i = 0; i < types; i++) {
+            assertThat(caches.isCached("T" + i)).isTrue();
+        }
+
+        assertThat(caches.rememberedNames()).isEqualTo(DataLoaderCaches.MAX_REMEMBERED_NAMES);
+        assertThat(caches.isCached("T" + (types - 1)))
+                .as("past the cap still resolves")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("GIVEN a cached type renamed by a reload WHEN the old name is released SHOULD drop its entries and"
+            + " meters and serve the new name from a fresh cache")
+    void given_renamedType_when_retained_should_releaseOldCache() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        DataLoaderCaches caches = new DataLoaderCaches(keyedByFullName(), null, meters, null, Ticker.systemTicker());
+        AtomicReference<GraphQlTypeNames> names =
+                new AtomicReference<>(GraphQlTypeNames.ofPrefixed(Map.of("acme.Author", "Author")));
+        caches.names(names::get);
+        assertThat(caches.put("acme.Author", "a1", Map.of("id", "a1"))).isTrue();
+        DataLoaderCaches.Store old = caches.store("Author");
+        assertThat(meters.find("cache.size").tag("cache", "shiguchi-Author").meters())
+                .isNotEmpty();
+
+        names.set(GraphQlTypeNames.ofPrefixed(Map.of("acme.Author", "Writer")));
+        assertThat(caches.retain(Set.of("Writer"))).containsExactly("Author");
+
+        assertThat(old.lookup(List.of("a1")).block())
+                .as("the released cache holds nothing")
+                .isEmpty();
+        assertThat(meters.getMeters())
+                .noneMatch(m -> "shiguchi-Author".equals(m.getId().getTag("cache")));
+        assertThat(caches.openCaches()).isZero();
+        DataLoaderCaches.Store renamed = caches.store("acme.Author");
+        assertThat(renamed).isNotNull().isNotSameAs(old);
+        assertThat(renamed.lookup(List.of("a1")).block()).isEmpty();
+        assertThat(caches.retain(Set.of("Writer")))
+                .as("a type still in the schema is kept")
+                .isEmpty();
+        assertThat(caches.store("Writer")).isSameAs(renamed);
+    }
+
+    @Test
+    @DisplayName("GIVEN the SPRING provider and a manager without the type's cache WHEN opened SHOULD fail, and"
+            + " store() SHOULD serve the type uncached")
+    void given_springManagerWithoutTypeCache_when_opened_should_failButStoreServesUncached() {
+        DataLoaderCaches caches = new DataLoaderCaches(
+                config(CacheProvider.SPRING, Duration.ofMinutes(5), null),
+                new ConcurrentMapCacheManager("other"),
+                null,
+                null,
+                null);
+
+        assertThatThrownBy(() -> caches.open("Author"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("shiguchi-Author");
+        assertThat(caches.store("Author")).isNull();
+        assertThat(caches.put("Author", "a1", Map.of("id", "a1"))).isFalse();
     }
 }

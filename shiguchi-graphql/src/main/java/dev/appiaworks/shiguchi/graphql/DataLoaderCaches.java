@@ -18,12 +18,15 @@ import dev.appiaworks.shiguchi.cache.store.TaggedValueCodec;
 import dev.appiaworks.shiguchi.config.CacheProvider;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.cache.CaffeineCacheMetrics;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,6 +39,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.cache.CacheManager;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -63,14 +68,23 @@ import reactor.core.scheduler.Schedulers;
  * as on the built-in cache, {@code max-size} is the remote cache's business. Keys are hashed, values
  * are written in an envelope that carries their lifetimes and the write's generation, an evict leaves
  * a short-lived tombstone so a load in flight on another instance does not bring the entity back, and
- * {@link #evictAll} moves the type to a new epoch instead of clearing the remote cache. The caches
- * outlive schema reloads.
+ * {@link #evictAll} moves the type to a new epoch instead of clearing the remote cache. A type's
+ * cache outlives schema reloads while the type is still in the schema; once every service has loaded,
+ * a reload releases the caches of the types gone from it (a renamed type's old name): the built-in
+ * cache's entries and metrics are dropped, and a {@code SPRING} type's remote entries expire on their
+ * TTL. A {@code SPRING} type whose cache the {@link CacheManager} does not have fails startup (a type
+ * that a later service brings is logged as an error and served without a cache).
  */
 @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "1.0.0")
 public class DataLoaderCaches {
 
     /** Prefix of a type's cache name, in metrics and in the Spring {@code CacheManager}. */
     public static final String CACHE_NAME_PREFIX = "shiguchi-";
+
+    private static final Logger log = LoggerFactory.getLogger(DataLoaderCaches.class);
+
+    /** How many spellings of type names are remembered; past it, a spelling is resolved on each call. */
+    static final int MAX_REMEMBERED_NAMES = 1024;
 
     static final String REFRESH_METRIC = "shiguchi.graphql.dataloader.cache.refresh";
 
@@ -87,8 +101,14 @@ public class DataLoaderCaches {
     private volatile Function<String, String> shapes = type -> null;
     /** The type names of the loaders, so a type may be given by any of its spellings; null = as written. */
     private volatile Supplier<GraphQlTypeNames> names = () -> null;
-    /** Type name as given -> the name its cache goes by, for the names in effect. */
+    /**
+     * Type name as given -> the name its cache goes by, for the names in effect: only spellings of a
+     * cached type, at most {@link #MAX_REMEMBERED_NAMES}, so a caller passing arbitrary names retains
+     * none of them. Replaced, and so emptied, when the names change (a schema reload).
+     */
     private volatile CacheNames cacheNames = new CacheNames(null);
+    /** Types whose {@code SPRING} cache could not be opened, reported once each while serving. */
+    private final Set<String> missingCaches = ConcurrentHashMap.newKeySet();
 
     private record CacheNames(GraphQlTypeNames names, Map<String, String> byGiven) {
         CacheNames(GraphQlTypeNames names) {
@@ -247,11 +267,27 @@ public class DataLoaderCaches {
     }
 
     /**
-     * {@code type}'s cache, created on first use and kept across schema reloads; null when it has none.
-     * The cache goes by the type's GraphQL name: {@code type} and the {@code cache.<Type>} keys may
-     * be the GraphQL name, the proto full name or an unambiguous simple name.
+     * {@code type}'s cache, created on first use and kept across schema reloads while the type is in
+     * the schema; null when it has none. The cache goes by the type's GraphQL name: {@code type} and
+     * the {@code cache.<Type>} keys may be the GraphQL name, the proto full name or an unambiguous
+     * simple name. A {@code SPRING} cache the manager lacks is reported once and served without a cache.
      */
     Store store(String type) {
+        try {
+            return open(type);
+        } catch (IllegalStateException e) {
+            if (missingCaches.add(type)) {
+                log.error("Data loader cache of type {} is unavailable, served uncached: {}", type, e.getMessage());
+            }
+            return null;
+        }
+    }
+
+    /**
+     * {@link #store}, but failing when the cache cannot be opened (the {@code SPRING} manager has no
+     * {@code shiguchi-<Type>} cache). The loader registration opens each cached type it registers.
+     */
+    Store open(String type) {
         if (type == null || config.getCache().isEmpty()) return null;
         GraphQlTypeNames current = names.get();
         String name = cacheName(type, current);
@@ -270,7 +306,60 @@ public class DataLoaderCaches {
             known = new CacheNames(current);
             cacheNames = known;
         }
-        return known.byGiven().computeIfAbsent(type, t -> GrpcBatchDataLoaderRegistrar.canonicalLoaderName(t, current));
+        String remembered = known.byGiven().get(type);
+        if (remembered != null) return remembered;
+        String name = GrpcBatchDataLoaderRegistrar.canonicalLoaderName(type, current);
+        // only a cached type's spellings are remembered: an unknown name is resolved again next time
+        if (known.byGiven().size() < MAX_REMEMBERED_NAMES
+                && GrpcBatchDataLoaderRegistrar.configFor(config.getCache(), name, current) != null) {
+            known.byGiven().putIfAbsent(type, name);
+        }
+        return name;
+    }
+
+    /**
+     * Releases the caches of the types not in {@code types} (the loaders' types, after a reload): the
+     * built-in cache's entries are dropped and each released cache's meters removed; remote entries
+     * expire on their TTL. Returns the names of the released caches.
+     */
+    Set<String> retain(Collection<String> types) {
+        if (stores.isEmpty()) return Set.of();
+        GraphQlTypeNames current = names.get();
+        Set<String> kept = new HashSet<>();
+        for (String type : types) {
+            kept.add(current == null ? type : GrpcBatchDataLoaderRegistrar.canonicalLoaderName(type, current));
+        }
+        Set<String> released = new LinkedHashSet<>();
+        for (String name : List.copyOf(stores.keySet())) {
+            if (kept.contains(name)) continue;
+            Store store = stores.remove(name);
+            if (store == null) continue;
+            store.release();
+            removeMeters(name);
+            missingCaches.remove(name);
+            released.add(name);
+        }
+        return released;
+    }
+
+    private void removeMeters(String type) {
+        if (meters == null) return;
+        String cache = CACHE_NAME_PREFIX + type;
+        for (Meter meter : List.copyOf(meters.getMeters())) {
+            Meter.Id id = meter.getId();
+            boolean refresh = REFRESH_METRIC.equals(id.getName()) && type.equals(id.getTag("type"));
+            if (refresh || cache.equals(id.getTag("cache"))) meters.remove(meter);
+        }
+    }
+
+    /** How many caches are open, for tests. */
+    int openCaches() {
+        return stores.size();
+    }
+
+    /** How many spellings of type names are remembered, for tests. */
+    int rememberedNames() {
+        return cacheNames.byGiven().size();
     }
 
     private Store springStore(String type, DataLoaderConfig.TypeCache c) {
@@ -532,6 +621,9 @@ public class DataLoaderCaches {
 
         /** A refresh of {@code ids} ended: so many reloaded, failed, and no longer found. */
         void refreshed(Collection<String> ids, int succeeded, int failed, int notFound) {}
+
+        /** The type left the schema: drop what this instance holds. Remote entries expire on their TTL. */
+        void release() {}
     }
 
     /** A built-in entry; {@code generation} is the write that stored it. */
@@ -673,6 +765,13 @@ public class DataLoaderCaches {
             if (failure != null && failed > 0) failure.increment(failed);
             if (notFound != null && gone > 0) notFound.increment(gone);
         }
+
+        @Override
+        void release() {
+            clear();
+            generations.invalidateAll();
+            refreshing.clear();
+        }
     }
 
     /**
@@ -683,7 +782,7 @@ public class DataLoaderCaches {
      */
     static final class SpringStore extends Store {
         /**
-         * The key prefix. The data loader's caches outlive schema reloads, so keys carry no schema
+         * The key prefix. The remote entries outlive schema reloads, so keys carry no schema
          * fingerprint: the entity's shape travels in the value ({@link #SHAPE}), and an evict reaches the
          * id whatever shape its entry was written in.
          */

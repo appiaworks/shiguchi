@@ -61,10 +61,11 @@ public class BatchLoaderPipeline {
     private final Map<String, GroupedOutcome.Loader> beanGrouped = new LinkedHashMap<>();
 
     /**
-     * A type's chunking (and caching) layer, kept for as long as the raw loader it wraps is the current one.
-     * The cache itself lives in {@link DataLoaderCaches} and outlives the layer.
+     * A type's chunking (and caching) layer, kept for as long as the raw loader it wraps and the cache
+     * it reads are the current ones. The cache itself lives in {@link DataLoaderCaches} and outlives the
+     * layer while its type stays in the schema.
      */
-    private record Layered(BatchLoader raw, BatchLoader loader) {}
+    private record Layered(BatchLoader raw, DataLoaderCaches.Store store, BatchLoader loader) {}
 
     @Autowired
     BatchLoaderPipeline(
@@ -169,6 +170,24 @@ public class BatchLoaderPipeline {
             }
         }
         return types;
+    }
+
+    /**
+     * Opens {@code type}'s cache, failing when it cannot be (a {@code SPRING} manager without its
+     * {@code shiguchi-<Type>} cache); null when the type has no cache entry.
+     */
+    DataLoaderCaches.Store openCache(String type) {
+        return caches.open(type);
+    }
+
+    /**
+     * Releases the caches, and drops the layers, of the types no loader provides any more (a renamed
+     * type's old name). Returns the released caches' names.
+     */
+    Set<String> releaseGoneTypes() {
+        Set<String> types = types();
+        layers.keySet().retainAll(types);
+        return caches.retain(types);
     }
 
     /** The names the loaders go by, as of the last scan of the services. */
@@ -352,14 +371,14 @@ public class BatchLoaderPipeline {
     private BatchLoader layer(String type, BatchLoader raw) {
         DataLoaderCaches.Store store = caches.store(type);
         return layers.compute(type, (t, current) -> {
-                    if (current != null && current.raw() == raw) return current;
+                    if (current != null && current.raw() == raw && current.store() == store) return current;
                     BatchOutcome.Loader chunking = (keys, md) -> Mono.deferContextual(ctx -> chunkedOutcome(
                             keys,
                             effectiveChunk(chunkSize(type), ctx),
                             config.getMaxConcurrentBatches(),
                             chunk -> BatchOutcome.of(raw, chunk, md)));
                     BatchLoader loader = store == null ? chunking : new CachingBatchLoader(chunking, store);
-                    return new Layered(raw, loader);
+                    return new Layered(raw, store, loader);
                 })
                 .loader();
     }
