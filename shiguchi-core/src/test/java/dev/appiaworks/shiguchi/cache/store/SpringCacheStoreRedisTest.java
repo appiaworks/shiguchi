@@ -26,6 +26,7 @@ import org.springframework.data.redis.serializer.JdkSerializationRedisSerializer
 import org.springframework.data.redis.serializer.RedisSerializationContext.SerializationPair;
 import org.springframework.data.redis.serializer.RedisSerializer;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
+import reactor.core.scheduler.Schedulers;
 import redis.embedded.RedisServer;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -79,8 +80,16 @@ class SpringCacheStoreRedisTest {
     @DisplayName("GIVEN each redis serializer WHEN codecs round trip SHOULD preserve types")
     void GIVEN_each_redis_serializer_WHEN_codecs_round_trip_SHOULD_preserve_types(
             String label, RedisSerializer<?> values) {
+        // a generous timeout: under a parallel build the first read can exceed the 250 ms default
         SpringCacheStore<Object> store = new SpringCacheStore<>(
-                cache("matrix-" + label, values), "app", TaggedValueCodec.INSTANCE, new StoreErrors("matrix", null));
+                cache("matrix-" + label, values),
+                "app",
+                TaggedValueCodec.INSTANCE,
+                new StoreErrors("matrix", null),
+                System::currentTimeMillis,
+                Duration.ofSeconds(5),
+                WriteLane.CAPACITY,
+                Schedulers.boundedElastic());
         Map<String, Object> nested = new LinkedHashMap<>();
         nested.put("long", 9_007_199_254_740_993L);
         nested.put("int", 7);
