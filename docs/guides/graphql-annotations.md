@@ -502,6 +502,64 @@ A relationship whose loader does not exist (`to` without a `rest-batch-loaders` 
 without one that has the same `group-by`) is checked like the gRPC ones. Loaders are rebuilt on every
 schema reload, so a service whose OpenAPI document loads late still gets its relationships.
 
+### Type name collisions and renames
+
+A GraphQL type is named after the proto message or enum's simple name, so `alpha.v1.Item` and
+`beta.v1.Item` both want `Item`. The gateway reports every such collision at startup:
+
+```
+WARN GraphQL type name collision: 'Item' is generated from alpha.v1.Item (service 'alpha') and from
+beta.v1.Item (service 'beta'); the first keeps the name and the second is merged into it. ...
+```
+
+The second type is merged into the first, as before, so nothing changes for a schema that works today.
+Set `shiguchi.graphql.fail-on-type-collision: true` to fail the start instead, with every collision listed.
+Well-known types and one type reached twice are not collisions.
+
+Fix a collision by renaming one side in the proto:
+
+```protobuf
+package beta.v1;
+
+message Item {
+  option (shiguchi.type) = { name: "BetaItem" };   // input type: BetaItemInput
+  string id = 1;
+}
+
+enum Kind {
+  option (shiguchi.enum_type) = { name: "BetaKind" };
+  KIND_UNSPECIFIED = 0;
+}
+```
+
+The name must be a valid GraphQL name (`[_A-Za-z][_0-9A-Za-z]*`, not starting with `__`), or the
+start fails naming the option and the message. Or prefix everything a service generates:
+`graphql-type-prefix` works in every mode, proto services included:
+
+```yaml
+shiguchi:
+  services:
+    - name: beta
+      mode: DYNAMIC
+      graphql-type-prefix: Beta    # Item -> BetaItem, Kind -> BetaKind, ItemInput -> BetaItemInput
+```
+
+An explicit `name` wins over the prefix, and the prefix is not added to it. Well-known types
+(`google.protobuf.*`, `google.api.*`) are never prefixed. When services with different prefixes reach
+the same proto type (a shared `common.v1.Money`), it takes the prefix of the first of them in
+`shiguchi.services` order and the gateway logs a `WARN` naming the type and both names. Declare the
+service that should own shared types first, or give the type an explicit `name`.
+
+Configuration that names a type accepts the GraphQL name or the proto full name: `relationships[]`
+`from`/`to`, `data-loader.types.<type>`, `data-loader.cache.<type>`, `loader_for` and `resolves_type`
+in the proto, and a RESOLVER's `parent_type`. `BetaItem` and `beta.v1.Item` mean the same type; a
+simple name (`Item`) works when only one type carries it. The full name keeps working when a prefix
+is added later. A Spring `BatchLoaderDefinition` bean names its type by GraphQL name.
+
+A rename changes the federation entity name: other subgraphs and the router see `BetaItem`, and an
+`_entities` representation must carry `__typename: "BetaItem"`. Rename an entity together with the
+subgraphs that reference it.
+
 ### Several backends serve the same type
 
 A type's loader belongs to one endpoint. If two endpoints each declare a `loader_for` for the same type, the

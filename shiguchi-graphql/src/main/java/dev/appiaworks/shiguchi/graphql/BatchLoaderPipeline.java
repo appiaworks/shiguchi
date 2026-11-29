@@ -134,7 +134,8 @@ public class BatchLoaderPipeline {
 
     /** True when a service (gRPC or REST) pins {@code name}'s loader to an endpoint: the pin beats a bean. */
     private boolean pinned(String name) {
-        DataLoaderConfig.TypeConfig typeConfig = config.getTypes().get(name);
+        DataLoaderConfig.TypeConfig typeConfig =
+                GrpcBatchDataLoaderRegistrar.configFor(config.getTypes(), name, grpcRegistrar.typeNames());
         return typeConfig != null
                 && typeConfig.getEndpoint() != null
                 && !typeConfig.getEndpoint().isBlank();

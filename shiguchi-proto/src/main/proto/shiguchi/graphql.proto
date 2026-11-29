@@ -170,6 +170,19 @@ message TypeRule {
   repeated string directives = 3;
   // Doc-string emitted as the GraphQL type description.
   string description = 4;
+  // The GraphQL name of the type, instead of the message's simple name. Must be a valid GraphQL
+  // name ([_A-Za-z][_0-9A-Za-z]*, not starting with "__"). Used as-is: the service's
+  // graphql-type-prefix is not added. When the message is an input, the input type is
+  // "<name>Input". Renaming an entity also renames it in the federated supergraph.
+  // Example: option (shiguchi.type) = { name: "InventoryContainer" };
+  string name = 5;
+}
+
+// Enum option: how a proto enum is exposed as a GraphQL enum type.
+// Usage: option (shiguchi.enum_type) = { name: "AssetStatus" };
+message EnumTypeRule {
+  // The GraphQL name of the enum, instead of its simple name. Same rules as TypeRule.name.
+  string name = 1;
 }
 
 // Method option: bind a gRPC RPC to a GraphQL field.
@@ -185,4 +198,9 @@ extend google.protobuf.FieldOptions {
 // Message option: customize how a proto message becomes a GraphQL type.
 extend google.protobuf.MessageOptions {
   TypeRule type = 50104;
+}
+
+// Enum option: customize how a proto enum becomes a GraphQL enum type.
+extend google.protobuf.EnumOptions {
+  EnumTypeRule enum_type = 50105;
 }

@@ -22,6 +22,15 @@ public class GraphQlConfig {
      */
     private boolean selectionProjection = true;
 
+    /**
+     * Fail schema generation when two different proto types (messages or enums from different
+     * packages) map to the same GraphQL type name, listing every collision. Off (default): each
+     * collision is logged once as a WARN and the first type seen keeps the name. Resolve a
+     * collision with {@code (shiguchi.type).name}, {@code (shiguchi.enum_type).name} or a
+     * service's {@code graphql-type-prefix}.
+     */
+    private boolean failOnTypeCollision = false;
+
     private FederationConfig federation = new FederationConfig();
 
     /** Guards against abusive queries. Off by default; see {@link LimitsConfig}. */

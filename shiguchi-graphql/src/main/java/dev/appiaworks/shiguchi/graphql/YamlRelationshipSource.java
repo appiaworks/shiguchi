@@ -32,28 +32,42 @@ public final class YamlRelationshipSource implements RelationshipSource {
         return Source.YAML;
     }
 
+    /**
+     * The type in {@code from} may be the GraphQL type name ({@code (shiguchi.type).name} or the
+     * service prefix applied) or the proto full name; the field part is the last dot-separated part.
+     */
     @Override
     public List<Relationship> relationships(Descriptor parent, FieldDescriptor field) {
+        return relationships(parent, field, GraphQlTypeNames.IDENTITY);
+    }
+
+    List<Relationship> relationships(Descriptor parent, FieldDescriptor field, GraphQlTypeNames names) {
         List<Relationship> out = new ArrayList<>();
         for (ServiceDefinition service : services()) {
             for (RelationshipConfig rel : service.getRelationships()) {
-                if (!matches(rel.getFrom(), parent.getName(), field.getName())) continue;
+                String[] parts = split(rel.getFrom());
+                if (parts == null || !parts[1].equals(field.getName()) || !names.matches(parts[0], parent)) continue;
                 if (blank(rel.getTo())) continue; // reported by the registrar's validation
-                out.add(toRelationship(rel, parent.getName(), field.getJsonName()));
+                out.add(toRelationship(rel, names.of(parent), field.getJsonName()));
             }
         }
         return out;
     }
 
+    /** {@code batch-keys} may be keyed by the GraphQL type name or the proto full name. */
     @Override
     public Optional<BatchKey> batchKey(Descriptor entity) {
+        return batchKey(entity, GraphQlTypeNames.IDENTITY);
+    }
+
+    Optional<BatchKey> batchKey(Descriptor entity, GraphQlTypeNames names) {
         for (ServiceDefinition service : services()) {
-            String name = service.getBatchKeys().get(entity.getName());
+            String name = names.lookup(service.getBatchKeys(), entity);
             if (blank(name)) continue;
             for (FieldDescriptor field : entity.getFields()) {
                 if (field.getName().equals(name) || field.getJsonName().equals(name)) {
                     return Optional.of(
-                            new BatchKey(entity.getName(), field.getName(), field.getJsonName(), Source.YAML));
+                            new BatchKey(names.of(entity), field.getName(), field.getJsonName(), Source.YAML));
                 }
             }
         }
@@ -63,8 +77,9 @@ public final class YamlRelationshipSource implements RelationshipSource {
     /** The relationship a config entry declares, given the parent's JSON name for the source field. */
     static Relationship toRelationship(RelationshipConfig rel, String parentType, String idJsonName) {
         if (rel.isMany()) {
+            String target = rel.getTo().substring(rel.getTo().lastIndexOf('.') + 1);
             String listName = blank(rel.getField())
-                    ? Character.toLowerCase(rel.getTo().charAt(0)) + rel.getTo().substring(1) + "s"
+                    ? Character.toLowerCase(target.charAt(0)) + target.substring(1) + "s"
                     : rel.getField();
             String groupBy = blank(rel.getGroupBy()) ? "" : GrpcBatchDataLoaderRegistrar.snakeToCamel(rel.getGroupBy());
             return new Relationship(parentType, listName, idJsonName, rel.getTo(), groupBy, Source.YAML);
@@ -80,16 +95,13 @@ public final class YamlRelationshipSource implements RelationshipSource {
                 : jsonName;
     }
 
-    /** True when {@code from} is {@code type.field}. */
-    static boolean matches(String from, String type, String field) {
-        String[] parts = split(from);
-        return parts != null && parts[0].equals(type) && parts[1].equals(field);
-    }
-
-    /** {@code [Type, field]} of a {@code Type.field} reference, or null when malformed. */
+    /**
+     * {@code [Type, field]} of a {@code Type.field} reference, or null when malformed. Split at the
+     * last dot, so the type may be a proto full name ({@code shop.v1.Item.owner_id}).
+     */
     static String[] split(String from) {
         if (blank(from)) return null;
-        int dot = from.indexOf('.');
+        int dot = from.lastIndexOf('.');
         if (dot <= 0 || dot == from.length() - 1) return null;
         return new String[] {
             from.substring(0, dot).trim(), from.substring(dot + 1).trim()
