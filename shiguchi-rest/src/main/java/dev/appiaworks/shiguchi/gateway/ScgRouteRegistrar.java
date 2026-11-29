@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.cloud.gateway.route.RouteDefinitionWriter;
@@ -29,7 +30,7 @@ import reactor.core.publisher.Mono;
 @ConditionalOnClass(RouteDefinitionWriter.class)
 // SCG's own switch: an application without a web server turns SCG off, and has no routes to write
 @ConditionalOnProperty(name = "spring.cloud.gateway.server.webflux.enabled", matchIfMissing = true)
-public class ScgRouteRegistrar {
+public class ScgRouteRegistrar implements SmartInitializingSingleton {
 
     private static final Logger log = LoggerFactory.getLogger(ScgRouteRegistrar.class);
 
@@ -38,6 +39,9 @@ public class ScgRouteRegistrar {
 
     private final RouteDefinitionWriter routeDefinitionWriter;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
+
+    /** Set once every singleton exists; until then no refresh event is published (see {@link #refreshRoutes}). */
+    private volatile boolean singletonsReady;
 
     public ScgRouteRegistrar(
             RouteDefinitionWriter routeDefinitionWriter,
@@ -71,12 +75,24 @@ public class ScgRouteRegistrar {
         refreshRoutes();
     }
 
+    @Override
+    public void afterSingletonsInstantiated() {
+        singletonsReady = true;
+    }
+
     /**
      * SCG's CachingRouteLocator only re-reads the RouteDefinition repository on a
      * RefreshRoutesEvent — without it, routes written after the locator's initial load
      * (deferred startup retries, schema refresh) never become routable.
+     *
+     * <p>Not published while singletons are still being created: routes written then come from
+     * the loaders' {@code @PostConstruct}, and the event would create the locator on the spot,
+     * whose dependencies (filter factories, WebFlux configurers, springdoc) reach back to the
+     * loader still in creation and fail its load. SCG refreshes on {@code ContextRefreshedEvent},
+     * which reads those routes.
      */
     private void refreshRoutes() {
+        if (!singletonsReady) return;
         eventPublisher.publishEvent(new org.springframework.cloud.gateway.event.RefreshRoutesEvent(this));
     }
 
