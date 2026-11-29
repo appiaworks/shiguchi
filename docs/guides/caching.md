@@ -469,8 +469,9 @@ Entities are kept in the loader's shape, a map keyed by the JSON field names. `p
 Message)` writes what the gRPC loader would have mapped from the same message: 64-bit integers,
 enums and well-known types come out exactly as a load gives them.
 
-Under `SPRING` each entry also records the shape it was mapped in: a fingerprint of the entity
-message's proto files and the service's configuration. An instance whose loader maps the type
+Under `SPRING`, for types loaded over gRPC, each entry also records the shape it was mapped in: a
+fingerprint of the entity message's proto files and the service's configuration. Types loaded
+over REST or by an application bean have no such fingerprint and always share entries. An instance whose loader maps the type
 differently (a rolling deploy that changed the proto or the service config) reads the entry as a
 miss and loads it again, instead of serving a field set it does not expect. Keys do not depend on
 the shape, so an `evict` from any version removes the entry for all of them. During the rollout two
