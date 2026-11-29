@@ -7,6 +7,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.api.AnnotationsProto;
 import com.google.api.HttpRule;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
@@ -521,6 +525,39 @@ class DynamicRouteLoaderTest {
         loader.retryFailedOnReady();
         assertThat(reloads.get()).isZero();
         deadChannel.shutdownNow();
+    }
+
+    @Test
+    @DisplayName("GIVEN a deferred service whose backend is still down WHEN retryFailedOnReady runs "
+            + "SHOULD log a WARN and no ERROR, since the pending-load retrier takes over")
+    void given_backendStillDown_when_retryFailedOnReady_should_warnNotError() throws Exception {
+        // Arrange
+        ServiceDefinition svcDef = dynamicServiceDef("still-down");
+        ManagedChannel deadChannel = InProcessChannelBuilder.forName("nonexistent-" + System.nanoTime())
+                .directExecutor()
+                .build();
+        DynamicRouteLoader loader = buildLoader(
+                propsWith(svcDef), new GrpcRouteRegistry(), deadChannel, Optional.empty(), noopMergeResolver());
+        Logger logger = (Logger) org.slf4j.LoggerFactory.getLogger(DynamicRouteLoader.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            loader.load();
+
+            // Act
+            loader.retryFailedOnReady();
+
+            // Assert
+            assertThat(appender.list).noneMatch(e -> e.getLevel() == Level.ERROR);
+            assertThat(appender.list)
+                    .anyMatch(e -> e.getLevel() == Level.WARN
+                            && e.getFormattedMessage().contains("still failing after startup")
+                            && e.getFormattedMessage().contains("still-down"));
+        } finally {
+            logger.detachAppender(appender);
+            deadChannel.shutdownNow();
+        }
     }
 
     @Test

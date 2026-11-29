@@ -160,7 +160,13 @@ public class DynamicRouteLoader implements ServiceLoader {
                 loadStatus.recordLoaded(svcDef.getName());
                 log.info("Deferred route load succeeded for service '{}'", svcDef.getName());
             } catch (Exception e) {
-                log.error("Failed to load routes for service '{}': {}", svcDef.getName(), e.getMessage(), e);
+                // Not an error yet: the pending-load retrier runs next and reports what is still
+                // missing (fail-fast, background retry, or unavailable until a refresh).
+                log.warn(
+                        "Route load for service '{}' still failing after startup: {}",
+                        svcDef.getName(),
+                        e.getMessage());
+                log.debug("Route load failure for service '{}'", svcDef.getName(), e);
                 loadStatus.recordFailure(svcDef.getName(), "ready-retry", e);
             }
         }
