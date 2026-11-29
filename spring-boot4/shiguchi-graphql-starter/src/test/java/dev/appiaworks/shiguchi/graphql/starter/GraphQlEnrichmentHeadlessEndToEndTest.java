@@ -82,7 +82,7 @@ class GraphQlEnrichmentHeadlessEndToEndTest {
     private static final Descriptor CUSTOMER = FILE.findMessageTypeByName("Customer");
     private static final Descriptor CUSTOMERS = FILE.findMessageTypeByName("Customers");
     private static final Descriptor GET_CUSTOMERS_REQUEST = FILE.findMessageTypeByName("GetCustomersRequest");
-    private static final List<List<String>> BATCH_CALLS = new CopyOnWriteArrayList<>();
+    static final List<List<String>> BATCH_CALLS = new CopyOnWriteArrayList<>();
     /** The metadata each backend method last received, by full method name. */
     private static final Map<String, Metadata> SEEN = new ConcurrentHashMap<>();
 
@@ -298,7 +298,7 @@ class GraphQlEnrichmentHeadlessEndToEndTest {
         return b;
     }
 
-    private static Path writeDescriptorSet() {
+    static Path writeDescriptorSet() {
         try {
             Path path = Files.createTempFile("rel-shop", ".pb");
             FileDescriptorSet set = FileDescriptorSet.newBuilder()
@@ -320,7 +320,7 @@ class GraphQlEnrichmentHeadlessEndToEndTest {
                 .build();
     }
 
-    private static Server startBackend() {
+    static Server startBackend() {
         var list = io.grpc.MethodDescriptor.<DynamicMessage, DynamicMessage>newBuilder()
                 .setType(MethodType.UNARY)
                 .setFullMethodName("rel.Shop/ListOrders")

@@ -1230,6 +1230,7 @@ public final class EnrichmentView {
                 throw new IllegalStateException("No way to refetch " + plan.typeName()
                         + " roots: set rootLoader or rootStore, or declare a batch loader for the type");
             }
+            canonicalNames();
             Map<String, String> resolved = new HashMap<>();
             Set<String> seen = new HashSet<>();
             resolveVersionFields(plan, plan.typeName(), resolved, seen);
@@ -1240,6 +1241,44 @@ public final class EnrichmentView {
                 }
             }
             return new EnrichmentView(this, loader, resolved);
+        }
+
+        /**
+         * Entity and group change names, and version field types, as the schema names the types: a
+         * proto full name or unambiguous simple name becomes the GraphQL name, which the plan's
+         * levels and {@link EntityRef}s carry. Custom join names, and a version field already naming
+         * an untyped level, stay as written.
+         */
+        private void canonicalNames() {
+            for (int i = 0; i < changes.size(); i++) {
+                EntityRef ref = changes.get(i).getKey();
+                if (ref.kind() == EntityRef.Kind.CUSTOM) continue;
+                String name = canonicalLoaderName(ref.name());
+                if (!name.equals(ref.name())) {
+                    changes.set(
+                            i,
+                            Map.entry(
+                                    EntityRef.of(ref.kind(), name, ref.id()),
+                                    changes.get(i).getValue()));
+                }
+            }
+            Set<String> levels = new HashSet<>();
+            resolveVersionFields(plan, plan.typeName(), new HashMap<>(), levels);
+            Map<String, String> canonical = new LinkedHashMap<>();
+            for (Map.Entry<String, String> e : versionFields.entrySet()) {
+                String type = levels.contains(e.getKey()) ? e.getKey() : enricher.canonicalTypeName(e.getKey());
+                canonical.put(type, e.getValue());
+            }
+            versionFields.clear();
+            versionFields.putAll(canonical);
+        }
+
+        /** A type or one-to-many loader name ({@code Type#by:field}) with the type as the schema names it. */
+        private String canonicalLoaderName(String name) {
+            int by = name.indexOf("#by:");
+            return by < 0
+                    ? enricher.canonicalTypeName(name)
+                    : enricher.canonicalTypeName(name.substring(0, by)) + name.substring(by);
         }
 
         private void resolveVersionFields(

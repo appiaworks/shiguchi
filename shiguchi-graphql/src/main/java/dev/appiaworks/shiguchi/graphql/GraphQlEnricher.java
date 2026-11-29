@@ -52,7 +52,12 @@ public class GraphQlEnricher implements Enricher {
     @Override
     public EnrichmentPlan.Builder plan(Descriptor type) {
         // read now, not at construction: services and relationship sources load after this bean
-        return new EnrichmentPlan.Builder(type, schema.relationshipResolver(), this::descriptor);
+        RelationshipResolver resolver = schema.relationshipResolver();
+        if (resolver.names() == GraphQlTypeNames.IDENTITY) {
+            // no schema built yet: name the types as the loaders do
+            resolver = resolver.withNames(pipeline.typeNames());
+        }
+        return new EnrichmentPlan.Builder(type, resolver, this::descriptor);
     }
 
     @Override
@@ -62,17 +67,63 @@ public class GraphQlEnricher implements Enricher {
 
     @Override
     public Optional<BatchLoader> loader(String typeName) {
-        if (!pipeline.has(typeName)) return Optional.empty();
-        return Optional.of((keys, metadata) -> pipeline.load(typeName, keys, metadata));
+        String name = canonicalTypeName(typeName);
+        if (!pipeline.has(name)) return Optional.empty();
+        return Optional.of((keys, metadata) -> pipeline.load(name, keys, metadata));
     }
 
-    /** The message type the schema names {@code simpleName}, from the services as they are loaded now. */
-    private Descriptor descriptor(String simpleName) {
+    @Override
+    public String canonicalTypeName(String typeName) {
+        return GrpcBatchDataLoaderRegistrar.canonicalLoaderName(typeName, names());
+    }
+
+    /** The names in effect: the schema's once it is built, the loaders' before. */
+    private GraphQlTypeNames names() {
+        GraphQlTypeNames names = schema.typeNames();
+        return names == GraphQlTypeNames.IDENTITY ? pipeline.typeNames() : names;
+    }
+
+    /**
+     * The message type {@code name} names, from the services as they are loaded now: a proto full
+     * name (a leading dot allowed), a GraphQL type name (renamed or prefixed), or a simple proto name.
+     */
+    private Descriptor descriptor(String name) {
+        if (name == null || name.isEmpty()) return null;
+        String full = name.startsWith(".") ? name.substring(1) : name;
+        Descriptor d = byFullName(full);
+        if (d != null) return d;
+        GraphQlTypeNames names = names();
+        String fullName = names.fullNameOf(names.canonical(name));
+        if (fullName != null && (d = byFullName(fullName)) != null) return d;
         for (ServiceEndpointContext ctx : registry.contextsInStableOrder()) {
             for (FileDescriptor file : ctx.getFileDescriptors().values()) {
-                Descriptor d = EnrichmentPlan.findByName(file.getMessageTypes(), simpleName);
+                d = EnrichmentPlan.findByName(file.getMessageTypes(), name);
                 if (d != null) return d;
             }
+        }
+        return null;
+    }
+
+    private Descriptor byFullName(String fullName) {
+        if (fullName.indexOf('.') < 0) return null; // a simple name: no package, not nested
+        for (ServiceEndpointContext ctx : registry.contextsInStableOrder()) {
+            for (FileDescriptor file : ctx.getFileDescriptors().values()) {
+                String pkg = file.getPackage();
+                if (!pkg.isEmpty() && !fullName.startsWith(pkg + ".")) continue;
+                String rest = pkg.isEmpty() ? fullName : fullName.substring(pkg.length() + 1);
+                Descriptor d = nested(file.getMessageTypes(), rest);
+                if (d != null) return d;
+            }
+        }
+        return null;
+    }
+
+    private static Descriptor nested(List<Descriptor> types, String path) {
+        int dot = path.indexOf('.');
+        String head = dot < 0 ? path : path.substring(0, dot);
+        for (Descriptor t : types) {
+            if (!t.getName().equals(head)) continue;
+            return dot < 0 ? t : nested(t.getNestedTypes(), path.substring(dot + 1));
         }
         return null;
     }

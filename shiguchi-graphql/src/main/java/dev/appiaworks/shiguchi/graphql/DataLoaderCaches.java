@@ -49,13 +49,15 @@ import reactor.core.scheduler.Schedulers;
  * received (from a change stream, say) and the next load of that id is served it without a backend
  * call; {@link #evict} an id and the next load fetches it again. Entities are kept in the loader's
  * shape: a map keyed by the fields' JSON names, as {@link ProtoJson} writes a message. Every method is
- * a no-op returning {@code false} for a type without a cache entry. The {@code *Async} variants
+ * a no-op returning {@code false} for a type without a cache entry. A type may be given, and its
+ * {@code cache.<Type>} entry keyed, by its GraphQL name, its proto full name or a simple proto name
+ * only one type carries: they all reach the same cache. The {@code *Async} variants
  * complete once the write is handed to the cache, with {@code false} when it was not (a value the
  * remote store cannot encode, a full write queue).
  *
  * <p>With {@code cache-provider: SHIGUCHI} (the default) each type is an in-memory Caffeine cache
  * sized by its {@code ttl}/{@code max-size}, with optional background refresh ({@code refresh-after}).
- * With {@code SPRING} each type is the cache {@code shiguchi-<Type>} of the application's
+ * With {@code SPRING} each type is the cache {@code shiguchi-<Type>} ({@code <Type>} its GraphQL name) of the application's
  * {@link CacheManager} (the one named by {@code cache-manager}, else the primary one), shared by every
  * instance with the same {@code spring.application.name}: {@code ttl} and {@code refresh-after} apply
  * as on the built-in cache, {@code max-size} is the remote cache's business. Keys are hashed, values
@@ -83,6 +85,16 @@ public class DataLoaderCaches {
     private final GenerationClock clock;
     /** type -> the shape its loader maps entities in, for the SPRING entries; null = the default. */
     private volatile Function<String, String> shapes = type -> null;
+    /** The type names of the loaders, so a type may be given by any of its spellings; null = as written. */
+    private volatile Supplier<GraphQlTypeNames> names = () -> null;
+    /** Type name as given -> the name its cache goes by, for the names in effect. */
+    private volatile CacheNames cacheNames = new CacheNames(null);
+
+    private record CacheNames(GraphQlTypeNames names, Map<String, String> byGiven) {
+        CacheNames(GraphQlTypeNames names) {
+            this(names, new ConcurrentHashMap<>());
+        }
+    }
 
     /** Built-in caches only, no metrics: for use outside a Spring context. */
     public DataLoaderCaches(DataLoaderConfig config) {
@@ -229,12 +241,36 @@ public class DataLoaderCaches {
         this.shapes = resolver == null ? type -> null : resolver;
     }
 
-    /** {@code type}'s cache, created on first use and kept across schema reloads; null when it has none. */
+    /** Names the types as the loaders do, so any spelling of a type reaches its cache; set by the loader pipeline. */
+    void names(Supplier<GraphQlTypeNames> names) {
+        this.names = names == null ? () -> null : names;
+    }
+
+    /**
+     * {@code type}'s cache, created on first use and kept across schema reloads; null when it has none.
+     * The cache goes by the type's GraphQL name: {@code type} and the {@code cache.<Type>} keys may
+     * be the GraphQL name, the proto full name or an unambiguous simple name.
+     */
     Store store(String type) {
-        if (type == null) return null;
-        DataLoaderConfig.TypeCache c = config.getCache().get(type);
+        if (type == null || config.getCache().isEmpty()) return null;
+        GraphQlTypeNames current = names.get();
+        String name = cacheName(type, current);
+        Store existing = stores.get(name);
+        if (existing != null) return existing;
+        DataLoaderConfig.TypeCache c = GrpcBatchDataLoaderRegistrar.configFor(config.getCache(), name, current);
         if (c == null) return null;
-        return stores.computeIfAbsent(type, t -> spring() ? springStore(t, c) : caffeineStore(t, c));
+        return stores.computeIfAbsent(name, t -> spring() ? springStore(t, c) : caffeineStore(t, c));
+    }
+
+    /** The name {@code type}'s cache goes by: its GraphQL (loader) name, or as written without names. */
+    private String cacheName(String type, GraphQlTypeNames current) {
+        if (current == null) return type;
+        CacheNames known = cacheNames;
+        if (known.names() != current) {
+            known = new CacheNames(current);
+            cacheNames = known;
+        }
+        return known.byGiven().computeIfAbsent(type, t -> GrpcBatchDataLoaderRegistrar.canonicalLoaderName(t, current));
     }
 
     private Store springStore(String type, DataLoaderConfig.TypeCache c) {

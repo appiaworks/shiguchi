@@ -320,14 +320,23 @@ stale ids found by one batch are reloaded in one background call, with the metad
 request that found them. An entity nobody reads simply expires at `ttl`. A failed refresh keeps the
 cached value until `ttl` and counts as a failure, and so does an id the backend no longer returns.
 
+A type under `cache` can be keyed by its GraphQL name (`ShopCustomer` once a rename or a
+`graphql-type-prefix` applies), its proto full name, or a simple name that only one type carries
+(`Customer`); the same spellings work in `DataLoaderCaches` (`put`, `evict`, `isCached`). A key
+with dots needs Spring's bracket notation: `"[rel.Customer]":` in YAML, `cache[rel.Customer].ttl`
+in a properties file.
+
 ### Spring's `CacheManager` (Caffeine, Redis, ...)
 
-`cache-provider: SPRING` puts each listed type in the cache `shiguchi-<Type>` of the application's
-`CacheManager` instead, shared by every instance with the same `spring.application.name`. The
+`cache-provider: SPRING` puts each listed type in the cache `shiguchi-<Type>` (`<Type>` is the
+GraphQL name, whatever spelling the key uses) of the application's `CacheManager` instead, shared by every instance with the same `spring.application.name`. The
 per-type `ttl` and `refresh-after` apply as on the built-in cache (each entry carries its own
 lifetimes, and a stale read triggers the same background reload); `max-size` does not, since the
 manager bounds the cache. The type still has to be listed under `cache`, with an empty entry if
 nothing else: the list says which types are cached.
+Adding a rename or a `graphql-type-prefix` changes the GraphQL name, so the type moves to a new
+cache (`shiguchi-ShopCustomer` instead of `shiguchi-Customer`) that starts cold, and its metrics
+follow the new name.
 
 Caffeine through Spring, one spec for every cache:
 

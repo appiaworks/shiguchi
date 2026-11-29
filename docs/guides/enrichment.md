@@ -38,6 +38,10 @@ EnrichmentPlan plan = enricher.plan("ShopOrder")      // the message type, as na
 - `join` names a relationship field exactly as the GraphQL schema has it: from `resolves_type`
   (`customer_id` gives `customer`), `resolves_many` (`books`), a YAML `relationships` entry or a
   `RelationshipDefinition` bean. See [How the pieces combine](graphql-annotations.md#how-the-pieces-combine).
+- `plan` takes the type as the schema names it, by its proto full name, or by a simple name only one
+  type carries, the spellings configuration keys accept (`rel.Order` and `ShopOrder` are the same
+  plan when the service has `graphql-type-prefix: Shop`). The same goes for `changes`, `versionField`,
+  `loader` and `DataLoaderCaches`; dependencies and `EntityRef`s always report the GraphQL name.
 - Without `include`, every field of the type is kept; `includeAll()` says so explicitly next to joins.
 - `build()` checks every field and relationship against the descriptors and throws
   `IllegalArgumentException` listing the known names when one does not exist, so a typo fails at

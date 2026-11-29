@@ -36,8 +36,11 @@ public interface Enricher {
     }
 
     /**
-     * A plan builder for the message type named {@code typeName} (simple name, as in the GraphQL
-     * schema), with relationships and related types found exactly as the schema finds them.
+     * A plan builder for the message type named {@code typeName}, with relationships and related types found exactly as the schema finds them.
+     *
+     * <p>{@code typeName} takes the same spellings as a {@code shiguchi.graphql.data-loader.*} key:
+     * the type's GraphQL name (renamed or prefixed, as in the schema), its proto full name, or a
+     * simple proto name that only one loaded type carries.
      *
      * @throws IllegalArgumentException when no loaded service declares the type
      */
@@ -56,5 +59,14 @@ public interface Enricher {
      */
     default Optional<BatchLoader> loader(String typeName) {
         return Optional.empty();
+    }
+
+    /**
+     * {@code typeName} as the schema names the type: a proto full name or an unambiguous simple name
+     * becomes the type's GraphQL name; anything else is returned as is. {@link EnrichmentView}
+     * matches change streams and version fields by it.
+     */
+    default String canonicalTypeName(String typeName) {
+        return typeName;
     }
 }

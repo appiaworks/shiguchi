@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GraphQL type name collisions are now reported. Two proto messages or enums with the same simple name in different packages were silently merged into one GraphQL type; the gateway now logs one `WARN` per collision naming both full names and both services. The merge itself is unchanged unless `fail-on-type-collision` is set.
 - GraphQL relationships: a failed load of a one-to-many relationship resolved to `[]`, indistinguishable from "no children"; it is now `null` (with the error reported), for every relationship shape. An id list with any failed id is `null` (the failures reported), never a partial list that reads as complete, both in GraphQL under `on-error: NULL` and in enrichment; an item with no list still joins `[]`.
 - GraphQL relationships: a blank id (`""`) no longer triggers a backend load; blank entries of an id list are skipped.
+- Enrichment and the DataLoader cache over renamed or prefixed GraphQL types: `Enricher.plan`, `loader`, `EnrichmentView.changes`/`versionField`, `DataLoaderCaches` and `data-loader.cache.<Type>` keys accept the GraphQL name, the proto full name or a unique simple name and reach the same loader and cache entries; dependencies and `EntityRef`s report the GraphQL name, and the `SPRING` cache is `shiguchi-<GraphQL name>`. With no rename or prefix nothing changes.
 
 ## [0.29.0] - 2026-11-27
 

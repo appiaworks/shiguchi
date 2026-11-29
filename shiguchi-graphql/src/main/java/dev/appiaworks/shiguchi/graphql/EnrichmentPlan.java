@@ -67,6 +67,7 @@ public final class EnrichmentPlan {
             String childKey) {}
 
     private final Descriptor type;
+    private final String graphQlName; // the type's GraphQL (and loader) name; null for a custom loader's entities
     private final List<String> includes; // null = every field of the source
     private final List<Join> joins;
     private final MissingKey onMissingKey;
@@ -75,12 +76,14 @@ public final class EnrichmentPlan {
 
     private EnrichmentPlan(
             Descriptor type,
+            String graphQlName,
             List<String> includes,
             List<Join> joins,
             MissingKey onMissingKey,
             int maxBatch,
             boolean trackDependencies) {
         this.type = type;
+        this.graphQlName = graphQlName;
         this.includes = includes;
         this.joins = joins;
         this.onMissingKey = onMissingKey;
@@ -154,8 +157,9 @@ public final class EnrichmentPlan {
         return type;
     }
 
+    /** The type's GraphQL name, which is also its loader's name: renamed or prefixed as the schema names it. */
     String typeName() {
-        return type == null ? "?" : type.getName();
+        return graphQlName == null ? "?" : graphQlName;
     }
 
     /** The JSON names kept, in order; null when every field is kept. */
@@ -185,7 +189,9 @@ public final class EnrichmentPlan {
      * {@link #fromSelection(Descriptor, String)} or {@link Enricher#fromSelection(String, String)}.
      */
     public EnrichmentPlan withDependencies() {
-        return trackDependencies ? this : new EnrichmentPlan(type, includes, joins, onMissingKey, maxBatch, true);
+        return trackDependencies
+                ? this
+                : new EnrichmentPlan(type, graphQlName, includes, joins, onMissingKey, maxBatch, true);
     }
 
     /** The plan as a selection-like string, for logs: {@code Order[id, total] customer{Customer[name]}}. */
@@ -370,6 +376,7 @@ public final class EnrichmentPlan {
             }
             return new EnrichmentPlan(
                     type,
+                    type == null ? null : resolver.names().of(type),
                     includeAll || (kept.isEmpty() && built.isEmpty()) ? null : List.copyOf(kept),
                     List.copyOf(built),
                     rootMissing,

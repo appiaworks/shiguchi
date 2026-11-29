@@ -108,6 +108,8 @@ public class BatchLoaderPipeline {
         this.caches = caches;
         // shared cache entries carry the shape the type's gRPC loader maps entities in
         caches.shapes(type -> rawLoader(type) instanceof GrpcBatchLoader grpc ? grpc.shapeFingerprint() : null);
+        // a cache config key or a caller's type name may be any spelling of the loader's type name
+        caches.names(grpcRegistrar == null ? null : grpcRegistrar::typeNames);
         for (BatchLoaderDefinition definition : definitions) {
             String name = definition.name();
             boolean duplicate = definition.isGrouped()
@@ -167,6 +169,11 @@ public class BatchLoaderPipeline {
             }
         }
         return types;
+    }
+
+    /** The names the loaders go by, as of the last scan of the services. */
+    GraphQlTypeNames typeNames() {
+        return grpcRegistrar.typeNames();
     }
 
     boolean has(String type) {
