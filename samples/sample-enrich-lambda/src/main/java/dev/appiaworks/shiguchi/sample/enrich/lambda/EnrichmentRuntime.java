@@ -3,9 +3,11 @@ package dev.appiaworks.shiguchi.sample.enrich.lambda;
 import dev.appiaworks.shiguchi.graphql.DataLoaderCaches;
 import dev.appiaworks.shiguchi.graphql.Enricher;
 import dev.appiaworks.shiguchi.graphql.EnrichmentPlan;
+import dev.appiaworks.shiguchi.graphql.GraphQlSchemaReadiness;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import io.grpc.ManagedChannel;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -22,6 +24,8 @@ import org.springframework.context.ConfigurableApplicationContext;
  */
 public final class EnrichmentRuntime implements AutoCloseable {
 
+    private static final Duration READY_TIMEOUT = Duration.ofSeconds(30);
+
     private static volatile EnrichmentRuntime shared;
 
     private final ConfigurableApplicationContext context;
@@ -35,6 +39,10 @@ public final class EnrichmentRuntime implements AutoCloseable {
         this.enricher = context.getBean(Enricher.class);
         this.caches = context.getBean(DataLoaderCaches.class);
         this.routes = context.getBean(GrpcRouteRegistry.class);
+        // STATIC services are in the schema as soon as the context is up, so this returns at once;
+        // with a DYNAMIC service it waits for the backend instead of letting the SnapStart snapshot
+        // capture a schema without its types.
+        context.getBean(GraphQlSchemaReadiness.class).await(READY_TIMEOUT);
         // One plan for every invocation: the order's id plus its customer, joined through the
         // GetCustomers batch loader. Plans are immutable and safe to share.
         this.plan = enricher.plan("Order")

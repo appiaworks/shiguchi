@@ -265,6 +265,39 @@ leaves out its HTTP routes and security filter chain (it defaults
 `spring.cloud.gateway.server.webflux.enabled` to `false`; set it yourself to override), while the
 services, the GraphQL schema, the loaders, the caches and the `Enricher` start as usual.
 
+### Waiting for the schema
+
+`SpringApplication.run` can return before every service is in the schema. A `DYNAMIC` or
+`REST_DOWNSTREAM` backend that is not reachable at startup is tried again when the application is
+ready and then in the background every `shiguchi.startup.retry-interval`. Until it loads, its types
+are not in the schema, and `plan` throws `IllegalArgumentException` for them. Before you build plans,
+wait on the `GraphQlSchemaReadiness` bean (EXPERIMENTAL):
+
+```java
+ConfigurableApplicationContext context = new SpringApplicationBuilder(App.class)
+        .web(WebApplicationType.NONE)
+        .run(args);
+context.getBean(GraphQlSchemaReadiness.class).await(Duration.ofSeconds(30)); // throws on timeout
+EnrichmentPlan plan = context.getBean(Enricher.class).plan("Order").include("id").build();
+```
+
+- `await(timeout)` blocks until the schema is ready. When the timeout passes first, it throws
+  `IllegalStateException` naming the services that have not loaded. `ready()` is the non-blocking
+  form, a `Mono<Void>` that completes once and never errors, so give it a timeout. Use `isReady()` to
+  check without waiting, and `pending()` to list the configured services not loaded right now.
+- Ready means every service under `shiguchi.services` has loaded and the schema has been rebuilt
+  with it, batch loaders included. A plan built once `await` returns can join through all of them.
+  With no service configured, the schema is ready at once. `STATIC` and `PB_FILE` services load
+  while the context starts, so with only those it is already ready when `run` returns.
+- Services that discovery auto-registration adds are not waited for, since how many there will be is
+  not known up front.
+- Readiness is latched: once ready, it stays ready. A backend lost later shows up as failed loads,
+  on the `shiguchi` health indicator and on the readiness probe, not here. The probe is for traffic
+  routing and changes both ways; this API is for code that starts once and must not start early,
+  such as a Lambda init phase before its SnapStart snapshot or a stream operator before its first
+  record.
+- `await` blocks the calling thread, so do not call it on an event-loop thread.
+
 ### Threading
 
 `enrich` does its work on the thread that subscribes and on the gRPC transport's threads. Do not block
