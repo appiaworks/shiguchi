@@ -177,6 +177,42 @@ class SpringCacheStoreTest {
     }
 
     @Test
+    @DisplayName(
+            "GIVEN epochs never read here WHEN putCurrent SHOULD stamp a lazy one initial and drop on an eager one")
+    void GIVEN_epochs_never_read_here_WHEN_putCurrent_SHOULD_stamp_a_lazy_one_initial_and_drop_on_an_eager_one() {
+        ConcurrentMapCache cache = new ConcurrentMapCache("c");
+        SpringCacheStore<Object> writer = lazyStore(cache, Schedulers.parallel());
+
+        assertThat(writer.putCurrent("k", List.of("path:/a"), envelope("v", List.of()))
+                        .block(Duration.ofSeconds(5)))
+                .as("a write-only instance still writes under a lazy epoch")
+                .isTrue();
+        List<String> seen = lazyStore(cache, Schedulers.parallel())
+                .epochs(List.of("path:/a"))
+                .block(Duration.ofSeconds(5));
+        assertThat(writer.get("k").block(Duration.ofSeconds(5)).validFor(seen))
+                .as("valid for a reader of the untouched epoch")
+                .isTrue();
+
+        SpringCacheStore<Object> other = lazyStore(cache, Schedulers.parallel());
+        other.bump("path:/b");
+        awaitLane(other);
+        assertThat(writer.putCurrent("k2", List.of("path:/b"), envelope("v", List.of()))
+                        .block(Duration.ofSeconds(5)))
+                .isTrue();
+        List<String> bumped = other.epochs(List.of("path:/b")).block(Duration.ofSeconds(5));
+        assertThat(writer.get("k2").block(Duration.ofSeconds(5)).validFor(bumped))
+                .as("stamped older than the store's: a miss, never stale")
+                .isFalse();
+
+        assertThat(writer.putCurrent("k3", List.of("global"), envelope("v", List.of()))
+                        .block(Duration.ofSeconds(5)))
+                .as("an eager epoch never read is dropped")
+                .isFalse();
+        assertThat(writer.errors().count("drop")).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("GIVEN a full write lane WHEN put SHOULD drop the newest and count it")
     void GIVEN_a_full_write_lane_WHEN_put_SHOULD_drop_newest_and_count() {
         Queue<Runnable> held = new ArrayDeque<>();

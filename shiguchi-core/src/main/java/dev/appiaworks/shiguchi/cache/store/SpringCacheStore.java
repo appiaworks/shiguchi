@@ -375,6 +375,9 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
 
     /** A lane future as a Mono that never continues on the lane thread, which must stay free. */
     private static Mono<Boolean> offLane(CompletableFuture<Boolean> done) {
+        // already decided (refused before the lane, or the lane was quick): no thread hop, and a caller
+        // that subscribes in place sees the outcome synchronously
+        if (done.isDone() && !done.isCompletedExceptionally()) return Mono.just(done.join());
         return Mono.fromFuture(done).publishOn(Schedulers.parallel());
     }
 
@@ -402,8 +405,9 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
      * land in call order, an evict after it included. The lane never reads the cache for them: it takes
      * the newest value known here (a pending bump, else the last one read), which is never newer than
      * the store's, so at worst the entry misses. Completes with true once handed to the cache; false
-     * when the value cannot be encoded, the lane is full, or an epoch was never read here (counted as
-     * {@code drop}). Completes on {@link Schedulers#parallel()}.
+     * when the value cannot be encoded, the lane is full, or an epoch that is not lazy was never read
+     * here (counted as {@code drop}). Completes on {@link Schedulers#parallel()}, or at once when the
+     * outcome is already known.
      */
     public Mono<Boolean> putCurrent(String key, List<String> epochNames, Envelope<V> envelope) {
         byte[] value;
@@ -445,13 +449,18 @@ public final class SpringCacheStore<V> implements RemoteCacheStore<V> {
         return offLane(done.thenApply(ok -> ok && !skipped.get()));
     }
 
-    /** The newest value of {@code name} known here without reading the cache; null when never read. */
+    /**
+     * The newest value of {@code name} known here without reading the cache; for a lazy epoch never
+     * read, {@link #INITIAL_EPOCH}, which at worst is older than the store's and makes the entry miss;
+     * null for any other epoch never read.
+     */
     private String knownEpoch(String name) {
         PendingBump bump = pending.get(name);
         if (bump != null) return bump.nonce;
         Local local = localEpochs.getIfPresent(name);
         if (local == null) local = lastKnown.getIfPresent(name);
-        return local == null ? null : local.nonce();
+        if (local != null) return local.nonce();
+        return lazyEpochs.test(name) ? INITIAL_EPOCH : null;
     }
 
     private CompletableFuture<Boolean> enqueueEvict(String key) {
