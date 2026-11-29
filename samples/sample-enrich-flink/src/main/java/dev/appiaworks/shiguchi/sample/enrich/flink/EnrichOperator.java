@@ -4,6 +4,7 @@ import dev.appiaworks.shiguchi.graphql.EnrichResult;
 import dev.appiaworks.shiguchi.graphql.Enricher;
 import dev.appiaworks.shiguchi.graphql.EnrichmentException;
 import dev.appiaworks.shiguchi.graphql.EnrichmentPlan;
+import dev.appiaworks.shiguchi.graphql.GraphQlSchemaReadiness;
 import io.grpc.Metadata;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -94,6 +95,9 @@ public class EnrichOperator extends AbstractStreamOperator<String>
         ConfigurableApplicationContext context = SharedSpringContext.acquire(springProperties);
         acquired = true;
         enricher = context.getBean(Enricher.class);
+        // Services load from the backend as the context starts, and one not reachable yet is retried
+        // in the background: wait until the schema has them all before building the plan.
+        context.getBean(GraphQlSchemaReadiness.class).await(READY_TIMEOUT);
         plan = buildPlan(enricher);
         json = JsonMapper.builder().build();
         buffer = new ArrayList<>(batchSize);
@@ -105,23 +109,12 @@ public class EnrichOperator extends AbstractStreamOperator<String>
         getRuntimeContext().addAccumulator(FAILURES, failed);
     }
 
-    /**
-     * Built once per subtask: the order's own fields plus its customer. Services load from the backend
-     * as the context starts; the plan is retried until {@code Order} is among their types.
-     */
-    private static EnrichmentPlan buildPlan(Enricher enricher) throws InterruptedException {
-        long deadline = System.nanoTime() + READY_TIMEOUT.toNanos();
-        while (true) {
-            try {
-                return enricher.plan("Order")
-                        .include("id", "customerId", "amount")
-                        .join("customer", c -> c.include("id", "name", "tier"))
-                        .build();
-            } catch (IllegalArgumentException notLoadedYet) {
-                if (System.nanoTime() > deadline) throw notLoadedYet;
-                Thread.sleep(100);
-            }
-        }
+    /** Built once per subtask: the order's own fields plus its customer. */
+    private static EnrichmentPlan buildPlan(Enricher enricher) {
+        return enricher.plan("Order")
+                .include("id", "customerId", "amount")
+                .join("customer", c -> c.include("id", "name", "tier"))
+                .build();
     }
 
     @Override

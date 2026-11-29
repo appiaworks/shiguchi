@@ -32,6 +32,7 @@ public class GatewaySchemaProvider implements dev.appiaworks.shiguchi.routing.Sc
     private final GraphQlSchemaBuilder schemaBuilder;
     private final GatewaySchemaReloadTrigger reloadTrigger;
     private volatile TypeDefinitionRegistry registry;
+    private volatile GraphQlSchemaReadiness readiness;
 
     public GatewaySchemaProvider(GraphQlSchemaBuilder schemaBuilder) {
         this(schemaBuilder, new GatewaySchemaReloadTrigger());
@@ -41,6 +42,12 @@ public class GatewaySchemaProvider implements dev.appiaworks.shiguchi.routing.Sc
     public GatewaySchemaProvider(GraphQlSchemaBuilder schemaBuilder, GatewaySchemaReloadTrigger reloadTrigger) {
         this.schemaBuilder = schemaBuilder;
         this.reloadTrigger = reloadTrigger;
+    }
+
+    /** Told after each reload, so it can tell when the schema has every configured service. */
+    @Autowired(required = false)
+    void setReadiness(GraphQlSchemaReadiness readiness) {
+        this.readiness = readiness;
     }
 
     /**
@@ -64,6 +71,8 @@ public class GatewaySchemaProvider implements dev.appiaworks.shiguchi.routing.Sc
         registry = parse(schemaBuilder.getGeneratedSdl());
         reloadTrigger.requestReload();
         log.info("GatewaySchemaProvider: schema reloaded");
+        GraphQlSchemaReadiness r = readiness;
+        if (r != null) r.schemaRebuilt();
     }
 
     @Override
