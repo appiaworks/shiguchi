@@ -842,4 +842,75 @@ class EnrichmentViewTest {
                 .containsExactly(true);
         assertThat(index.rootIds("fp", null, 10).block().ids()).containsExactly("o1");
     }
+
+    @Test
+    @DisplayName("GIVEN a root stored at v2 WHEN v1 arrives late SHOULD keep v2 in the root store, and a later"
+            + " dependency change SHOULD re-enrich from v2")
+    void GIVEN_rootAtV2_WHEN_v1ArrivesLate_SHOULD_keepV2() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        InMemoryRootStore store = new InMemoryRootStore();
+        EnrichmentView view = EnrichmentView.builder(enricher(), plan())
+                .rootStore(store)
+                .roots(roots.asFlux())
+                .changes(EntityRef.Kind.CUSTOM, "customer", customerChanges.asFlux())
+                .index(index)
+                .versionField("Order", "version")
+                .coalesce(COALESCE)
+                .partitions(1)
+                .meterRegistry(meters)
+                .build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> roots.tryEmitNext(Map.of("id", "o1", "customerId", "c1", "title", "Two", "version", 2)))
+                .thenAwait(COALESCE)
+                .assertNext(e -> assertThat(e.version()).isEqualTo(2L))
+                .then(() -> roots.tryEmitNext(Map.of("id", "o1", "customerId", "c1", "title", "One", "version", 1)))
+                .thenAwait(COALESCE)
+                .then(() -> {
+                    assertThat(store.get(List.of("o1")).block().get("o1")).containsEntry("title", "Two");
+                    assertThat(count(meters, "stale")).isEqualTo(1.0);
+                    customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
+                })
+                .thenAwait(PROPAGATE)
+                .assertNext(e -> {
+                    assertThat(e.item()).containsEntry("title", "Two");
+                    assertThat(e.version()).isEqualTo(2L);
+                })
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    @Test
+    @DisplayName("GIVEN an indexed root its loader no longer finds WHEN a dependency change refetches it SHOULD emit"
+            + " it as deleted and remove it from the index")
+    void GIVEN_rootGoneFromLoader_WHEN_refetched_SHOULD_emitDeleted() {
+        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        EnrichmentView view = view(plan()).partitions(1).meterRegistry(meters).build();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .then(() -> emitRoots(order("o1", "c1", 1), order("o2", "c1", 1)))
+                .thenAwait(COALESCE)
+                .expectNextCount(2)
+                .then(() -> {
+                    orders.remove("o1");
+                    customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
+                })
+                .thenAwait(PROPAGATE)
+                .assertNext(e -> {
+                    assertThat(e.rootId()).isEqualTo("o1");
+                    assertThat(e.deleted()).isTrue();
+                    assertThat(e.version()).isNull();
+                })
+                .assertNext(e -> {
+                    assertThat(e.rootId()).isEqualTo("o2");
+                    assertThat(e.ok()).isTrue();
+                })
+                .then(() -> {
+                    assertThat(index.rootIds(view.fingerprint(), null, 10)
+                                    .block()
+                                    .ids())
+                            .containsExactly("o2");
+                    assertThat(count(meters, "missing.roots")).isEqualTo(1.0);
+                })
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+    }
 }

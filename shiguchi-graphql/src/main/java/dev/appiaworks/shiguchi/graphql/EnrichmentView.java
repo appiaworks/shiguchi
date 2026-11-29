@@ -81,7 +81,8 @@ import reactor.util.retry.Retry;
  * <p><b>Refetching roots.</b> A change re-enriches roots the view no longer holds, so it reads them
  * again: through {@link Builder#rootLoader}, else the root type's own batch loader ({@link
  * Enricher#loader}), else the {@link Builder#rootStore} copies; {@link Builder#build()} fails when
- * none applies. A root a refetch does not find is counted and removed from the index.
+ * none applies. A root a refetch does not find is gone: it is counted, removed from the index and
+ * emitted as {@link Enriched#deleted()} with a null version.
  *
  * <p><b>Fan-out.</b> An entity more than {@link Builder#maxFanOut} roots are built from is not
  * propagated: the view emits an {@link Overflow} on {@link #overflow()} instead, for the caller to
@@ -574,24 +575,53 @@ public final class EnrichmentView {
             }
         }
         Flux<Enriched> deleted = Flux.fromIterable(deletes).concatMap(this::delete);
-        Mono<Void> keep = Mono.defer(() -> {
-            if (ingests.isEmpty()) return Mono.empty();
-            Map<String, Map<String, Object>> copies = new LinkedHashMap<>();
+        Mono<List<Target>> kept = Mono.defer(() -> keep(ingests));
+        return deleted.concatWith(kept.flatMapMany(upserts -> refetch(reenrich).flatMapMany(found -> {
+            List<Target> all = new ArrayList<>(upserts.size() + found.targets().size());
+            all.addAll(upserts);
+            all.addAll(found.targets());
+            return Flux.fromIterable(found.missing())
+                    .concatMap(id -> delete(new Delete(id, null)))
+                    .concatWith(Flux.defer(() -> enrich(all, 0)));
+        })));
+    }
+
+    /**
+     * Keeps the raw copy of each upserted root, version-conditionally, before enriching it, and
+     * returns the roots to enrich: an upsert older than the stored copy is stale, counted and dropped,
+     * so a late v1 never replaces v2 (the index would reject its result anyway). The copy is written
+     * before the index on purpose: a crash in between leaves at worst an orphan copy, never an index
+     * entry without one, which a later refetch would read as a delete.
+     */
+    private Mono<List<Target>> keep(List<Ingest> ingests) {
+        if (ingests.isEmpty()) return Mono.just(List.of());
+        Map<String, Map<String, Object>> copies = new LinkedHashMap<>();
+        Map<String, Long> versions = new HashMap<>();
+        for (Ingest i : ingests) {
+            copies.put(i.id(), i.root());
+            Long version = rootVersion(i.root(), i.version());
+            if (version != null) versions.put(i.id(), version);
+        }
+        Mono<Set<String>> applied = rootStore == null ? Mono.just(copies.keySet()) : rootStore.putAll(copies, versions);
+        return applied.map(written -> {
+            List<Target> targets = new ArrayList<>(ingests.size());
             for (Ingest i : ingests) {
+                if (!written.contains(i.id())) {
+                    increment(staleWrites);
+                    continue;
+                }
                 if (caches != null && caches.isCached(rootType)) caches.put(rootType, i.id(), i.root());
-                copies.put(i.id(), i.root());
+                targets.add(new Target(i.id(), i.root(), i.version(), true));
             }
-            return rootStore == null
-                    ? Mono.empty()
-                    : rootStore.putAll(copies, Map.of()).then();
+            return targets;
         });
-        Mono<List<Target>> targets = refetch(reenrich).map(loaded -> {
-            List<Target> all = new ArrayList<>(ingests.size() + loaded.size());
-            for (Ingest i : ingests) all.add(new Target(i.id(), i.root(), i.version(), true));
-            all.addAll(loaded);
-            return all;
-        });
-        return deleted.concatWith(keep.then(targets).flatMapMany(t -> enrich(t, 0)));
+    }
+
+    /** A root's version: its version field's, else {@code fallback} (the change's). */
+    private Long rootVersion(Map<String, Object> root, Long fallback) {
+        String rootField = versionFields.get(rootType);
+        Long version = rootField == null ? null : version(root.get(rootField));
+        return version != null ? version : fallback;
     }
 
     private Flux<Enriched> delete(Delete d) {
@@ -606,34 +636,37 @@ public final class EnrichmentView {
         });
     }
 
-    /** Refetches {@code ids} in pages; a root not found is counted and removed from the index. */
-    private Mono<List<Target>> refetch(List<String> ids) {
-        if (ids.isEmpty()) return Mono.just(List.of());
+    /** What a refetch found, and the ids it did not. */
+    private record Refetched(List<Target> targets, List<String> missing) {}
+
+    /**
+     * Refetches {@code ids} in pages. A root not found is gone: it is counted, and deleted as a
+     * {@link Delete} without a version would be, so the sink gets an {@link Enriched#deleted()}.
+     */
+    private Mono<Refetched> refetch(List<String> ids) {
+        if (ids.isEmpty()) return Mono.just(new Refetched(List.of(), List.of()));
         List<List<String>> pages = new ArrayList<>();
         for (int i = 0; i < ids.size(); i += pageSize) {
             pages.add(List.copyOf(ids.subList(i, Math.min(ids.size(), i + pageSize))));
         }
+        List<Target> found = new ArrayList<>(ids.size());
+        List<String> missing = new ArrayList<>();
         return Flux.fromIterable(pages)
                 .concatMap(page -> rootLoader
                         .loadMapped(page, metadata)
                         .defaultIfEmpty(Map.of())
-                        .flatMapMany(found -> {
-                            List<Target> out = new ArrayList<>(page.size());
-                            List<String> missing = new ArrayList<>();
+                        .doOnNext(loaded -> {
                             for (String id : page) {
-                                Map<String, Object> root = found.get(id);
+                                Map<String, Object> root = loaded.get(id);
                                 if (root == null) {
                                     increment(missingRoots);
                                     missing.add(id);
                                 } else {
-                                    out.add(new Target(id, root, null, false));
+                                    found.add(new Target(id, root, null, false));
                                 }
                             }
-                            return Flux.fromIterable(missing)
-                                    .concatMap(id -> index.remove(fingerprint, id, null))
-                                    .thenMany(Flux.fromIterable(out));
                         }))
-                .collectList();
+                .then(Mono.fromSupplier(() -> new Refetched(List.copyOf(found), List.copyOf(missing))));
     }
 
     /** Enriches {@code targets}, records their dependencies, and rechecks the ones a change raced. */
@@ -652,8 +685,7 @@ public final class EnrichmentView {
                         i < result.items().size() ? result.items().get(i) : t.root();
                 Set<EntityRef> deps = result.dependencies().getOrDefault(i, Set.of());
                 Object raw = rootField == null ? null : t.root().get(rootField);
-                Long rootVersion = version(raw);
-                if (rootVersion == null) rootVersion = t.version();
+                Long rootVersion = rootVersion(t.root(), t.version());
                 Long version =
                         isTimestamp(raw) ? max(rootVersion, dependencyTimestamps(item, plan, null)) : rootVersion;
                 replaces.add(DependencyIndex.Replace.of(t.id(), rootVersion, deps, t.revive()));
