@@ -478,9 +478,9 @@ All under `shiguchi.graphql`. See [configuration.md](configuration.md).
 | `data-loader.max-children-per-key` | `0` (unlimited; a one-to-many key over it fails) |
 | `data-loader.timeout` | `PT10S` |
 | `data-loader.on-error` | `ERROR` (`NULL` resolves a failed key to null without an error; quote it in YAML) |
-| `data-loader.cache.<TypeName>.ttl` / `.max-size` | `PT1H` / `10000` (cache map empty by default); `max-size` applies to the built-in provider only |
+| `data-loader.cache.<TypeName>.ttl` / `.max-size` | `PT1H` / `10000` (cache map empty by default); `max-size` applies to the built-in provider only. `<TypeName>` is the GraphQL name, the proto full name (in brackets: `cache[rel.Customer]`) or a simple name only one type carries |
 | `data-loader.cache.<TypeName>.refresh-after` | none; shorter than `ttl`: serve the cached entity and reload it in the background (both providers) |
-| `data-loader.cache-provider` | `SHIGUCHI` (`SPRING` = cache `shiguchi-<TypeName>` of the application's `CacheManager`) |
+| `data-loader.cache-provider` | `SHIGUCHI` (`SPRING` = cache `shiguchi-<GraphQL type name>` of the application's `CacheManager`) |
 | `data-loader.cache-manager` | none (the primary `CacheManager`); `SPRING` provider: the `CacheManager` bean to use |
 | `data-loader.types.<TypeName>.endpoint` | none; names the endpoint whose loader serves the type when several declare one (loader only, not the Query field) |
 | `compat-options` | empty; only value `graphql-1079` |
