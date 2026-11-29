@@ -100,7 +100,10 @@ docker compose -f samples/sample-enrich-kafka-opensearch/docker-compose.yml exec
 tenant:acme|{"id":"book-1","title":"The Dispossessed","authorId":"auth-1"}
 ```
 
-The log shows a single `GetAuthors [auth-1, auth-2, auth-3] (tenant acme)`. If you produce the same
+The log shows one `GetAuthors` per batch, with the distinct authors that batch names, such as
+`GetAuthors [auth-1, auth-2, auth-3] (tenant acme)`. What a batch holds is whatever one poll
+returns: records keyed by id spread over the topic's partitions, and books produced one by one often
+arrive in separate polls, so you may see three single-author calls instead. If you produce the same
 books again, no call is logged, because the authors come from the cache. To see the documents:
 
 ```bash
