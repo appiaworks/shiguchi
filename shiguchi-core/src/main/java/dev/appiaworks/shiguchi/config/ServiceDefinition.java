@@ -680,10 +680,15 @@ public class ServiceDefinition {
     private java.time.Duration openapiFetchTimeout = java.time.Duration.ofSeconds(10);
 
     /**
-     * {@code REST_DOWNSTREAM}: prefix for the GraphQL type names generated from the backend's
-     * schemas, e.g. {@code Shop} turns {@code Item} into {@code ShopItem}. Empty by default; set
-     * it when two backends (or a backend and a proto) define the same schema name, since the
-     * GraphQL schema has one flat namespace.
+     * Prefix for the GraphQL type names generated for this service, e.g. {@code Shop} turns
+     * {@code Item} into {@code ShopItem} (and its input into {@code ShopItemInput}). Empty by
+     * default; set it when two services define the same type name, since the GraphQL schema has one
+     * flat namespace. Applies to every protocol: for {@code REST_DOWNSTREAM} the backend's schemas,
+     * for proto services (DYNAMIC, STATIC, PB_FILE) the messages and enums their GraphQL operations
+     * reach. A type named explicitly with {@code (shiguchi.type).name} or
+     * {@code (shiguchi.enum_type).name} gets no prefix, nor do well-known types. A proto type that
+     * services with different prefixes reach takes the prefix of the first of them in
+     * {@code shiguchi.services} order, and a WARN names the disagreement.
      */
     private String graphqlTypePrefix = "";
 

@@ -42,7 +42,16 @@ public class RelayConnectionTransformer {
     }
 
     public String connectionTypeName(Descriptor responseDescriptor) {
-        String name = responseDescriptor.getName();
+        return connectionTypeName(responseDescriptor.getName());
+    }
+
+    /**
+     * The Connection type name for a response whose GraphQL type name is {@code responseTypeName}:
+     * the name less a {@code ListResponse}/{@code Response}/{@code ListResult}/{@code Result}
+     * suffix, plus {@code Connection}.
+     */
+    public String connectionTypeName(String responseTypeName) {
+        String name = responseTypeName;
         for (String suffix : List.of("ListResponse", "Response", "ListResult", "Result")) {
             if (name.endsWith(suffix)) {
                 name = name.substring(0, name.length() - suffix.length());
@@ -77,9 +86,15 @@ public class RelayConnectionTransformer {
      * RelayPageInfo is emitted separately (once per schema).
      */
     public String generateConnectionSdl(Descriptor responseDescriptor) {
-        String connName = connectionTypeName(responseDescriptor);
-        String edgeName = edgeTypeName(responseDescriptor);
-        String nodeType = getNodeTypeName(responseDescriptor);
+        return generateConnectionSdl(connectionTypeName(responseDescriptor), getNodeTypeName(responseDescriptor));
+    }
+
+    /**
+     * The Connection + Edge SDL for a Connection named {@code connName} over nodes of GraphQL type
+     * {@code nodeType}; the Edge is named after the Connection.
+     */
+    public String generateConnectionSdl(String connName, String nodeType) {
+        String edgeName = connName.replace("Connection", "Edge");
 
         return """
                 type %s {

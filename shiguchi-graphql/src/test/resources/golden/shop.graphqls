@@ -1,0 +1,84 @@
+scalar JSON
+scalar DateTime
+scalar Void
+scalar LocalDate
+scalar LocalTime
+scalar Decimal
+
+type RelayPageInfo {
+  endCursor:       String
+  hasNextPage:     Boolean!
+  startCursor:     String
+  hasPreviousPage: Boolean!
+  totalCount:      Int
+}
+
+type Query {
+  listItems(limit: Int): ListItemsConnection
+  item(id: String): Item
+  searchItems(input: SearchItemsRequestInput): SearchItemsResponse
+  owner(id: String): Owner
+}
+
+type Mutation {
+  createItem(input: CreateItemRequestInput!): Item
+}
+
+type ListItemsConnection {
+  edges:     [ListItemsEdge!]!
+  pageInfo:  RelayPageInfo!
+  totalCount: Int
+}
+type ListItemsEdge {
+  node:   Item!
+  cursor: String!
+}
+
+enum Status {
+  STATUS_UNSPECIFIED
+  ACTIVE
+  RETIRED
+}
+
+type Dimensions {
+  width: Float
+  height: Float
+}
+
+"A thing on sale"
+type Item {
+  id: String
+  name: String
+  status: Status
+  dims: Dimensions
+  ownerId: String
+  owner: Owner
+  created: DateTime
+  tags: [String!]
+}
+
+type SearchItemsResponse {
+  items: [Item!]
+}
+
+input DimensionsInput {
+  width: Float
+  height: Float
+}
+
+input SearchItemsRequestInput {
+  q: String
+  near: DimensionsInput
+}
+
+type Owner {
+  id: String
+  name: String
+}
+
+input CreateItemRequestInput {
+  name: String
+  dims: DimensionsInput
+  status: Status
+}
+
