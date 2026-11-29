@@ -383,9 +383,15 @@ shiguchi:
 Entries are stored as text (the envelope, Base64-encoded), so any serializer the manager uses (JDK
 serialization by default for Redis, JSON, or plain strings) keeps them intact. With `@EnableCaching` and
 `spring.cache.type` set, Spring Boot creates the manager. Startup fails under `SPRING` when there is
-no unique `CacheManager`, and the first load of a type fails when the manager has no
-`shiguchi-<Type>` cache and does not create caches on demand (list them in `cache-names`, or leave
-`cache-names` out so the manager creates them).
+no unique `CacheManager`, and when the manager has no `shiguchi-<Type>` cache for a type listed
+under `cache` and does not create caches on demand (list them in `cache-names`, or leave
+`cache-names` out so the manager creates them). The check runs once the services' types are known,
+so the cache name is the type's GraphQL name whichever spelling the `cache` key uses. A type that a
+service brings in later (it was unreachable at startup, or a schema reload added it) cannot stop a
+running gateway: its missing cache is logged as an `ERROR` and the type is loaded without a cache. A
+`cache` key that names no type in the schema never fails startup, since schemas change at run time:
+it is logged at `INFO` while services are still loading (one of them may bring the type) and as a
+`WARN` once all have loaded.
 
 ### The application on Caffeine, Shiguchi on Redis
 
@@ -425,6 +431,16 @@ shiguchi:
 ```
 
 A `cache-manager` name with no such bean fails startup.
+
+### Schema reloads
+
+A type's cached entities survive a schema reload while the type is still in the schema. When a
+reload drops a type, or renames it (a new `(shiguchi.type).name` or `graphql-type-prefix`), the old
+name's cache is released, but only once every configured service has loaded, since a service that
+is still loading may bring the type back. On the built-in provider that drops the old cache's
+entries and its `cache=shiguchi-<old name>` meters. Under `SPRING` the gateway stops using the old
+`shiguchi-<old name>` cache; entries already in the shared store are not deleted and expire on the
+cache's TTL. A type that returns later starts cold.
 
 ### Metrics
 
@@ -526,6 +542,15 @@ request (a read that errors or takes over 250 ms is a miss, a write that fails i
 count in `shiguchi.cache.store.errors`, tags `cache` and `op`). What changes: `max-size` and
 `max-entries` do not apply (the manager bounds the cache; a non-default value logs a warning), and
 invalidation works by epochs instead of removing entries.
+
+**Redis Cluster.** The `SPRING` caches only use the `Cache` operations of Spring's API and run no
+scripts, so any Redis the `CacheManager` can reach works, Cluster included. The
+[enrichment view](enrichment.md)'s `RedisDependencyIndex` is different: each root's replace and
+remove is a Lua script that also updates the reverse-dependency keys (`:rev:<entity>`) of the
+entities it reads from the index at run time, so it cannot declare those keys up front. Every key of
+one plan's index shares the `{<fingerprint>}` hash tag, so all of them are in one slot, which Redis
+Cluster accepts. A Redis-compatible server or proxy that rejects a script touching a key it did not
+declare is not supported for the dependency index.
 
 **Entries carry their own lifetimes.** Each value is stored in an envelope with the time it was
 written, the end of its TTL and of its stale window, and the epochs current when it was looked up. A

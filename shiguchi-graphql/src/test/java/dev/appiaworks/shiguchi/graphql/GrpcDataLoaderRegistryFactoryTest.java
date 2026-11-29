@@ -568,4 +568,126 @@ class GrpcDataLoaderRegistryFactoryTest {
                 .orElseThrow();
         assertThat(summary.omitted()).isEqualTo(4);
     }
+
+    // ============================================================ caches across reloads and at startup
+
+    /** Answers each key with {@code name = "backend"}, counting calls. */
+    private static final class CountingLoader implements BatchLoader {
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public Mono<Map<String, Map<String, Object>>> loadMapped(List<String> keys, Metadata metadata) {
+            calls.incrementAndGet();
+            Map<String, Map<String, Object>> out = new java.util.LinkedHashMap<>();
+            for (String k : keys) out.put(k, Map.of("id", k, "name", "backend"));
+            return Mono.just(out);
+        }
+    }
+
+    private static DataLoaderConfig cached(dev.appiaworks.shiguchi.config.CacheProvider provider, String... types) {
+        DataLoaderConfig config = new DataLoaderConfig();
+        config.setCacheProvider(provider);
+        for (String type : types) {
+            DataLoaderConfig.TypeCache c = new DataLoaderConfig.TypeCache();
+            c.setTtl(Duration.ofMinutes(5));
+            c.setMaxSize(100);
+            config.getCache().put(type, c);
+        }
+        return config;
+    }
+
+    @Test
+    @DisplayName("GIVEN a cached type that leaves the schema WHEN reloaded with every service loaded SHOULD release"
+            + " its cache, and a type that returns with the same loader SHOULD read the cache writes reach")
+    void given_typeLeavesSchema_when_reloaded_should_releaseCacheAndRebuildLayer() {
+        DataLoaderConfig config = cached(dev.appiaworks.shiguchi.config.CacheProvider.SHIGUCHI, "Author");
+        DataLoaderCaches caches = new DataLoaderCaches(config);
+        GrpcBatchDataLoaderRegistrar registrar = mock(GrpcBatchDataLoaderRegistrar.class);
+        CountingLoader raw = new CountingLoader();
+        java.util.concurrent.atomic.AtomicReference<Map<String, BatchLoader>> loaders =
+                new java.util.concurrent.atomic.AtomicReference<>(Map.of("Author", raw));
+        when(registrar.getLoaders()).thenAnswer(inv -> loaders.get());
+        BatchLoaderPipeline pipeline = new BatchLoaderPipeline(registrar, null, config, List.of(), caches);
+        GrpcDataLoaderRegistryFactory factory = new GrpcDataLoaderRegistryFactory(
+                new RecordingBatchLoaderRegistry(), registrar, pipeline, config, null);
+        java.util.concurrent.atomic.AtomicReference<List<String>> pending =
+                new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        factory.setPendingServices(pending::get);
+        factory.registerLoaders();
+        pipeline.load("Author", List.of("a1"), new Metadata()).block();
+        DataLoaderCaches.Store first = caches.store("Author");
+
+        // gone while a service is still loading: kept, the service may bring it back
+        loaders.set(Map.of());
+        pending.set(List.of("acme.AuthorService"));
+        factory.onSchemaReloaded();
+        assertThat(caches.store("Author")).isSameAs(first);
+
+        // gone once every service has loaded: released
+        pending.set(List.of());
+        factory.onSchemaReloaded();
+        assertThat(caches.openCaches()).isZero();
+
+        // back, with the same loader object: the layer reads the new cache, which puts reach
+        loaders.set(Map.of("Author", raw));
+        factory.onSchemaReloaded();
+        assertThat(caches.put("Author", "a1", Map.of("id", "a1", "name", "put")))
+                .isTrue();
+        int before = raw.calls.get();
+        Map<String, Map<String, Object>> loaded =
+                pipeline.load("Author", List.of("a1"), new Metadata()).block();
+        assertThat(loaded.get("a1")).containsEntry("name", "put");
+        assertThat(raw.calls.get()).isEqualTo(before);
+        assertThat(caches.store("Author")).isNotSameAs(first);
+    }
+
+    @Test
+    @DisplayName("GIVEN the SPRING provider and a manager without a cached type's cache WHEN loaders register at"
+            + " startup SHOULD fail")
+    void given_springManagerWithoutTypeCache_when_startup_should_fail() {
+        DataLoaderConfig config = cached(dev.appiaworks.shiguchi.config.CacheProvider.SPRING, "Author");
+        DataLoaderCaches caches = new DataLoaderCaches(
+                config, new org.springframework.cache.concurrent.ConcurrentMapCacheManager("other"), null, null, null);
+        GrpcBatchDataLoaderRegistrar registrar = mock(GrpcBatchDataLoaderRegistrar.class);
+        when(registrar.getLoaders()).thenReturn(Map.of("Author", new CountingLoader()));
+        BatchLoaderPipeline pipeline = new BatchLoaderPipeline(registrar, null, config, List.of(), caches);
+        GrpcDataLoaderRegistryFactory factory = new GrpcDataLoaderRegistryFactory(
+                new RecordingBatchLoaderRegistry(), registrar, pipeline, config, null);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(factory::registerLoaders)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("shiguchi-Author");
+    }
+
+    @Test
+    @DisplayName("GIVEN the SPRING provider WHEN a later service brings a cached type the manager lacks SHOULD keep"
+            + " running and load that type uncached")
+    void given_springManagerWithoutLateTypeCache_when_reloaded_should_loadUncached() {
+        DataLoaderConfig config = cached(dev.appiaworks.shiguchi.config.CacheProvider.SPRING, "Author", "Book");
+        DataLoaderCaches caches = new DataLoaderCaches(
+                config,
+                new org.springframework.cache.concurrent.ConcurrentMapCacheManager("shiguchi-Author"),
+                null,
+                null,
+                null);
+        GrpcBatchDataLoaderRegistrar registrar = mock(GrpcBatchDataLoaderRegistrar.class);
+        CountingLoader books = new CountingLoader();
+        java.util.concurrent.atomic.AtomicReference<Map<String, BatchLoader>> loaders =
+                new java.util.concurrent.atomic.AtomicReference<>(Map.of("Author", new CountingLoader()));
+        when(registrar.getLoaders()).thenAnswer(inv -> loaders.get());
+        BatchLoaderPipeline pipeline = new BatchLoaderPipeline(registrar, null, config, List.of(), caches);
+        GrpcDataLoaderRegistryFactory factory = new GrpcDataLoaderRegistryFactory(
+                new RecordingBatchLoaderRegistry(), registrar, pipeline, config, null);
+        factory.registerLoaders();
+
+        loaders.set(Map.of("Author", new CountingLoader(), "Book", books));
+        factory.onSchemaReloaded();
+        pipeline.load("Book", List.of("b1"), new Metadata()).block();
+        pipeline.load("Book", List.of("b1"), new Metadata()).block();
+
+        assertThat(books.calls.get())
+                .as("uncached: every load reaches the backend")
+                .isEqualTo(2);
+        assertThat(caches.isCached("Author")).isTrue();
+    }
 }

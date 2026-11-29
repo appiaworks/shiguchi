@@ -435,7 +435,11 @@ view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline
 several instances share the index and the stored roots. Each replace or remove of one root is one Lua script, atomic and version-conditional, so two
 instances, or two views on the same plan, can write the same root without losing the newer result.
 Give each view its own `RedisRootStore` name. On Redis Cluster, all of one plan's index keys share a
-hash tag, so they live in one slot, on one shard.
+hash tag, so they live in one slot, on one shard. The replace and remove scripts update the
+`:rev:<entity>` keys of entities they read from the index at run time, keys they cannot declare up
+front; that works on Redis Cluster because those keys carry the same hash tag, but a
+Redis-compatible server or proxy that only lets a script touch its declared keys is not supported
+(see [Caching](caching.md#where-the-caches-live)).
 
 ## Performance
 

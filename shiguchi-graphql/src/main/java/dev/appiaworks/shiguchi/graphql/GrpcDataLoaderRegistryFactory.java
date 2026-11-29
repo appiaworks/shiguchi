@@ -185,6 +185,7 @@ public class GrpcDataLoaderRegistryFactory implements SchemaReloadListener {
             DataLoaderConfig.TypeCache cacheConfig =
                     GrpcBatchDataLoaderRegistrar.configFor(config.getCache(), typeName, registrar.typeNames());
             if (cacheConfig != null) {
+                openCache(typeName);
                 log.info(
                         "DataLoader for type {} caches entities across requests (ttl={}, maxSize={})",
                         typeName,
@@ -215,6 +216,32 @@ public class GrpcDataLoaderRegistryFactory implements SchemaReloadListener {
             log.info("Registered {} DataLoaders with Spring GraphQL BatchLoaderRegistry", added);
         }
         started = true;
+    }
+
+    /**
+     * Opens a cached type's cache now rather than on its first load, so a {@code SPRING} manager that
+     * lacks {@code shiguchi-<Type>} fails startup; a type a later service brings is logged instead, and
+     * its loads run uncached.
+     */
+    private void openCache(String typeName) {
+        try {
+            pipeline.openCache(typeName);
+        } catch (IllegalStateException e) {
+            if (!started) throw e;
+            log.error("DataLoader for type {} runs uncached: {}", typeName, e.getMessage());
+        }
+    }
+
+    /**
+     * Releases the caches of the types gone from the schema (a renamed type's old name), once every
+     * service has loaded: while one has not, a type missing now may be one it brings back.
+     */
+    synchronized void releaseGoneTypes() {
+        if (!pendingServices.get().isEmpty()) return;
+        Set<String> released = pipeline.releaseGoneTypes();
+        if (!released.isEmpty()) {
+            log.info("Released the DataLoader caches of types no longer in the schema: {}", released);
+        }
     }
 
     /**
@@ -272,13 +299,17 @@ public class GrpcDataLoaderRegistryFactory implements SchemaReloadListener {
         return new AtomicInteger();
     }
 
-    /** Rescans the routes and registers the batch-loaded types a newly loaded service brought. */
+    /**
+     * Rescans the routes, registers the batch-loaded types a newly loaded service brought, and
+     * releases the caches of the types gone from the schema.
+     */
     @Override
     public void onSchemaReloaded() {
         registrar.scan();
         // REST loaders are declared in YAML but only valid once their document has loaded
         pipeline.rescanRest();
         registerLoaders();
+        releaseGoneTypes();
     }
 
     /**

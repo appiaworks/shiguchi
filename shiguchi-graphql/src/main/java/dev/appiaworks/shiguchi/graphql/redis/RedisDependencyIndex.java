@@ -37,10 +37,15 @@ import reactor.core.publisher.Mono;
  * version-conditional; a batch sends its scripts concurrently. {@link #drop} scans and unlinks a
  * fingerprint's keys. A view's plans live under {@code <prefix>:{view:<name>}}: {@code :plans}, a
  * hash of each fingerprint to its registration order, and {@code :retired}, the set of the plans
- * migrated away from; {@link #registerFingerprint} is one Lua script over both. On Redis Cluster,
- * the {@code {<fp>}} hash tag puts all of one fingerprint's keys
- * in one slot, which the scripts need (they reach keys derived from the ones they are given), so one
- * plan's index lives on one shard.
+ * migrated away from; {@link #registerFingerprint} is one Lua script over both.
+ *
+ * <p>On Redis Cluster, the {@code {<fp>}} hash tag puts all of one fingerprint's keys in one slot, so
+ * one plan's index lives on one shard. The replace and remove scripts need that: besides the keys
+ * they declare, they touch the {@code :rev:<entity>} sets, whose names they build from a declared
+ * prefix ({@code ARGV[4]}) and from members read with {@code SMEMBERS} at run time, so they cannot
+ * declare them up front. Those keys carry the same hash tag as the declared ones, which Redis Cluster
+ * accepts. A Redis-compatible server or proxy that only lets a script touch the keys it declares is
+ * not supported. The register script declares every key it touches.
  */
 @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "1.0.0")
 public final class RedisDependencyIndex implements DependencyIndex {
@@ -58,7 +63,11 @@ public final class RedisDependencyIndex implements DependencyIndex {
             end
             """;
 
-    /** KEYS: deps, roots, ver, tomb. ARGV: rootId, version ('' = none), revive ('1'), rev prefix, members... */
+    /**
+     * KEYS: deps, roots, ver, tomb. ARGV: rootId, version ('' = none), revive ('1'), rev prefix, members...
+     * Also touches the undeclared {@code rev prefix .. member} keys (old members come from SMEMBERS); they
+     * share the declared keys' {@code {<fp>}} hash tag, so they are in the same Cluster slot.
+     */
     private static final RedisScript<Long> REPLACE = RedisScript.of(OLDER + """
             local root, v, revive, rev = ARGV[1], ARGV[2], ARGV[3] == '1', ARGV[4]
             local tomb = redis.call('GET', KEYS[4])
@@ -84,7 +93,11 @@ public final class RedisDependencyIndex implements DependencyIndex {
             return 1
             """, Long.class);
 
-    /** KEYS: deps, roots, ver, tomb. ARGV: rootId, version ('' = none), ttl millis, rev prefix. */
+    /**
+     * KEYS: deps, roots, ver, tomb. ARGV: rootId, version ('' = none), ttl millis, rev prefix. Also touches
+     * the undeclared {@code rev prefix .. member} keys of the members SMEMBERS returns; same hash tag, same
+     * slot.
+     */
     private static final RedisScript<Long> REMOVE = RedisScript.of(OLDER + """
             local root, v, ttl, rev = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
             local tomb = redis.call('GET', KEYS[4])
