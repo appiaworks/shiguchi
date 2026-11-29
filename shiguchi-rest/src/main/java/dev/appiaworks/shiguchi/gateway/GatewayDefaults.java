@@ -10,8 +10,10 @@ import dev.appiaworks.shiguchi.rest.DefaultGrpcStatusMapper;
 import dev.appiaworks.shiguchi.rest.GrpcStatusMapper;
 import dev.appiaworks.shiguchi.serde.GatewayJsonSettings;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Role;
 import org.springframework.validation.Validator;
 
 /**
@@ -34,8 +36,13 @@ public class GatewayDefaults {
      * this bean up by name; static so it exists before any properties are bound. Define your own
      * {@code configurationPropertiesValidator} and this one backs off — delegate to
      * {@link GatewayPropertiesValidator#validate(GatewayProperties)} from it to keep the checks.
+     *
+     * <p>Infrastructure role: Boot's binding post-processor creates it before the other
+     * post-processors exist, and it needs none of them; without the role Spring logs that it is
+     * "not eligible for getting processed by all BeanPostProcessors" at every startup.
      */
     @Bean
+    @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
     @ConditionalOnMissingBean(name = "configurationPropertiesValidator")
     public static Validator configurationPropertiesValidator() {
         return new GatewayPropertiesValidator();

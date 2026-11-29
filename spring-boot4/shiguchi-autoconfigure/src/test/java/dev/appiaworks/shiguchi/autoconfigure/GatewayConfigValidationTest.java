@@ -8,6 +8,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
 import org.springframework.cloud.gateway.route.InMemoryRouteDefinitionRepository;
@@ -116,6 +117,24 @@ class GatewayConfigValidationTest {
                     GatewayProperties props = context.getBean(GatewayProperties.class);
                     assertThat(props.getExposure().getExposeTags()).containsExactly("external", "partner");
                     assertThat(props.getServices().get(0).getExposeTags()).containsExactly("internal");
+                });
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN the gateway's validator WHEN the context starts SHOULD declare it as infrastructure, so Spring does not warn that it skips post-processors")
+    void given_gatewayValidator_when_contextStarts_should_haveInfrastructureRole() {
+        runner.withPropertyValues(
+                        "shiguchi.services[0].name=orders",
+                        "shiguchi.services[0].mode=PB_FILE",
+                        "shiguchi.services[0].pb-descriptor-path=/tmp/orders.pb",
+                        "shiguchi.services[0].discovery-name=orders")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBeanFactory()
+                                    .getBeanDefinition("configurationPropertiesValidator")
+                                    .getRole())
+                            .isEqualTo(BeanDefinition.ROLE_INFRASTRUCTURE);
                 });
     }
 }

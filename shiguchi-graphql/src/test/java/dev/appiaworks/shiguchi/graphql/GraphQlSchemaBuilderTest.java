@@ -12,6 +12,7 @@ import com.google.protobuf.Descriptors.FileDescriptor;
 import dev.appiaworks.protobuf.extras.ScalarSchema;
 import dev.appiaworks.protobuf.extras.serde.ProtoJsonMapping;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
+import dev.appiaworks.shiguchi.graphql.SdlFixture.Route;
 import dev.appiaworks.shiguchi.proto.FieldRule;
 import dev.appiaworks.shiguchi.proto.GraphQlProto;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
@@ -684,5 +685,105 @@ class GraphQlSchemaBuilderTest {
         assertThat(sdl).contains("characterIds:").contains("characters: [EveCharacter!]");
         // each field name appears once: the companion must not redeclare the id field
         assertThat(sdl.split("characterIds:", -1)).hasSize(2);
+    }
+
+    // -------------------------------------------------------------------------
+    // Relationship whose target type belongs to a service that has not loaded
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName(
+            "GIVEN resolves_type and resolves_many pointing at a type of a service not yet registered WHEN building SHOULD produce a valid schema without the companion fields or their relationships")
+    void given_relationshipTargetServiceNotRegistered_when_building_should_leaveCompanionFieldsOut() {
+        GrpcRouteRegistry routes = new GrpcRouteRegistry();
+        SdlFixture.register(
+                routes, SdlFixture.service("auth"), authService(), List.of(Route.query("GetViewer", "viewer")));
+
+        GraphQlSchemaBuilder builder = SdlFixture.builder(routes, new GatewayProperties());
+        String sdl = builder.getGeneratedSdl();
+
+        assertThat(sdl)
+                .contains("type AclViewerEntity {")
+                .contains("characterId:")
+                .contains("corpId:");
+        assertThat(sdl).doesNotContain("character: EveCharacter").doesNotContain("members: [EveCharacter!]");
+        assertThat(builder.getRelationships()).isEmpty();
+        assertValid(sdl);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a relationship left out because its target service was missing WHEN that service registers and the schema rebuilds SHOULD declare the companion fields and publish their relationships")
+    void given_relationshipTargetServiceRegisteredLater_when_rebuilding_should_restoreCompanionFields() {
+        GrpcRouteRegistry routes = new GrpcRouteRegistry();
+        SdlFixture.register(
+                routes, SdlFixture.service("auth"), authService(), List.of(Route.query("GetViewer", "viewer")));
+        GraphQlSchemaBuilder builder = SdlFixture.builder(routes, new GatewayProperties());
+        assertThat(builder.getRelationships()).isEmpty();
+
+        SdlFixture.register(
+                routes, SdlFixture.service("ref"), refService(), List.of(Route.query("GetCharacter", "character")));
+        builder.rebuild();
+        String sdl = builder.getGeneratedSdl();
+
+        assertThat(sdl).contains("character: EveCharacter").contains("members: [EveCharacter!]");
+        assertThat(builder.getRelationships())
+                .extracting(GraphQlSchemaBuilder.Relationship::fieldName)
+                .containsExactlyInAnyOrder("character", "members");
+        assertValid(sdl);
+    }
+
+    /** Parses {@code sdl} and has graphql-java check it, as the schema load does; throws on a missing type. */
+    private static void assertValid(String sdl) {
+        graphql.schema.idl.TypeDefinitionRegistry types = new graphql.schema.idl.SchemaParser().parse(sdl);
+        graphql.schema.GraphQLSchema schema =
+                graphql.schema.idl.UnExecutableSchemaGenerator.makeUnExecutableSchema(types);
+        assertThat(schema.getType("AclViewerEntity")).isNotNull();
+    }
+
+    /** The auth service: AclViewerEntity references EveCharacter by id (resolves_type) and lists them (resolves_many). */
+    private static FileDescriptor authService() {
+        FileDescriptorProto proto = FileDescriptorProto.newBuilder()
+                .setName("auth/v1/auth.proto")
+                .setSyntax("proto3")
+                .setPackage("auth.v1")
+                .addDependency("shiguchi/graphql.proto")
+                .addMessageType(SdlFixture.messageType(
+                        "AclViewerEntity",
+                        SdlFixture.withRule(
+                                SdlFixture.string("character_id", 1),
+                                FieldRule.newBuilder()
+                                        .addResolvesType("EveCharacter")
+                                        .build()),
+                        SdlFixture.withRule(
+                                SdlFixture.string("corp_id", 2),
+                                FieldRule.newBuilder()
+                                        .setResolvesMany(dev.appiaworks.shiguchi.proto.ResolvesMany.newBuilder()
+                                                .setType("EveCharacter")
+                                                .setField("members")
+                                                .setLoader("corp_id"))
+                                        .build())))
+                .addMessageType(SdlFixture.messageType("GetViewerRequest", SdlFixture.string("id", 1)))
+                .addService(SdlFixture.serviceProto(
+                        "AuthService",
+                        SdlFixture.method("GetViewer", ".auth.v1.GetViewerRequest", ".auth.v1.AclViewerEntity")))
+                .build();
+        return SdlFixture.build(proto, GraphQlProto.getDescriptor());
+    }
+
+    /** The ref service, owner of EveCharacter. */
+    private static FileDescriptor refService() {
+        FileDescriptorProto proto = FileDescriptorProto.newBuilder()
+                .setName("ref/v1/ref.proto")
+                .setSyntax("proto3")
+                .setPackage("ref.v1")
+                .addMessageType(SdlFixture.messageType(
+                        "EveCharacter", SdlFixture.string("id", 1), SdlFixture.string("corp_id", 2)))
+                .addMessageType(SdlFixture.messageType("GetCharacterRequest", SdlFixture.string("id", 1)))
+                .addService(SdlFixture.serviceProto(
+                        "RefService",
+                        SdlFixture.method("GetCharacter", ".ref.v1.GetCharacterRequest", ".ref.v1.EveCharacter")))
+                .build();
+        return SdlFixture.build(proto);
     }
 }
