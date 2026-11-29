@@ -237,5 +237,13 @@ original bytes and that a `Book` with no `author_id` is indexed with `author` nu
 call. JSON-mode tests cover a batch of maps (one malformed record dead-lettered) and a JSON author
 update.
 `OpenSearchDocumentSinkTest` checks the HTTP requests against a JDK HTTP server: per-item retries,
-409s, permanent rejections, a request that keeps failing, and the update-by-query conflict rerun and
-failure checks.
+409s, permanent rejections, a request that keeps failing, the refresh sent before an update by
+query, and the update-by-query conflict rerun and failure checks.
+
+`./gradlew -p samples sample-enrich-kafka-opensearch:integrationTest` runs the application against a
+real Kafka and a real OpenSearch in containers (Testcontainers, the images of `docker-compose.yml`),
+in both formats: books indexed with their author, a book with no author, a permanently failing author
+and an undecodable value dead-lettered with their original bytes and headers, and an author update
+rewriting a document indexed before it. It needs Docker or Podman (CONTRIBUTING.md, "Integration
+tests") and is not part of `check` or `build`; on CI it runs on demand (the *Integration tests*
+workflow, or the `run-integration` label on a PR). The first run pulls about 1 GB of images.

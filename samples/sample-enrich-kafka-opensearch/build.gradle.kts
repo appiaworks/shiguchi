@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     id("org.springframework.boot") version "4.1.2"
     id("io.spring.dependency-management") version "1.1.7"
@@ -50,6 +52,36 @@ protobuf {
 }
 
 tasks.withType<Test> { useJUnitPlatform() }
+
+// Real Kafka and OpenSearch in containers (Testcontainers), driven through the running application.
+// On demand only: `check` and `build` do not run it, so the normal build needs no Docker. Run it with
+//   ./gradlew -p samples sample-enrich-kafka-opensearch:integrationTest
+// against Docker or Podman (CONTRIBUTING.md, "Integration tests").
+testing {
+    suites {
+        register<JvmTestSuite>("integrationTest") {
+            useJUnitJupiter()
+            dependencies {
+                implementation(project())
+                implementation("org.springframework.boot:spring-boot-starter-test")
+                implementation("org.testcontainers:testcontainers-junit-jupiter")
+                implementation("org.testcontainers:testcontainers-kafka")
+            }
+            targets.all {
+                testTask.configure {
+                    description = "Runs the pipeline against Kafka and OpenSearch in containers (needs Docker or Podman)."
+                    // Containers start on first use; this keeps a stuck pull or broker from hanging the build.
+                    timeout = Duration.ofMinutes(15)
+                    testLogging { events("passed", "skipped", "failed") }
+                }
+            }
+        }
+    }
+}
+
+// The tests use the generated messages, the Kafka client and the gRPC backend directly, so they see
+// everything the application compiles against.
+configurations["integrationTestImplementation"].extendsFrom(configurations.implementation.get())
 
 // Two classes have a main method; the application is this one.
 springBoot { mainClass = "dev.appiaworks.shiguchi.sample.enrich.kafka.SampleEnrichKafkaApplication" }

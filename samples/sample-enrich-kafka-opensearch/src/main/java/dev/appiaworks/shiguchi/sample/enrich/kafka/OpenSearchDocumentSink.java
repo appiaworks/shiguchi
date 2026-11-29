@@ -145,9 +145,20 @@ public class OpenSearchDocumentSink implements DocumentSink {
      * the reply counts them as {@code version_conflicts}; those are updated by another run, up to
      * {@link #ATTEMPTS} runs in all. A reply with {@code failures} or {@code timed_out} throws, so the
      * author update is not committed and runs again.
+     *
+     * <p>The index is refreshed first. The query is a search, and a search sees a document only after
+     * the refresh that follows its bulk (every second by default), while {@code GET _doc} sees it at
+     * once. Without the refresh, a book bulk-indexed just before the update is acknowledged but not yet
+     * searchable, and the update misses it for good.
      */
     @Override
     public long updateByQuery(String depsTerm, String painlessScript, Map<String, Object> params) {
+        HttpResponse<String> refreshed = send(HttpRequest.newBuilder(uri("/" + index + "/_refresh"))
+                .POST(HttpRequest.BodyPublishers.noBody()));
+        if (refreshed.statusCode() / 100 != 2) {
+            throw new IllegalStateException("Refresh before update by query failed: " + refreshed.statusCode() + " "
+                    + refreshed.body());
+        }
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("query", Map.of("term", Map.of("deps", depsTerm)));
         request.put("script", Map.of("lang", "painless", "source", painlessScript, "params", params));
