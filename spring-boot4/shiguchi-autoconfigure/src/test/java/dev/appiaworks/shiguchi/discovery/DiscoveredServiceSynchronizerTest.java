@@ -126,9 +126,13 @@ class DiscoveredServiceSynchronizerTest {
         final DiscoveredServiceSynchronizer sync;
 
         Fixture() {
+            this(true);
+        }
+
+        Fixture(boolean withClient) {
             props.getDiscovery().getAutoRegister().setEnabled(true);
             DefaultListableBeanFactory bf = new DefaultListableBeanFactory();
-            bf.registerSingleton("client", client);
+            if (withClient) bf.registerSingleton("client", client);
             bf.registerSingleton("listener", (SchemaReloadListener) () -> reloads.add("reload"));
             bf.registerSingleton("rest", rest);
             try {
@@ -564,5 +568,99 @@ class DiscoveredServiceSynchronizerTest {
         assertThat(f.holder.definitions()).hasSize(1);
         assertThat(f.holder.definitions().get(0).getOpenapiUrl()).isEqualTo("http://10.0.0.2:8081/docs");
         assertThat(f.registry.contextByServiceName("billing")).isPresent();
+    }
+
+    // ---- startup services (GraphQlSchemaReadiness)
+
+    @Test
+    @DisplayName("GIVEN no sync yet WHEN asking what is pending SHOULD name the first registry sync")
+    void GIVEN_no_sync_yet_WHEN_pending_SHOULD_name_first_sync() {
+        Fixture f = new Fixture();
+
+        assertThat(f.sync.pending()).containsExactly(DiscoveredServiceSynchronizer.FIRST_SYNC);
+    }
+
+    @Test
+    @DisplayName("GIVEN no DiscoveryClient WHEN asking what is pending SHOULD wait for nothing")
+    void GIVEN_no_discovery_client_WHEN_pending_SHOULD_be_empty() {
+        Fixture f = new Fixture(false);
+
+        assertThat(f.sync.pending()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN a first sync that routes nothing WHEN it ends SHOULD wait for nothing and tell listeners")
+    void GIVEN_empty_first_sync_WHEN_it_ends_SHOULD_settle_and_notify() {
+        Fixture f = new Fixture();
+        AtomicInteger calls = new AtomicInteger();
+        f.sync.addListener(calls::incrementAndGet);
+        f.client.put("plain", Map.of("grpc-port", "9090"));
+
+        f.sync.sync();
+
+        assertThat(f.sync.pending()).isEmpty();
+        assertThat(calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a startup service that fails to load WHEN asking what is pending SHOULD name it until a later sync loads it")
+    void GIVEN_failed_startup_service_WHEN_pending_SHOULD_name_it_until_loaded() {
+        Fixture f = new Fixture();
+        f.loader.failing.add("orders");
+        f.client.put("orders", optedIn());
+        f.client.put("billing", optedIn());
+
+        f.sync.sync();
+
+        assertThat(f.sync.pending()).containsExactly("orders");
+
+        f.loader.failing.clear();
+        f.sync.sync();
+
+        assertThat(f.sync.pending()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN a startup service the registry drops WHEN syncing SHOULD stop waiting for it")
+    void GIVEN_startup_service_dropped_WHEN_sync_SHOULD_stop_waiting() {
+        Fixture f = new Fixture();
+        f.loader.failing.add("orders");
+        f.client.put("orders", optedIn());
+        f.sync.sync();
+
+        f.client.services.remove("orders");
+        f.sync.sync();
+
+        assertThat(f.sync.pending()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN a service first listed after the first sync WHEN asking what is pending SHOULD not wait for it")
+    void GIVEN_late_service_WHEN_pending_SHOULD_not_wait_for_it() {
+        Fixture f = new Fixture();
+        f.sync.sync();
+        f.loader.failing.add("late");
+        f.client.put("late", optedIn());
+
+        f.sync.sync();
+
+        assertThat(f.sync.pending()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN the first registry listing fails WHEN asking what is pending SHOULD still name the first sync")
+    void GIVEN_failed_first_listing_WHEN_pending_SHOULD_keep_first_sync() {
+        Fixture f = new Fixture();
+        f.client.failListing = true;
+
+        f.sync.sync();
+
+        assertThat(f.sync.pending()).containsExactly(DiscoveredServiceSynchronizer.FIRST_SYNC);
+
+        f.client.failListing = false;
+        f.sync.sync();
+
+        assertThat(f.sync.pending()).isEmpty();
     }
 }

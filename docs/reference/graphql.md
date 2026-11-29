@@ -351,7 +351,7 @@ none`). See the [enrichment guide](../guides/enrichment.md).
 | Type | Role |
 | --- | --- |
 | `Enricher` | `plan(type)`, `fromSelection(type, "{ ... }")`, `enrich(plan, items[, metadata])` returning `Mono<EnrichResult>` |
-| `GraphQlSchemaReadiness` | bean whenever GraphQL is on, with or without a web server: `ready()` (`Mono<Void>`, completes once every service under `shiguchi.services` has loaded and the schema has been rebuilt with it; never errors), `await(timeout)` (blocks; `IllegalStateException` naming the pending services on timeout), `isReady()`, `pending()`. Latched once ready; ready at once with no configured service; discovery auto-registered services are not counted. See [Waiting for the schema](../guides/enrichment.md#waiting-for-the-schema) |
+| `GraphQlSchemaReadiness` | bean whenever GraphQL is on, with or without a web server: `ready()` (`Mono<Void>`, completes once every service under `shiguchi.services`, and with discovery auto-registration every service the first registry sync routes, has loaded and the schema has been rebuilt with it; never errors), `await(timeout)` (blocks; `IllegalStateException` naming the pending services on timeout), `isReady()`, `pending()`. `pending()` names `discovery (first registry sync)` until that sync has run. Latched once ready; ready at once with nothing to wait for. See [Waiting for the schema](../guides/enrichment.md#waiting-for-the-schema) |
 | `EnrichmentPlan` | immutable plan: `select`, `selectAll`, `join`, `joinWith`, `onMissingKey(SKIP\|FAIL)`, `maxBatch`, `trackDependencies` |
 | `EnrichResult` | `items()` in input order, `failures()` by input index, `dependencies()` by input index (`EntityRef` set) |
 | `EnrichmentException` | one failure: join `path()`, `key()`, cause |

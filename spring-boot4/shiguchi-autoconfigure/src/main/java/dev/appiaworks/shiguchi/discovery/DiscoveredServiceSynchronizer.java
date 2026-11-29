@@ -14,6 +14,7 @@ import dev.appiaworks.shiguchi.routing.SchemaReloadListener;
 import dev.appiaworks.shiguchi.routing.SchemaReloadListeners;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import dev.appiaworks.shiguchi.routing.ServiceLoadStatus;
+import dev.appiaworks.shiguchi.routing.StartupServiceSource;
 import jakarta.annotation.PreDestroy;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -28,6 +29,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -54,6 +56,10 @@ import org.springframework.stereotype.Component;
  * {@link ServiceLoadStatus} and retried on the next sync. The first sync runs after the application
  * is ready.
  *
+ * <p>As a {@link StartupServiceSource}, it makes code that waits for the schema (such as {@code
+ * GraphQlSchemaReadiness}) wait for the first sync and for the services that sync routes. With no
+ * {@link DiscoveryClient} there is no sync, and nothing to wait for.
+ *
  * <p>A service is gRPC when an opted-in instance has {@code type=grpc} or, with no type, a
  * {@code grpc-port}; it is REST when it has {@code type=rest} or, with no type and no
  * {@code grpc-port}, an {@code openapi-url}/{@code openapi-path}. A service that is both is routed
@@ -66,7 +72,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @ConditionalOnProperty(prefix = "shiguchi.discovery.auto-register", name = "enabled", havingValue = "true")
-public class DiscoveredServiceSynchronizer {
+public class DiscoveredServiceSynchronizer implements StartupServiceSource {
 
     private static final Logger log = LoggerFactory.getLogger(DiscoveredServiceSynchronizer.class);
 
@@ -98,7 +104,16 @@ public class DiscoveredServiceSynchronizer {
     private final ObjectProvider<SchemaReloadListener> reloadListeners;
     private final ObjectProvider<GrpcProxyHandlerRegistry> proxyHandlers;
 
+    /** What {@link #pending()} names until the first sync has listed the registry. */
+    static final String FIRST_SYNC = "discovery (first registry sync)";
+
     private final Map<String, Tracked> tracked = new HashMap<>();
+    private final List<Runnable> startupListeners = new CopyOnWriteArrayList<>();
+    /** What the first completed sync routed; null until a sync has listed the registry. */
+    private volatile Set<String> startupServices;
+    /** What the last completed sync routed (or tried to). */
+    private volatile Set<String> routedLastSync = Set.of();
+
     private final Set<String> warnedMixed = new HashSet<>();
     private volatile Map<String, Seen> lastSeen = Map.of();
     private volatile ScheduledExecutorService executor;
@@ -148,6 +163,39 @@ public class DiscoveredServiceSynchronizer {
         if (e != null) e.shutdownNow();
     }
 
+    /**
+     * Before the first sync has listed the registry, {@link #FIRST_SYNC}; then the services that sync
+     * routed which are not loaded, as long as the registry still exposes them. Empty without a
+     * {@link DiscoveryClient}.
+     */
+    @Override
+    public List<String> pending() {
+        if (discoveryClient.getIfAvailable() == null) return List.of();
+        Set<String> startup = startupServices;
+        if (startup == null) return List.of(FIRST_SYNC);
+        Set<String> current = routedLastSync;
+        return startup.stream()
+                .filter(current::contains)
+                .filter(id -> registry.contextByServiceName(id).isEmpty())
+                .sorted()
+                .toList();
+    }
+
+    @Override
+    public void addListener(Runnable listener) {
+        startupListeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    private void notifyStartupListeners() {
+        for (Runnable listener : startupListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                log.debug("Startup service listener failed", e);
+            }
+        }
+    }
+
     /** What the last sync saw, by service id (for the actuator endpoint). */
     public Map<String, Seen> seen() {
         return lastSeen;
@@ -188,6 +236,7 @@ public class DiscoveredServiceSynchronizer {
         String prefix = cfg.getMetadataPrefix();
         Map<String, Seen> seen = new TreeMap<>();
         Set<String> present = new HashSet<>();
+        Set<String> routedThisSync = new HashSet<>();
         boolean changed = false;
 
         for (String id : ids == null ? List.<String>of() : ids) {
@@ -255,6 +304,7 @@ public class DiscoveredServiceSynchronizer {
             }
 
             present.add(id);
+            routedThisSync.add(id);
             Tracked existing = tracked.get(id);
             boolean routed =
                     existing != null && registry.contextByServiceName(id).isPresent();
@@ -302,8 +352,12 @@ public class DiscoveredServiceSynchronizer {
             }
         }
         lastSeen = seen;
+        routedLastSync = Set.copyOf(routedThisSync);
+        if (startupServices == null) startupServices = Set.copyOf(routedThisSync);
         if (changed)
             SchemaReloadListeners.notifyAll(reloadListeners.orderedStream().toList(), log);
+        // After the reload: the schema has the services this sync installed.
+        notifyStartupListeners();
     }
 
     /** Builds the new context first, so a failed rebuild leaves the old routes in place. */

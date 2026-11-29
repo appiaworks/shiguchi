@@ -288,13 +288,17 @@ EnrichmentPlan plan = context.getBean(Enricher.class).plan("Order").select("id")
 - `await(timeout)` blocks until the schema is ready. When the timeout passes first, it throws
   `IllegalStateException` naming the services that have not loaded. `ready()` is the non-blocking
   form, a `Mono<Void>` that completes once and never errors, so give it a timeout. Use `isReady()` to
-  check without waiting, and `pending()` to list the configured services not loaded right now.
+  check without waiting, and `pending()` to list the services not loaded right now.
 - Ready means every service under `shiguchi.services` has loaded and the schema has been rebuilt
   with it, batch loaders included. A plan built once `await` returns can join through all of them.
-  With no service configured, the schema is ready at once. `STATIC` and `PB_FILE` services load
+  With nothing to wait for, the schema is ready at once. `STATIC` and `PB_FILE` services load
   while the context starts, so with only those it is already ready when `run` returns.
-- Services that discovery auto-registration adds are not waited for, since how many there will be is
-  not known up front.
+- With [discovery auto-registration](service-discovery.md#registering-services-from-the-registry)
+  on, it also waits for the first registry sync, which runs once the application is ready, and then
+  for every service that sync routes. Until that sync has listed the registry, `pending()` names
+  `discovery (first registry sync)`; if the listing fails, it keeps waiting. A service the registry
+  lists only later is not waited for, and one the registry drops before it loads stops being waited
+  for.
 - Readiness is latched: once ready, it stays ready. A backend lost later shows up as failed loads,
   on the `shiguchi` health indicator and on the readiness probe, not here. The probe is for traffic
   routing and changes both ways; this API is for code that starts once and must not start early,
