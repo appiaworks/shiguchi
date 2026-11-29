@@ -106,6 +106,10 @@ public class GraphQlSchemaBuilder {
     private String currentService = "";
     /** Collisions and prefix conflicts already logged, so a rebuild does not repeat the WARN. */
     private final Set<String> warnedTypeNames = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Left-out fields already logged at INFO while services were pending; WARNed if still missing once none is. */
+    private final Set<String> leftOutWhilePending = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** The services still loading, which decides whether a left-out field is expected (INFO) or not (WARN). */
+    private volatile java.util.function.Supplier<List<String>> pendingServices = List::of;
 
     public GraphQlSchemaBuilder(
             GrpcRouteRegistry registry,
@@ -145,6 +149,23 @@ public class GraphQlSchemaBuilder {
     /** The type names of the current schema, for readers that turn a configured name into a GraphQL one. */
     GraphQlTypeNames typeNames() {
         return typeNames;
+    }
+
+    /**
+     * Where to ask which services are still loading. Looked up lazily, and only when a field has to
+     * be left out, so the readiness bean is not forced into existence during this bean's own build.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setReadiness(org.springframework.beans.factory.ObjectProvider<GraphQlSchemaReadiness> readiness) {
+        setPendingServices(() -> {
+            GraphQlSchemaReadiness r = readiness.getIfAvailable();
+            return r == null ? List.of() : r.pending();
+        });
+    }
+
+    /** The services still loading, for tests and callers wiring the builder by hand. */
+    void setPendingServices(java.util.function.Supplier<List<String>> pendingServices) {
+        this.pendingServices = Objects.requireNonNull(pendingServices, "pendingServices");
     }
 
     /** Beans that add fields of their own (the push module's subscription fields); optional. */
@@ -1008,15 +1029,24 @@ public class GraphQlSchemaBuilder {
      * Takes out each companion field whose target type the schema lacks, once every type is known
      * (a target can be emitted after the field that points at it). The owning service may not have
      * loaded yet: the field would make the schema invalid, so it is left out, with its relationship,
-     * until a rebuild finds the type. Logged once per field until it resolves again.
+     * until a rebuild finds the type.
+     *
+     * <p>One line per build lists the fields newly left out, grouped by missing type. While services
+     * are still pending (startup, a backend being retried) it is INFO: the types are expected to
+     * arrive. With nothing pending it is WARN, as the type is not coming; a field first logged at
+     * INFO is logged again at WARN if it is still missing once nothing is pending.
      */
     private void dropUnresolvedCompanions(Map<String, String> typeDefs) {
+        Map<String, List<String>> newlyLeftOut = new LinkedHashMap<>();
+        List<String> newKeys = new ArrayList<>();
+        List<String> pending = null;
         for (Companion companion : collectingCompanions) {
             Relationship rel = companion.rel();
             String key = "unresolved-relationship|" + companion.typeName() + "." + rel.fieldName() + "|"
                     + rel.resolvedType();
             if (typeDefs.containsKey(rel.resolvedType())) {
                 warnedTypeNames.remove(key);
+                leftOutWhilePending.remove(key);
                 continue;
             }
             String def = typeDefs.get(companion.typeName());
@@ -1029,16 +1059,49 @@ public class GraphQlSchemaBuilder {
                 }
             }
             collectingRelationships.removeIf(r -> r == rel);
-            if (warnedTypeNames.add(key)) {
-                log.warn(
-                        "GraphQL field {}.{} left out: its type '{}' is not in the schema. The service that owns"
-                                + " '{}' may not have loaded yet; the field returns on the next schema rebuild once"
-                                + " it has",
-                        companion.typeName(),
-                        rel.fieldName(),
-                        rel.resolvedType(),
-                        rel.resolvedType());
-            }
+            if (warnedTypeNames.contains(key)) continue;
+            if (pending == null) pending = pendingServices();
+            if (!pending.isEmpty() && leftOutWhilePending.contains(key)) continue;
+            newKeys.add(key);
+            newlyLeftOut
+                    .computeIfAbsent(rel.resolvedType(), t -> new ArrayList<>())
+                    .add(companion.typeName() + "." + rel.fieldName());
+        }
+        if (newlyLeftOut.isEmpty()) return;
+        int count = newKeys.size();
+        StringBuilder byType = new StringBuilder();
+        newlyLeftOut.forEach((type, fields) -> {
+            if (!byType.isEmpty()) byType.append("; ");
+            byType.append(type).append(" (").append(String.join(", ", fields)).append(')');
+        });
+        if (pending.isEmpty()) {
+            warnedTypeNames.addAll(newKeys);
+            leftOutWhilePending.removeAll(newKeys);
+            log.warn(
+                    "GraphQL left out {} field(s) whose type is not in the schema, and no service is still"
+                            + " loading: {}. Check that the services owning these types are configured; each"
+                            + " field returns on the next schema rebuild that has its type",
+                    count,
+                    byType);
+        } else {
+            leftOutWhilePending.addAll(newKeys);
+            log.info(
+                    "GraphQL left out {} field(s) whose type is not in the schema yet, while waiting for {}: {}."
+                            + " Each field returns on the schema rebuild after its type's service loads",
+                    count,
+                    pending,
+                    byType);
+        }
+    }
+
+    /** What is still loading, from {@link GraphQlSchemaReadiness}; empty without one or if it cannot be asked. */
+    private List<String> pendingServices() {
+        try {
+            List<String> pending = pendingServices.get();
+            return pending == null ? List.of() : pending;
+        } catch (RuntimeException e) {
+            log.debug("Could not tell which services are still loading", e);
+            return List.of();
         }
     }
 

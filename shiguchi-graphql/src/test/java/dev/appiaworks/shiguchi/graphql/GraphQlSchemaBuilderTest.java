@@ -2,6 +2,10 @@ package dev.appiaworks.shiguchi.graphql;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Type;
@@ -27,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 /**
  * BDD-style unit tests for SDL companion-resolver field emission in GraphQlSchemaBuilder.
@@ -731,6 +736,95 @@ class GraphQlSchemaBuilderTest {
                 .extracting(GraphQlSchemaBuilder.Relationship::fieldName)
                 .containsExactlyInAnyOrder("character", "members");
         assertValid(sdl);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN relationship fields whose target service is still loading WHEN building SHOULD log one INFO line listing them and the pending service, and no WARN")
+    void GIVEN_targetServiceStillLoading_WHEN_building_SHOULD_logOneInfoSummary() {
+        GrpcRouteRegistry routes = new GrpcRouteRegistry();
+        SdlFixture.register(
+                routes, SdlFixture.service("auth"), authService(), List.of(Route.query("GetViewer", "viewer")));
+        GraphQlSchemaBuilder builder = unbuilt(routes);
+        builder.setPendingServices(() -> List.of("ref"));
+
+        List<ILoggingEvent> events = captureBuilderLogs(builder::build);
+
+        List<ILoggingEvent> leftOut = leftOutLines(events);
+        assertThat(leftOut).hasSize(1);
+        assertThat(leftOut.get(0).getLevel()).isEqualTo(Level.INFO);
+        assertThat(leftOut.get(0).getFormattedMessage())
+                .contains("2 field(s)")
+                .contains("[ref]")
+                .contains("EveCharacter (AclViewerEntity.character, AclViewerEntity.members)");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN relationship fields whose target type is missing and no service is loading WHEN building SHOULD log one WARN line listing them")
+    void GIVEN_targetMissingAndNothingPending_WHEN_building_SHOULD_logOneWarnSummary() {
+        GrpcRouteRegistry routes = new GrpcRouteRegistry();
+        SdlFixture.register(
+                routes, SdlFixture.service("auth"), authService(), List.of(Route.query("GetViewer", "viewer")));
+        GraphQlSchemaBuilder builder = unbuilt(routes);
+
+        List<ILoggingEvent> events = captureBuilderLogs(builder::build);
+
+        List<ILoggingEvent> leftOut = leftOutLines(events);
+        assertThat(leftOut).hasSize(1);
+        assertThat(leftOut.get(0).getLevel()).isEqualTo(Level.WARN);
+        assertThat(leftOut.get(0).getFormattedMessage())
+                .contains("2 field(s)")
+                .contains("EveCharacter (AclViewerEntity.character, AclViewerEntity.members)");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN fields left out while a service was loading WHEN rebuilt while still loading, then after loading ends without the type SHOULD stay silent, then WARN once")
+    void GIVEN_fieldsLeftOutWhilePending_WHEN_pendingEndsWithoutType_SHOULD_warnOnce() {
+        GrpcRouteRegistry routes = new GrpcRouteRegistry();
+        SdlFixture.register(
+                routes, SdlFixture.service("auth"), authService(), List.of(Route.query("GetViewer", "viewer")));
+        GraphQlSchemaBuilder builder = unbuilt(routes);
+        List<String> pending = new java.util.ArrayList<>(List.of("ref"));
+        builder.setPendingServices(() -> List.copyOf(pending));
+        builder.build();
+
+        List<ILoggingEvent> stillPending = captureBuilderLogs(builder::rebuild);
+        pending.clear();
+        List<ILoggingEvent> ended = captureBuilderLogs(builder::rebuild);
+        List<ILoggingEvent> again = captureBuilderLogs(builder::rebuild);
+
+        assertThat(leftOutLines(stillPending)).isEmpty();
+        assertThat(leftOutLines(ended))
+                .singleElement()
+                .extracting(ILoggingEvent::getLevel)
+                .isEqualTo(Level.WARN);
+        assertThat(leftOutLines(again)).isEmpty();
+    }
+
+    private static GraphQlSchemaBuilder unbuilt(GrpcRouteRegistry routes) {
+        return new GraphQlSchemaBuilder(
+                routes, new RelayConnectionTransformer(), new GraphQlPaginationArgInjector(), new GatewayProperties());
+    }
+
+    private static List<ILoggingEvent> captureBuilderLogs(Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(GraphQlSchemaBuilder.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+        }
+        return appender.list;
+    }
+
+    private static List<ILoggingEvent> leftOutLines(List<ILoggingEvent> events) {
+        return events.stream()
+                .filter(e -> e.getFormattedMessage().startsWith("GraphQL left out"))
+                .toList();
     }
 
     /** Parses {@code sdl} and has graphql-java check it, as the schema load does; throws on a missing type. */
