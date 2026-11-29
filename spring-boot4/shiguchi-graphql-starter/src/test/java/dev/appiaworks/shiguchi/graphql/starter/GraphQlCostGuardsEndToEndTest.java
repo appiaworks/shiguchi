@@ -40,7 +40,12 @@ import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
+import org.springframework.graphql.ExecutionGraphQlResponse;
+import org.springframework.graphql.ExecutionGraphQlService;
+import org.springframework.graphql.support.DefaultExecutionGraphQlRequest;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -94,6 +99,9 @@ class GraphQlCostGuardsEndToEndTest {
 
     @Autowired
     private Environment environment;
+
+    @Autowired
+    private ExecutionGraphQlService service;
 
     @BeforeEach
     void bindClient() {
@@ -179,6 +187,35 @@ class GraphQlCostGuardsEndToEndTest {
                         .getNumberValue())
                 .isPositive();
         assertThat(BACKEND_CALLS.get()).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("GIVEN the ExecutionGraphQlService bean WHEN a principal runs queries in-process SHOULD be priced"
+            + " and charged once each, then get RATE_LIMITED with no backend call")
+    void given_inProcessCaller_when_budgetSpent_should_beRateLimited() {
+        // HTTP queries reach this same bean; the budget test above allows exactly 4 of cost 3 through it,
+        // so an HTTP query is not charged a second time here.
+        assertThat(service.getClass().getSimpleName()).isEqualTo("InProcessExecutionGraphQlService");
+        for (int i = 0; i < 4; i++) {
+            ExecutionGraphQlResponse response = runInProcess("carol");
+            assertThat(response.getErrors()).isEmpty();
+            assertThat(response.getExtensions()).containsEntry("cost", 3);
+        }
+        assertThat(BACKEND_CALLS.get()).isEqualTo(4);
+
+        ExecutionGraphQlResponse refused = runInProcess("carol");
+
+        assertThat(refused.getErrors()).hasSize(1);
+        assertThat(refused.getErrors().get(0).getExtensions()).containsKey("retryAfter");
+        assertThat(refused.getErrors().get(0).getErrorType().toString()).isEqualTo("RATE_LIMITED");
+        assertThat(BACKEND_CALLS.get()).isEqualTo(4);
+    }
+
+    private ExecutionGraphQlResponse runInProcess(String user) {
+        return service.execute(new DefaultExecutionGraphQlRequest(ITEM_QUERY, null, Map.of(), Map.of(), "1", null))
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        UsernamePasswordAuthenticationToken.authenticated(user, "x", java.util.List.of())))
+                .block(Duration.ofSeconds(30));
     }
 
     @Test

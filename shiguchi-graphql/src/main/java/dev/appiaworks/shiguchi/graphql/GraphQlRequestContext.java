@@ -37,6 +37,33 @@ final class GraphQlRequestContext {
         }
     }
 
+    /**
+     * Saves the Reactor context of an operation run in-process, through {@code ExecutionGraphQlService}
+     * rather than over HTTP, and marks the operation in-process. No exchange is saved: an in-process
+     * call is made as the caller, even when the caller is itself serving an HTTP request.
+     */
+    static void saveInProcess(GraphQLContext graphQlContext, ContextView view) {
+        graphQlContext.put(KEY, view);
+        graphQlContext.put(GraphQlCallerContext.IN_PROCESS, Boolean.TRUE);
+    }
+
+    /** Whether the operation was run in-process: see {@link #saveInProcess}. */
+    static boolean inProcess(GraphQLContext graphQlContext) {
+        return graphQlContext != null && Boolean.TRUE.equals(graphQlContext.get(GraphQlCallerContext.IN_PROCESS));
+    }
+
+    /**
+     * The value under {@code key} in the GraphQL context, else in the saved Reactor context;
+     * {@code null} when neither holds one.
+     */
+    static Object get(GraphQLContext graphQlContext, String key) {
+        if (graphQlContext == null) return null;
+        Object value = graphQlContext.get(key);
+        if (value != null) return value;
+        ContextView saved = saved(graphQlContext);
+        return saved == null ? null : saved.getOrDefault(key, null);
+    }
+
     /** The publisher run inside the saved request context; unchanged when none was saved. */
     static <T> Mono<T> within(GraphQLContext graphQlContext, Mono<T> publisher) {
         ContextView saved = saved(graphQlContext);

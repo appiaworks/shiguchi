@@ -184,6 +184,13 @@ status stays 200 as GraphQL over HTTP expects. The budget is a bucket that refil
 `per-minute` points per minute; it lives in memory, or in Redis (shared by every gateway
 instance) when `shiguchi.rate-limit.backend` is `REDIS`.
 
+An operation your own code runs in-process, through the `ExecutionGraphQlService` bean, gets the
+same limits: `max-depth`, `max-complexity`, the budget and `report-cost`. With no client IP, its
+budget is the authenticated principal's: an anonymous caller is not charged, nor is anyone when
+`shiguchi.rate-limit.key` is `IP`. A refusal has `extensions.retryAfter` but no header, since there
+is no HTTP response. An operation that arrives over HTTP or WebSocket reaches that bean too, after
+the limits ran on it, and is not priced or charged a second time.
+
 ## Introspection and batched requests
 
 `shiguchi.graphql.introspection` is `ENABLED` (default), `AUTHENTICATED` or `DISABLED`, decided per

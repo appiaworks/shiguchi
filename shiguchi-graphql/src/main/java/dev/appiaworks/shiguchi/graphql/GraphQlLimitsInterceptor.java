@@ -12,8 +12,11 @@ import graphql.GraphqlErrorBuilder;
 import graphql.schema.GraphQLSchema;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Function;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.Ordered;
+import org.springframework.graphql.ExecutionGraphQlRequest;
+import org.springframework.graphql.ExecutionGraphQlResponse;
 import org.springframework.graphql.execution.GraphQlSource;
 import org.springframework.graphql.server.WebGraphQlInterceptor;
 import org.springframework.graphql.server.WebGraphQlRequest;
@@ -30,6 +33,10 @@ import reactor.core.publisher.Mono;
  * carries classification {@code RATE_LIMITED}, {@code extensions.retryAfter} and a
  * {@code Retry-After} header. With {@code report-cost} the cost is returned in
  * {@code extensions.cost}.
+ *
+ * <p>An operation run in-process through the {@code ExecutionGraphQlService} bean gets the same
+ * limits, applied by the service wrapper rather than as an interceptor; there the budget is the
+ * principal's, and a refusal has no {@code Retry-After} header.
  */
 @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "0.20.0")
 public class GraphQlLimitsInterceptor implements WebGraphQlInterceptor, Ordered {
@@ -65,44 +72,98 @@ public class GraphQlLimitsInterceptor implements WebGraphQlInterceptor, Ordered 
 
     @Override
     public Mono<WebGraphQlResponse> intercept(WebGraphQlRequest request, Chain chain) {
-        if (!StringUtils.hasText(request.getDocument())) {
-            return chain.next(request);
-        }
-        GraphQlSource graphQlSource = source.getIfAvailable();
-        if (graphQlSource == null) {
-            return chain.next(request);
-        }
-        GraphQLSchema schema = graphQlSource.schema();
-        Integer cost =
-                calculator.calculate(schema, request.getDocument(), request.getOperationName(), request.getVariables());
+        Integer cost = cost(request);
         if (cost == null) {
             return chain.next(request);
         }
-        int max = limits.getMaxComplexity();
-        if (max > 0 && cost > max) {
-            GraphQLError error = GraphqlErrorBuilder.newError()
-                    .message("maximum query complexity exceeded " + cost + " > " + max)
-                    .errorType(ErrorType.ValidationError)
-                    .build();
-            return Mono.just(refused(request, error));
+        GraphQLError tooComplex = tooComplex(cost);
+        if (tooComplex != null) {
+            return Mono.just(refused(request, tooComplex));
         }
         Mono<Decision> decision = budget == null ? Mono.just(Decision.allow(0)) : budget.charge(request, cost);
         return decision.flatMap(d -> {
             if (!d.allowed()) {
-                GraphQLError error = GraphqlErrorBuilder.newError()
-                        .message("query cost budget exhausted: retry in " + d.retryAfterSeconds() + " s")
-                        .errorType(Classification.RATE_LIMITED)
-                        .extensions(Map.of("retryAfter", d.retryAfterSeconds()))
-                        .build();
-                WebGraphQlResponse response = refused(request, error);
+                WebGraphQlResponse response = refused(request, exhausted(d));
                 response.getResponseHeaders().set("Retry-After", Long.toString(d.retryAfterSeconds()));
                 return Mono.just(response);
             }
-            request.configureExecutionInput((input, builder) ->
-                    builder.graphQLContext(c -> c.put(COST_KEY, cost)).build());
+            putCost(request, cost);
             Mono<WebGraphQlResponse> next = chain.next(request);
             return limits.isReportCost() ? next.map(response -> withCost(response, cost)) : next;
         });
+    }
+
+    /**
+     * Applies the same limits to an operation run in-process, which no {@link WebGraphQlInterceptor}
+     * sees. The budget is charged to the authenticated principal (there is no client IP), and a
+     * refusal carries {@code extensions.retryAfter} but no header.
+     */
+    Mono<ExecutionGraphQlResponse> executeInProcess(
+            ExecutionGraphQlRequest request, Function<ExecutionGraphQlRequest, Mono<ExecutionGraphQlResponse>> next) {
+        Integer cost = cost(request);
+        if (cost == null) {
+            return next.apply(request);
+        }
+        GraphQLError tooComplex = tooComplex(cost);
+        if (tooComplex != null) {
+            return Mono.just(refusedInProcess(request, tooComplex));
+        }
+        Mono<Decision> decision = budget == null ? Mono.just(Decision.allow(0)) : budget.charge(cost);
+        return decision.flatMap(d -> {
+            if (!d.allowed()) {
+                return Mono.just(refusedInProcess(request, exhausted(d)));
+            }
+            putCost(request, cost);
+            Mono<ExecutionGraphQlResponse> response = next.apply(request);
+            return limits.isReportCost() ? response.map(r -> withCost(r, cost)) : response;
+        });
+    }
+
+    private Integer cost(ExecutionGraphQlRequest request) {
+        if (!StringUtils.hasText(request.getDocument())) {
+            return null;
+        }
+        GraphQlSource graphQlSource = source.getIfAvailable();
+        if (graphQlSource == null) {
+            return null;
+        }
+        GraphQLSchema schema = graphQlSource.schema();
+        return calculator.calculate(schema, request.getDocument(), request.getOperationName(), request.getVariables());
+    }
+
+    private GraphQLError tooComplex(int cost) {
+        int max = limits.getMaxComplexity();
+        if (max > 0 && cost > max) {
+            return GraphqlErrorBuilder.newError()
+                    .message("maximum query complexity exceeded " + cost + " > " + max)
+                    .errorType(ErrorType.ValidationError)
+                    .build();
+        }
+        return null;
+    }
+
+    private static GraphQLError exhausted(Decision d) {
+        return GraphqlErrorBuilder.newError()
+                .message("query cost budget exhausted: retry in " + d.retryAfterSeconds() + " s")
+                .errorType(Classification.RATE_LIMITED)
+                .extensions(Map.of("retryAfter", d.retryAfterSeconds()))
+                .build();
+    }
+
+    private static void putCost(ExecutionGraphQlRequest request, int cost) {
+        request.configureExecutionInput((input, builder) ->
+                builder.graphQLContext(c -> c.put(COST_KEY, cost)).build());
+    }
+
+    private static ExecutionGraphQlResponse withCost(ExecutionGraphQlResponse response, int cost) {
+        ExecutionResult result = response.getExecutionResult().transform(builder -> builder.addExtension("cost", cost));
+        return new DefaultExecutionGraphQlResponse(response.getExecutionInput(), result);
+    }
+
+    private static ExecutionGraphQlResponse refusedInProcess(ExecutionGraphQlRequest request, GraphQLError error) {
+        ExecutionResult result =
+                ExecutionResultImpl.newExecutionResult().addError(error).build();
+        return new DefaultExecutionGraphQlResponse(request.toExecutionInput(), result);
     }
 
     private static WebGraphQlResponse withCost(WebGraphQlResponse response, int cost) {

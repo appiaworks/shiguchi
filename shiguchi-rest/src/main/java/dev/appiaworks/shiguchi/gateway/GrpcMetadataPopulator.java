@@ -6,6 +6,8 @@ import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import io.grpc.Metadata;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -73,6 +75,9 @@ public class GrpcMetadataPopulator {
 
     /** Null when no {@link UpstreamCredentialSource} bean exists. */
     private final UpstreamCredentialSource credentialSource;
+
+    /** Whether the source's refusal to answer without a request was logged. */
+    private final AtomicBoolean warnedNoRequest = new AtomicBoolean();
 
     /**
      * Whether a metadata key is one of the tracing headers, which differ on every request and say
@@ -225,5 +230,117 @@ public class GrpcMetadataPopulator {
             }
         }
         return metadata;
+    }
+
+    /**
+     * Builds metadata for a call made without an HTTP request, such as a GraphQL operation run
+     * in-process through Spring's {@code ExecutionGraphQlService}. The rules match
+     * {@link #build(ServerHttpRequest, RouteDefinition)}, with the caller's values in place of the
+     * request's:
+     *
+     * <ul>
+     *   <li>{@code x-principal} comes from the security context; a caller's own value is dropped.
+     *   <li>{@code callerMetadata} is copied onto the call.
+     *   <li>The headers in {@code shiguchi.client.forward-headers}, and the tracing headers, are
+     *       copied from {@code callerHeaders} unless {@code callerMetadata} already has the key.
+     *   <li>An {@code authorization} entry in {@code callerMetadata}, else an {@code Authorization}
+     *       header in {@code callerHeaders}, is the caller's own credential and is forwarded.
+     *   <li>Without one, an authenticated, non-anonymous caller's credential comes from
+     *       {@link UpstreamCredentialSource#authorizationWithoutRequest}, when a source exists. An
+     *       error from it fails the call, including the default's refusal, which is logged once.
+     * </ul>
+     *
+     * @param callerMetadata metadata the caller supplied, or {@code null}
+     * @param callerHeaders headers the caller supplied, matched case-insensitively, or {@code null}
+     * @param route the route the call is for, or {@code null} where the caller does not know it
+     */
+    @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "1.0.0")
+    public Mono<Metadata> buildWithoutRequest(
+            Metadata callerMetadata, Map<String, List<String>> callerHeaders, RouteDefinition route) {
+        Map<String, List<String>> headers = callerHeaders == null ? Map.of() : callerHeaders;
+        if (credentialSource == null) {
+            return ReactiveSecurityContextHolder.getContext()
+                    .map(SecurityContext::getAuthentication)
+                    .map(auth -> auth != null ? auth.getName() : "anonymous")
+                    .defaultIfEmpty("anonymous")
+                    .map(principal -> metadata(callerMetadata, headers, principal, null));
+        }
+        return ReactiveSecurityContextHolder.getContext()
+                .mapNotNull(SecurityContext::getAuthentication)
+                .flatMap(auth -> {
+                    if (hasCallerAuthorization(callerMetadata, headers) || !isCaller(auth)) {
+                        return Mono.just(metadata(callerMetadata, headers, auth.getName(), null));
+                    }
+                    Metadata supplied = metadata(callerMetadata, Map.of(), auth.getName(), null);
+                    supplied.removeAll(PRINCIPAL_KEY);
+                    return credentialSource
+                            .authorizationWithoutRequest(auth, route, supplied)
+                            .doOnError(UnsupportedOperationException.class, this::warnOnce)
+                            .map(credential -> metadata(callerMetadata, headers, auth.getName(), credential))
+                            .switchIfEmpty(
+                                    Mono.fromSupplier(() -> metadata(callerMetadata, headers, auth.getName(), null)));
+                })
+                .switchIfEmpty(Mono.fromSupplier(() -> metadata(callerMetadata, headers, "anonymous", null)));
+    }
+
+    /** Whether the caller supplied its own {@code authorization}, in its metadata or headers. */
+    private static boolean hasCallerAuthorization(Metadata callerMetadata, Map<String, List<String>> headers) {
+        return (callerMetadata != null && hasText(callerMetadata.get(AUTHORIZATION_KEY)))
+                || hasText(firstHeader(headers, "authorization"));
+    }
+
+    private void warnOnce(UnsupportedOperationException e) {
+        if (warnedNoRequest.compareAndSet(false, true)) {
+            log.warn(
+                    "{} cannot supply an upstream credential for a call made without an HTTP request (an"
+                            + " in-process GraphQL operation); such calls by an authenticated caller fail until it"
+                            + " overrides UpstreamCredentialSource.authorizationWithoutRequest",
+                    credentialSource.getClass().getName());
+        }
+    }
+
+    /** As {@link #metadata(ServerHttpRequest, String, String)}, from a caller's own values. */
+    private Metadata metadata(
+            Metadata callerMetadata, Map<String, List<String>> headers, String principal, String credential) {
+        Metadata metadata = new Metadata();
+        if (callerMetadata != null) {
+            metadata.merge(callerMetadata);
+            metadata.removeAll(PRINCIPAL_KEY);
+        }
+        metadata.put(PRINCIPAL_KEY, principal);
+        if (!hasText(metadata.get(AUTHORIZATION_KEY))) {
+            metadata.removeAll(AUTHORIZATION_KEY);
+            String authHeader = firstHeader(headers, "authorization");
+            if (hasText(authHeader)) {
+                metadata.put(AUTHORIZATION_KEY, authHeader);
+            } else if (hasText(credential)) {
+                metadata.put(AUTHORIZATION_KEY, credential);
+            }
+        }
+        for (String header : forwardHeaders) {
+            Metadata.Key<String> key = Metadata.Key.of(header, Metadata.ASCII_STRING_MARSHALLER);
+            if (metadata.containsKey(key)) continue;
+            String value = firstHeader(headers, header);
+            if (hasText(value)) {
+                metadata.put(key, value);
+            }
+        }
+        return metadata;
+    }
+
+    private static String firstHeader(Map<String, List<String>> headers, String name) {
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            if (entry.getKey() != null
+                    && entry.getKey().equalsIgnoreCase(name)
+                    && entry.getValue() != null
+                    && !entry.getValue().isEmpty()) {
+                return entry.getValue().get(0);
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 }

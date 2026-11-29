@@ -13,7 +13,7 @@ import reactor.core.publisher.Mono;
 /**
  * Charges the cost of an operation to its caller's bucket. The caller is the authenticated
  * principal, else the client IP, per {@code shiguchi.rate-limit.key}; a request with neither is
- * not charged. The limiter is private to this class, never a bean: the HTTP rate-limit filter
+ * not charged, nor is an operation run in-process under key {@code IP}. The limiter is private to this class, never a bean: the HTTP rate-limit filter
  * injects a {@link RateLimiter} bean by type.
  */
 final class GraphQlCostBudget {
@@ -30,8 +30,22 @@ final class GraphQlCostBudget {
 
     /** Spends {@code cost} points; an operation dearer than the whole budget spends all of it. */
     Mono<Decision> charge(WebGraphQlRequest request, int cost) {
+        return charge(key(request), cost);
+    }
+
+    /**
+     * Charges an operation run in-process, which has no client IP: the key is the authenticated
+     * principal, unless {@code shiguchi.rate-limit.key} is {@code IP}, which charges nothing here.
+     */
+    Mono<Decision> charge(int cost) {
+        InboundRateLimitConfig.Key mode =
+                keys.getKey() == null ? InboundRateLimitConfig.Key.PRINCIPAL_OR_IP : keys.getKey();
+        return charge(mode == InboundRateLimitConfig.Key.IP ? Mono.empty() : principal(), cost);
+    }
+
+    private Mono<Decision> charge(Mono<String> key, int cost) {
         int tokens = Math.max(1, Math.min(cost, perMinute));
-        return key(request).flatMap(key -> limiter.tryAcquire(key, tokens)).defaultIfEmpty(Decision.allow(perMinute));
+        return key.flatMap(k -> limiter.tryAcquire(k, tokens)).defaultIfEmpty(Decision.allow(perMinute));
     }
 
     private Mono<String> key(WebGraphQlRequest request) {

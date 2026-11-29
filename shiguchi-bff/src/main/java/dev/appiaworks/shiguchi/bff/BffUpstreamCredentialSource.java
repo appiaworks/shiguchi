@@ -6,6 +6,7 @@ import dev.appiaworks.shiguchi.gateway.UpstreamCredentialSource;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import dev.appiaworks.shiguchi.security.CookieAuthenticated;
 import dev.appiaworks.shiguchi.security.CookieSessionWatch;
+import io.grpc.Metadata;
 import io.grpc.Status;
 import java.time.Clock;
 import java.time.Instant;
@@ -100,6 +101,16 @@ final class BffUpstreamCredentialSource implements UpstreamCredentialSource {
         return store.find(handle)
                 .flatMap(session -> current(session, now).map(BffUpstreamCredentialSource::bearerValue))
                 .switchIfEmpty(Mono.error(ended()));
+    }
+
+    /**
+     * The request is never read, so a call without one (an in-process GraphQL operation run as a
+     * cookie caller) gets the same credential as an HTTP request would.
+     */
+    @Override
+    public Mono<String> authorizationWithoutRequest(
+            Authentication authentication, RouteDefinition route, Metadata callerMetadata) {
+        return authorization(null, authentication, route);
     }
 
     private Mono<String> exchange(BffSession session, String service) {
