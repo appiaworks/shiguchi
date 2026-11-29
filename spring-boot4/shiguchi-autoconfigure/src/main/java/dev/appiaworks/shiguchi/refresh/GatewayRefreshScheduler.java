@@ -6,6 +6,7 @@ import dev.appiaworks.shiguchi.config.ServiceDefinition;
 import dev.appiaworks.shiguchi.discovery.AutoRegisteredServices;
 import dev.appiaworks.shiguchi.gateway.ScgRouteRegistrar;
 import dev.appiaworks.shiguchi.grpc.GrpcProxyHandlerRegistry;
+import dev.appiaworks.shiguchi.routing.ContextChannels;
 import dev.appiaworks.shiguchi.routing.DynamicRouteLoader;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.RestDownstreamRouteLoader;
@@ -127,6 +128,9 @@ public class GatewayRefreshScheduler {
                 if (oldCtx == null || !Arrays.equals(oldCtx.getDescriptorHash(), newCtx.getDescriptorHash())) {
                     applyReload(svcDef.getName(), oldCtx, newCtx);
                     changed.add(svcDef.getName());
+                } else {
+                    // Unchanged: the context was built only to compare hashes; drop its channel.
+                    ContextChannels.releaseUnused(newCtx, oldCtx);
                 }
             } catch (Exception e) {
                 log.warn("Failed to refresh service '{}': {}", svcDef.getName(), e.getMessage());
@@ -203,13 +207,40 @@ public class GatewayRefreshScheduler {
             scgRegistrar.deregister(oldCtx);
             if (grpcProxyHandlerRegistry != null) grpcProxyHandlerRegistry.invalidate(oldCtx);
         }
-        registry.replaceContext(serviceName, newCtx);
-        scgRegistrar.register(newCtx);
+        ServiceEndpointContext previous = null;
+        try {
+            previous = registry.putContext(newCtx).orElse(null);
+            scgRegistrar.register(newCtx);
+        } catch (RuntimeException | Error e) {
+            ServiceEndpointContext restored = previous != null ? previous : oldCtx;
+            // Put the old context back and close only the channel the failed one opened.
+            ContextChannels.rollback(registry, newCtx, restored);
+            restoreRoutes(serviceName, newCtx, restored);
+            throw e;
+        }
+        // The new routes are live; the old context no longer receives calls, so let the ones in
+        // flight on its channel finish.
+        ContextChannels.releaseReplaced(previous != null ? previous : oldCtx, newCtx);
         loadStatus.recordLoaded(serviceName);
         log.info(
                 "Reloaded context for service '{}': {} routes",
                 serviceName,
                 newCtx.getRoutes().size());
+    }
+
+    /** Best effort: a reload that failed half-way puts the old context's routes back. */
+    private void restoreRoutes(String serviceName, ServiceEndpointContext failed, ServiceEndpointContext restored) {
+        try {
+            scgRegistrar.deregister(failed);
+        } catch (RuntimeException e) {
+            log.warn("Could not remove the failed routes of service '{}': {}", serviceName, e.getMessage());
+        }
+        if (restored == null) return;
+        try {
+            scgRegistrar.register(restored);
+        } catch (RuntimeException e) {
+            log.warn("Could not restore the previous routes of service '{}': {}", serviceName, e.getMessage(), e);
+        }
     }
 
     private void postReload() {

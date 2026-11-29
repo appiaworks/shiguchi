@@ -135,8 +135,7 @@ public class PendingLoadRetrier {
             }
             try {
                 ServiceEndpointContext ctx = loader.buildContext(svc);
-                registry.registerContext(ctx);
-                scgRegistrar.ifPresent(r -> r.register(ctx));
+                ContextChannels.register(registry, ctx, c -> scgRegistrar.ifPresent(r -> r.register(c)));
                 status.recordLoaded(svc.getName());
                 loaded.add(svc.getName());
                 log.info(

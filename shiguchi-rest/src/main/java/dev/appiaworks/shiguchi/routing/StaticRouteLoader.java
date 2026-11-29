@@ -105,8 +105,7 @@ public class StaticRouteLoader implements ServiceLoader {
             if (svcDef.getMode() != GatewayMode.STATIC) continue;
             try {
                 ServiceEndpointContext ctx = buildContext(svcDef);
-                registry.registerContext(ctx);
-                scgRegistrar.ifPresent(r -> r.register(ctx));
+                ContextChannels.register(registry, ctx, c -> scgRegistrar.ifPresent(r -> r.register(c)));
                 loadStatus.recordLoaded(svcDef.getName());
             } catch (Exception e) {
                 log.error("Failed to load static routes for service '{}': {}", svcDef.getName(), e.getMessage(), e);

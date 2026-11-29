@@ -162,11 +162,31 @@ public class GrpcChannelFactory {
                 : null;
         int channels = Math.max(1, svcDef.getChannels());
         if (channels == 1) return buildOne(svcDef, nonRetryableMethods, breaker, limiter);
-        List<ManagedChannel> members = new java.util.ArrayList<>(channels);
-        for (int i = 0; i < channels; i++) {
-            members.add(buildOne(svcDef, nonRetryableMethods, breaker, limiter));
-        }
+        ManagedChannel pool = pool(channels, () -> buildOne(svcDef, nonRetryableMethods, breaker, limiter));
         log.info("Service '{}': spreading calls over {} channels", svcDef.getName(), channels);
+        return pool;
+    }
+
+    /**
+     * Builds a pool of {@code size} members. When building one fails, the members already built
+     * are shut down before the failure propagates: nobody else holds them, so they would leak.
+     */
+    static ChannelPool pool(int size, java.util.function.Supplier<ManagedChannel> member) {
+        List<ManagedChannel> members = new java.util.ArrayList<>(size);
+        try {
+            for (int i = 0; i < size; i++) {
+                members.add(member.get());
+            }
+        } catch (RuntimeException | Error e) {
+            for (ManagedChannel built : members) {
+                try {
+                    built.shutdownNow();
+                } catch (RuntimeException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+            }
+            throw e;
+        }
         return new ChannelPool(members);
     }
 

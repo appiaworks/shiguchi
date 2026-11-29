@@ -7,6 +7,7 @@ import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.config.ServiceDefinition;
 import dev.appiaworks.shiguchi.gateway.ScgRouteRegistrar;
 import dev.appiaworks.shiguchi.grpc.GrpcProxyHandlerRegistry;
+import dev.appiaworks.shiguchi.routing.ContextChannels;
 import dev.appiaworks.shiguchi.routing.DynamicRouteLoader;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.RestDownstreamRouteLoader;
@@ -371,8 +372,7 @@ public class DiscoveredServiceSynchronizer implements StartupServiceSource {
             ctx = routeLoader.buildContext(def);
         }
         if (replaced != null) unload(replaced);
-        registry.registerContext(ctx);
-        scgRegistrar.ifPresent(r -> r.register(ctx));
+        ContextChannels.register(registry, ctx, c -> scgRegistrar.ifPresent(r -> r.register(c)));
         holder.add(def);
         loadStatus.recordLoaded(def.getName());
         log.info(

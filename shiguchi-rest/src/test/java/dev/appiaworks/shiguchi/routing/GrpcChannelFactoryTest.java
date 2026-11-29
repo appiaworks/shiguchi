@@ -225,6 +225,32 @@ class GrpcChannelFactoryTest {
     }
 
     // -------------------------------------------------------------------------
+    // Test 7: pool member fails to build — members already built are shut down
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName(
+            "GIVEN a pool of 3 whose third member fails to build, WHEN pool(), SHOULD shut down the two members already built and rethrow")
+    void GIVEN_thirdPoolMemberFails_WHEN_pool_SHOULD_shutDownBuiltMembersAndRethrow() {
+        // Arrange
+        ManagedChannel first = org.mockito.Mockito.mock(ManagedChannel.class);
+        ManagedChannel second = org.mockito.Mockito.mock(ManagedChannel.class);
+        java.util.Iterator<ManagedChannel> built =
+                java.util.List.of(first, second).iterator();
+        java.util.function.Supplier<ManagedChannel> member = () -> {
+            if (built.hasNext()) return built.next();
+            throw new IllegalStateException("member 3 failed");
+        };
+
+        // Act + Assert
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> GrpcChannelFactory.pool(3, member))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("member 3 failed");
+        org.mockito.Mockito.verify(first).shutdownNow();
+        org.mockito.Mockito.verify(second).shutdownNow();
+    }
+
+    // -------------------------------------------------------------------------
     // Cleanup
     // -------------------------------------------------------------------------
 

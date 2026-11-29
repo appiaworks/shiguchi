@@ -66,21 +66,49 @@ public class GrpcRouteRegistry {
     // -------------------------------------------------------------------------
 
     public void registerContext(ServiceEndpointContext ctx) {
-        contextByServiceName.put(ctx.getConfig().getName(), ctx);
-        rebuildIndexes();
-        log.info(
-                "Registered context for service '{}' with {} routes",
-                ctx.getConfig().getName(),
-                ctx.getRoutes().size());
+        put(ctx.getConfig().getName(), ctx, "Registered");
     }
 
     public void replaceContext(String serviceName, ServiceEndpointContext newCtx) {
-        contextByServiceName.put(serviceName, newCtx);
+        put(serviceName, newCtx, "Replaced");
+    }
+
+    /**
+     * Registers {@code ctx} under its service name, like {@link #registerContext}, and returns the
+     * context it displaced, if any. The registry never shuts a channel down: a caller that displaces
+     * a context owns its channel and releases it ({@link ContextChannels#releaseReplaced}), or the
+     * channel is orphaned.
+     */
+    public Optional<ServiceEndpointContext> putContext(ServiceEndpointContext ctx) {
+        return Optional.ofNullable(put(ctx.getConfig().getName(), ctx, "Registered"));
+    }
+
+    /**
+     * Undoes a failed {@link #putContext}: if {@code failed} is still the context registered under
+     * its service name, puts {@code previous} back, or removes {@code failed} when there was none.
+     * A context registered by someone else meanwhile is left alone. True when the registry changed.
+     */
+    boolean restoreContext(ServiceEndpointContext failed, ServiceEndpointContext previous) {
+        String name = failed.getConfig().getName();
+        boolean changed = previous != null
+                ? contextByServiceName.replace(name, failed, previous)
+                : contextByServiceName.remove(name, failed);
+        if (changed) {
+            rebuildIndexes();
+            log.info("Restored previous context for service '{}'", name);
+        }
+        return changed;
+    }
+
+    private ServiceEndpointContext put(String serviceName, ServiceEndpointContext ctx, String verb) {
+        ServiceEndpointContext previous = contextByServiceName.put(serviceName, ctx);
         rebuildIndexes();
         log.info(
-                "Replaced context for service '{}' with {} routes",
+                "{} context for service '{}' with {} routes",
+                verb,
                 serviceName,
-                newCtx.getRoutes().size());
+                ctx.getRoutes().size());
+        return previous;
     }
 
     /** Drops a service's context and its routes; empty when nothing was registered under the name. */

@@ -139,8 +139,7 @@ public class RestDownstreamRouteLoader implements ServiceLoader {
             if (!svcDef.isRestDownstream()) continue;
             try {
                 ServiceEndpointContext ctx = buildContext(svcDef);
-                registry.registerContext(ctx);
-                scgRegistrar.ifPresent(r -> r.register(ctx));
+                ContextChannels.register(registry, ctx, c -> scgRegistrar.ifPresent(r -> r.register(c)));
                 loadStatus.recordLoaded(svcDef.getName());
             } catch (Exception e) {
                 log.warn(
@@ -161,8 +160,7 @@ public class RestDownstreamRouteLoader implements ServiceLoader {
         for (ServiceDefinition svcDef : pendingRetry) {
             try {
                 ServiceEndpointContext ctx = buildContext(svcDef);
-                registry.registerContext(ctx);
-                scgRegistrar.ifPresent(r -> r.register(ctx));
+                ContextChannels.register(registry, ctx, c -> scgRegistrar.ifPresent(r -> r.register(c)));
                 registeredAny = true;
                 loadStatus.recordLoaded(svcDef.getName());
                 log.info("Deferred downstream load succeeded for service '{}'", svcDef.getName());
