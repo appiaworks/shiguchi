@@ -1,2 +1,3 @@
 org.springframework.boot.EnvironmentPostProcessor=\
-dev.appiaworks.shiguchi.autoconfigure.headless.HeadlessEnvironmentPostProcessor
+dev.appiaworks.shiguchi.autoconfigure.headless.HeadlessEnvironmentPostProcessor,\
+dev.appiaworks.shiguchi.autoconfigure.actuator.EndpointPathDefaults
