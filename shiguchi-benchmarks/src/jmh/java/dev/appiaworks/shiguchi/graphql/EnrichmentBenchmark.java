@@ -184,8 +184,8 @@ public class EnrichmentBenchmark {
         graphql = gateway.getBean(DgsQueryExecutor.class);
 
         EnrichmentPlan.Builder builder = enricher.plan("ShopOrder")
-                .include("id", "name")
-                .join("customer", c -> c.include("id", "name", "tier").join("region", r -> r.include("id", "name")));
+                .select("id", "name")
+                .join("customer", c -> c.select("id", "name", "tier").join("region", r -> r.select("id", "name")));
         if ("on".equals(deps)) builder.trackDependencies();
         plan = builder.build();
         items = new ArrayList<>(orders);

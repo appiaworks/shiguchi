@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import dev.appiaworks.shiguchi.graphql.DataLoaderCaches;
 import dev.appiaworks.shiguchi.graphql.Enricher;
 import dev.appiaworks.shiguchi.graphql.EnrichmentPlan;
+import dev.appiaworks.shiguchi.sample.enrich.kafka.proto.Author;
+import dev.appiaworks.shiguchi.sample.enrich.kafka.proto.Book;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +26,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -38,6 +41,10 @@ import tools.jackson.databind.json.JsonMapper;
  * The whole pipeline against the real Spring context (headless, the Author backend on a random port,
  * the gateway's real Enricher, loaders and Author cache), with Kafka replaced by {@link MockConsumer}
  * / {@link MockProducer} and OpenSearch by {@link FakeSink}. No Docker.
+ *
+ * <p>Records are protobuf {@link Book} and {@link Author} messages ({@code sample.kafka.format=protobuf},
+ * the default); the JSON tests build their processor and loop with {@link SampleProperties.Format#JSON}
+ * in the same context.
  */
 @SpringBootTest(
         classes = SampleEnrichKafkaApplication.class,
@@ -76,8 +83,8 @@ class BookEnrichmentPipelineTest {
 
     private final JsonMapper json = JsonMapper.builder().build();
     private FakeSink sink;
-    private MockConsumer<String, String> consumer;
-    private MockProducer<String, String> dlq;
+    private MockConsumer<String, byte[]> consumer;
+    private MockProducer<String, byte[]> dlq;
     private BooksLoop loop;
     private long nextOffset;
 
@@ -87,10 +94,8 @@ class BookEnrichmentPipelineTest {
         backend.clearCalls();
         sink = new FakeSink();
         consumer = mockConsumer(BOOKS);
-        dlq = new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
-        loop = new BooksLoop(
-                consumer,
-                new BookBatchProcessor(enricher, bookPlan, sink, dlq, "books-dlq", Duration.ofSeconds(30), json));
+        dlq = new MockProducer<>(true, null, new StringSerializer(), new ByteArraySerializer());
+        loop = new BooksLoop(consumer, processor(SampleProperties.Format.PROTOBUF));
         nextOffset = 0;
     }
 
@@ -160,7 +165,7 @@ class BookEnrichmentPipelineTest {
                 .extracting(DocumentSink.Document::id)
                 .containsExactly("b-" + firstOffset, "b-" + (firstOffset + 2));
 
-        List<ProducerRecord<String, String>> deadLetters = dlq.history();
+        List<ProducerRecord<String, byte[]>> deadLetters = dlq.history();
         assertThat(deadLetters).extracting(ProducerRecord::key)
                 .containsExactly("b-" + (firstOffset + 1), "b-" + (firstOffset + 3));
         assertThat(deadLetters).allSatisfy(record -> {
@@ -249,9 +254,10 @@ class BookEnrichmentPipelineTest {
         assertThat(backend.calls()).hasSize(1);
         backend.clearCalls();
 
-        MockConsumer<String, String> updates = mockConsumer(AUTHOR_UPDATES);
-        updates.addRecord(record(AUTHOR_UPDATES, 0, "auth-1", "{\"id\":\"auth-1\",\"name\":\"Ursula Le Guin\"}", null));
-        AuthorUpdatesLoop authorsLoop = new AuthorUpdatesLoop(updates, caches, sink, json);
+        MockConsumer<String, byte[]> updates = mockConsumer(AUTHOR_UPDATES);
+        updates.addRecord(record(AUTHOR_UPDATES, 0, "auth-1", author("auth-1", "Ursula Le Guin"), null));
+        AuthorUpdatesLoop authorsLoop =
+                new AuthorUpdatesLoop(updates, caches, sink, SampleProperties.Format.PROTOBUF, json);
 
         int applied = authorsLoop.pollOnce(Duration.ZERO);
 
@@ -270,18 +276,143 @@ class BookEnrichmentPipelineTest {
                 .containsEntry("deps", List.of("Author:auth-1"));
     }
 
+    @Test
+    @DisplayName("GIVEN an author update for an author never loaded WHEN a batch then names that author SHOULD index the new name with no GetAuthors call")
+    void GIVEN_protobuf_author_update_for_unloaded_author_WHEN_batch_processed_SHOULD_make_no_backend_call() {
+        // The cache was evicted in setUp: only the update below can have put auth-2 there.
+        MockConsumer<String, byte[]> updates = mockConsumer(AUTHOR_UPDATES);
+        updates.addRecord(record(AUTHOR_UPDATES, 0, "auth-2", author("auth-2", "Octavia E. Butler (updated)"), null));
+        new AuthorUpdatesLoop(updates, caches, sink, SampleProperties.Format.PROTOBUF, json).pollOnce(Duration.ZERO);
+
+        addBooks("acme", "auth-2", "auth-2");
+        BookBatchProcessor.Outcome outcome = loop.pollOnce(Duration.ZERO);
+
+        assertThat(backend.calls()).isEmpty();
+        assertThat(outcome).isEqualTo(new BookBatchProcessor.Outcome(2, 0));
+        assertThat(sink.bulks.getLast())
+                .allSatisfy(document -> assertThat(document.source())
+                        .containsEntry("author", Map.of("id", "auth-2", "name", "Octavia E. Butler (updated)"))
+                        .containsEntry("deps", List.of("Author:auth-2")));
+    }
+
+    @Test
+    @DisplayName("GIVEN a value that is not a protobuf Book WHEN the batch is processed SHOULD dead-letter it with its original bytes and index the rest")
+    void GIVEN_undecodable_protobuf_value_WHEN_processed_SHOULD_dead_letter_original_bytes() {
+        addBooks("acme", "auth-1");
+        // A length-delimited field 1 that announces 5 bytes and carries 1: parseFrom always throws.
+        byte[] truncated = {0x0A, 0x05, 'x'};
+        consumer.addRecord(record(BOOKS, nextOffset++, "bad-1", truncated, "acme"));
+        addBooks("acme", "auth-2");
+
+        BookBatchProcessor.Outcome outcome = loop.pollOnce(Duration.ZERO);
+
+        assertThat(outcome).isEqualTo(new BookBatchProcessor.Outcome(2, 1));
+        assertThat(sink.bulks.getFirst()).extracting(DocumentSink.Document::id).containsExactly("b-0", "b-2");
+        ProducerRecord<String, byte[]> deadLetter = dlq.history().getFirst();
+        assertThat(deadLetter.key()).isEqualTo("bad-1");
+        assertThat(deadLetter.value()).isEqualTo(truncated);
+        assertThat(header(deadLetter, BookBatchProcessor.DLQ_ERROR_HEADER)).isEqualTo("not a protobuf Book with an id");
+        assertThat(header(deadLetter, BookBatchProcessor.TENANT_HEADER)).isEqualTo("acme");
+        assertThat(consumer.committed(Set.of(BOOKS)).get(BOOKS)).isEqualTo(new OffsetAndMetadata(3));
+    }
+
+    @Test
+    @DisplayName("GIVEN a protobuf Book with no author_id WHEN the batch is processed SHOULD index it with author null and make no GetAuthors call")
+    void GIVEN_protobuf_book_without_author_id_WHEN_processed_SHOULD_index_author_null_with_no_backend_call() {
+        Book book = Book.newBuilder().setId("b-solo").setTitle("Anonymous").build();
+        consumer.addRecord(record(BOOKS, nextOffset++, "b-solo", book.toByteArray(), "acme"));
+
+        BookBatchProcessor.Outcome outcome = loop.pollOnce(Duration.ZERO);
+
+        assertThat(outcome).isEqualTo(new BookBatchProcessor.Outcome(1, 0));
+        assertThat(backend.calls()).isEmpty();
+        DocumentSink.Document document = sink.bulks.getFirst().getFirst();
+        assertThat(document.id()).isEqualTo("b-solo");
+        assertThat(document.source())
+                .containsEntry("title", "Anonymous")
+                .containsEntry("author", null)
+                .containsEntry("deps", List.of());
+        assertThat(dlq.history()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN sample.kafka.format=json WHEN a batch of JSON books, one malformed, is processed SHOULD enrich them as maps in one GetAuthors call and dead-letter the malformed one")
+    void GIVEN_json_format_WHEN_batch_processed_SHOULD_enrich_maps_and_dead_letter_malformed() {
+        BooksLoop jsonLoop = new BooksLoop(consumer, processor(SampleProperties.Format.JSON));
+        addJsonBooks("acme", "auth-1", "auth-2");
+        byte[] malformed = "{\"title\":\"no id\"".getBytes(StandardCharsets.UTF_8);
+        consumer.addRecord(record(BOOKS, nextOffset++, "bad-json", malformed, "acme"));
+
+        BookBatchProcessor.Outcome outcome = jsonLoop.pollOnce(Duration.ZERO);
+
+        assertThat(outcome).isEqualTo(new BookBatchProcessor.Outcome(2, 1));
+        assertThat(backend.calls()).hasSize(1);
+        assertThat(backend.calls().getFirst().ids()).containsExactlyInAnyOrder("auth-1", "auth-2");
+        assertThat(sink.bulks.getFirst().getFirst().source())
+                .containsEntry("id", "b-0")
+                .containsEntry("title", "Book 0")
+                .containsEntry("author", Map.of("id", "auth-1", "name", "Ursula K. Le Guin"))
+                .containsEntry("deps", List.of("Author:auth-1"));
+        ProducerRecord<String, byte[]> deadLetter = dlq.history().getFirst();
+        assertThat(deadLetter.value()).isEqualTo(malformed);
+        assertThat(header(deadLetter, BookBatchProcessor.DLQ_ERROR_HEADER)).isEqualTo("not a JSON object with an id");
+    }
+
+    @Test
+    @DisplayName("GIVEN sample.kafka.format=json WHEN a JSON author update is applied SHOULD put it in the cache so the next JSON batch makes no GetAuthors call")
+    void GIVEN_json_format_WHEN_author_update_applied_SHOULD_refresh_cache() {
+        MockConsumer<String, byte[]> updates = mockConsumer(AUTHOR_UPDATES);
+        byte[] update = "{\"id\":\"auth-3\",\"name\":\"Ted Chiang (updated)\"}".getBytes(StandardCharsets.UTF_8);
+        updates.addRecord(record(AUTHOR_UPDATES, 0, "auth-3", update, null));
+        int applied = new AuthorUpdatesLoop(updates, caches, sink, SampleProperties.Format.JSON, json)
+                .pollOnce(Duration.ZERO);
+
+        BooksLoop jsonLoop = new BooksLoop(consumer, processor(SampleProperties.Format.JSON));
+        addJsonBooks("acme", "auth-3");
+        jsonLoop.pollOnce(Duration.ZERO);
+
+        assertThat(applied).isEqualTo(1);
+        assertThat(sink.updates).containsExactly(new FakeSink.Update(
+                "Author:auth-3", AuthorUpdatesLoop.RENAME_SCRIPT, Map.of("name", "Ted Chiang (updated)")));
+        assertThat(backend.calls()).isEmpty();
+        assertThat(sink.bulks.getLast().getFirst().source())
+                .containsEntry("author", Map.of("id", "auth-3", "name", "Ted Chiang (updated)"));
+    }
+
     // --- helpers ---
 
+    private BookBatchProcessor processor(SampleProperties.Format format) {
+        return new BookBatchProcessor(enricher, bookPlan, sink, dlq, "books-dlq", Duration.ofSeconds(30), format, json);
+    }
+
+    /** Protobuf books b-&lt;offset&gt;, one per author id. */
     private void addBooks(String tenant, String... authorIds) {
         for (String authorId : authorIds) {
             long offset = nextOffset++;
-            String value = "{\"id\":\"b-%d\",\"title\":\"Book %d\",\"authorId\":\"%s\"}".formatted(offset, offset, authorId);
-            consumer.addRecord(record(BOOKS, offset, "b-" + offset, value, tenant));
+            Book book = Book.newBuilder()
+                    .setId("b-" + offset)
+                    .setTitle("Book " + offset)
+                    .setAuthorId(authorId)
+                    .build();
+            consumer.addRecord(record(BOOKS, offset, "b-" + offset, book.toByteArray(), tenant));
         }
     }
 
-    private static ConsumerRecord<String, String> record(
-            TopicPartition tp, long offset, String key, String value, String tenant) {
+    /** The same books as JSON objects, for {@code sample.kafka.format=json}. */
+    private void addJsonBooks(String tenant, String... authorIds) {
+        for (String authorId : authorIds) {
+            long offset = nextOffset++;
+            String value = "{\"id\":\"b-%d\",\"title\":\"Book %d\",\"authorId\":\"%s\"}".formatted(offset, offset, authorId);
+            consumer.addRecord(record(BOOKS, offset, "b-" + offset, value.getBytes(StandardCharsets.UTF_8), tenant));
+        }
+    }
+
+    private static byte[] author(String id, String name) {
+        return Author.newBuilder().setId(id).setName(name).build().toByteArray();
+    }
+
+    private static ConsumerRecord<String, byte[]> record(
+            TopicPartition tp, long offset, String key, byte[] value, String tenant) {
         RecordHeaders headers = new RecordHeaders();
         if (tenant != null) {
             headers.add(BookBatchProcessor.TENANT_HEADER, tenant.getBytes(StandardCharsets.UTF_8));
@@ -300,14 +431,14 @@ class BookEnrichmentPipelineTest {
                 Optional.empty());
     }
 
-    private static MockConsumer<String, String> mockConsumer(TopicPartition tp) {
-        MockConsumer<String, String> consumer = new MockConsumer<>("earliest");
+    private static MockConsumer<String, byte[]> mockConsumer(TopicPartition tp) {
+        MockConsumer<String, byte[]> consumer = new MockConsumer<>("earliest");
         consumer.assign(List.of(tp));
         consumer.updateBeginningOffsets(Map.of(tp, 0L));
         return consumer;
     }
 
-    private static String header(ProducerRecord<String, String> record, String name) {
+    private static String header(ProducerRecord<String, byte[]> record, String name) {
         return new String(record.headers().lastHeader(name).value(), StandardCharsets.UTF_8);
     }
 

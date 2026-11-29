@@ -46,8 +46,8 @@ public final class EnrichmentRuntime implements AutoCloseable {
         // One plan for every invocation: the order's id plus its customer, joined through the
         // GetCustomers batch loader. Plans are immutable and safe to share.
         this.plan = enricher.plan("Order")
-                .include("id")
-                .join("customer", customer -> customer.include("id", "name", "tier"))
+                .select("id")
+                .join("customer", customer -> customer.select("id", "name", "tier"))
                 .build();
     }
 

@@ -154,8 +154,8 @@ class GraphQlEnrichmentHeadlessEndToEndTest {
             + " one batch call carrying the metadata, and serve the next batch from the cache")
     void given_kafkaLikeBatch_when_enriched_should_batchOnceAndCache() throws Exception {
         EnrichmentPlan plan = enricher.plan("Order")
-                .include("id")
-                .join("customer", c -> c.include("id", "name"))
+                .select("id")
+                .join("customer", c -> c.select("id", "name"))
                 .build();
         Metadata md = new Metadata();
         md.put(Metadata.Key.of("x-tenant", Metadata.ASCII_STRING_MARSHALLER), "acme");

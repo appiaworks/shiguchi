@@ -18,8 +18,8 @@ public class EnrichmentConfig {
     @Bean
     EnrichmentPlan bookPlan(Enricher enricher) {
         return enricher.plan("Book")
-                .include("id", "title")
-                .join("author", a -> a.include("id", "name"))
+                .select("id", "title")
+                .join("author", a -> a.select("id", "name"))
                 .trackDependencies()
                 .build();
     }

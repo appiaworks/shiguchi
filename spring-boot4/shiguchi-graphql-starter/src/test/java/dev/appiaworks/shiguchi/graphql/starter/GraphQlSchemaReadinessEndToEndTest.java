@@ -122,8 +122,8 @@ class GraphQlSchemaReadinessEndToEndTest {
         assertThat(readiness.isReady()).isTrue();
         assertThat(readiness.pending()).isEmpty();
         EnrichmentPlan plan = enricher.plan("Order")
-                .include("id")
-                .join("customer", c -> c.include("id", "name"))
+                .select("id")
+                .join("customer", c -> c.select("id", "name"))
                 .build();
         EnrichResult result = enricher.enrich(
                         plan,

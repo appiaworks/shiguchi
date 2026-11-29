@@ -170,17 +170,17 @@ class EnrichmentViewTest {
 
     private EnrichmentPlan plan(BatchLoader customerLoader, String... rootFields) {
         return EnrichmentPlan.of(ORDER)
-                .include(rootFields)
+                .select(rootFields)
                 .joinWith(
                         "customer",
                         customerLoader,
                         "customerId",
-                        c -> c.include("name", "version")
+                        c -> c.select("name", "version")
                                 .joinWith(
                                         "region",
                                         loader(regions, regionCalls),
                                         "regionId",
-                                        r -> r.include("name", "version")))
+                                        r -> r.select("name", "version")))
                 .build();
     }
 
@@ -723,8 +723,8 @@ class EnrichmentViewTest {
                 .verify(Duration.ofSeconds(10));
 
         EnrichmentPlan newPlan = EnrichmentPlan.of(ORDER)
-                .include("id", "version")
-                .joinWith("customer", loader(customers, customerCalls), "customerId", c -> c.include("name"))
+                .select("id", "version")
+                .joinWith("customer", loader(customers, customerCalls), "customerId", c -> c.select("name"))
                 .build();
         EnrichmentView newView = EnrichmentView.builder(enricher(), newPlan)
                 .rootLoader(loader(orders, orderCalls))
@@ -805,7 +805,7 @@ class EnrichmentViewTest {
         assertThat(EnrichmentView.fingerprint(plan(loader(customers, customerCalls), "id")))
                 .isEqualTo(fp);
         assertThat(EnrichmentView.fingerprint(
-                        EnrichmentPlan.of(ORDER).include("id").build()))
+                        EnrichmentPlan.of(ORDER).select("id").build()))
                 .isNotEqualTo(fp);
         assertThat(view(plan()).fingerprint("custom").build().fingerprint()).isEqualTo("custom");
     }
@@ -1204,8 +1204,8 @@ class EnrichmentViewTest {
     /** A plan joining only the customer, so its fingerprint differs from {@link #plan()}. */
     private EnrichmentPlan customerOnlyPlan(BatchLoader customerLoader) {
         return EnrichmentPlan.of(ORDER)
-                .include("id", "version")
-                .joinWith("customer", customerLoader, "customerId", c -> c.include("name"))
+                .select("id", "version")
+                .joinWith("customer", customerLoader, "customerId", c -> c.select("name"))
                 .build();
     }
 

@@ -112,8 +112,8 @@ public class EnrichOperator extends AbstractStreamOperator<String>
     /** Built once per subtask: the order's own fields plus its customer. */
     private static EnrichmentPlan buildPlan(Enricher enricher) {
         return enricher.plan("Order")
-                .include("id", "customerId", "amount")
-                .join("customer", c -> c.include("id", "name", "tier"))
+                .select("id", "customerId", "amount")
+                .join("customer", c -> c.select("id", "name", "tier"))
                 .build();
     }
 

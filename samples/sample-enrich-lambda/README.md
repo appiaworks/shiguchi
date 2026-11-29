@@ -19,8 +19,8 @@ TTL 10 minutes) alive between warm invocations. The `EnrichmentPlan` is built on
 
 ```java
 enricher.plan("Order")
-        .include("id")
-        .join("customer", c -> c.include("id", "name", "tier"))
+        .select("id")
+        .join("customer", c -> c.select("id", "name", "tier"))
         .build();
 ```
 
