@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.graphql;
 
+import java.util.function.Supplier;
 import org.springframework.graphql.ExecutionGraphQlRequest;
 import org.springframework.graphql.ExecutionGraphQlResponse;
 import org.springframework.graphql.ExecutionGraphQlService;
@@ -13,14 +14,25 @@ import reactor.core.publisher.Mono;
  *
  * <p>Spring's {@code WebGraphQlHandler} passes the {@link WebGraphQlRequest} itself to this
  * service once its interceptors have run, so a web operation is delegated unchanged and nothing
- * is applied to it twice.
+ * is applied to it twice. That covers the query limits too: {@link GraphQlLimitsInterceptor} has
+ * already priced and charged a web operation, so only an in-process one is limited here.
  */
 final class InProcessExecutionGraphQlService implements ExecutionGraphQlService {
 
     private final ExecutionGraphQlService delegate;
+    private final Supplier<GraphQlLimitsInterceptor> limits;
 
     InProcessExecutionGraphQlService(ExecutionGraphQlService delegate) {
+        this(delegate, () -> null);
+    }
+
+    /**
+     * @param limits the query limits, looked up per operation (so the bean is resolved lazily); null
+     *     when they are off
+     */
+    InProcessExecutionGraphQlService(ExecutionGraphQlService delegate, Supplier<GraphQlLimitsInterceptor> limits) {
         this.delegate = delegate;
+        this.limits = limits;
     }
 
     ExecutionGraphQlService delegate() {
@@ -37,7 +49,10 @@ final class InProcessExecutionGraphQlService implements ExecutionGraphQlService 
                 GraphQlRequestContext.saveInProcess(input.getGraphQLContext(), view);
                 return input;
             });
-            return delegate.execute(request);
+            GraphQlLimitsInterceptor interceptor = limits.get();
+            return interceptor == null
+                    ? delegate.execute(request)
+                    : interceptor.executeInProcess(request, delegate::execute);
         });
     }
 }

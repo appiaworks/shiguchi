@@ -230,6 +230,13 @@ An operation is charged `max(1, min(cost, per-minute))`. The caller key follows
 `query cost budget exhausted: retry in <n> s`, classification `RATE_LIMITED`, with
 `extensions.retryAfter` and a `Retry-After` header. The HTTP status stays 200.
 
+In-process operations (`ExecutionGraphQlService.execute` with a request that is not a
+`WebGraphQlRequest`) get the same limits. `max-depth` is an instrumentation and applies as is;
+complexity, budget and `report-cost` are applied by the service wrapper, before execution. The budget
+key is the authenticated principal only: an anonymous caller, or any caller under key `IP`, is not
+charged. A budget refusal has `extensions.retryAfter` and no header. Web operations are priced and
+charged once, by the interceptor.
+
 ## 5. Response cache
 
 `shiguchi.graphql.response-cache.enabled`. `provider: SHIGUCHI` (default): per-instance Caffeine
@@ -439,6 +446,7 @@ Without a caller `authorization`, an authenticated, non-anonymous caller's crede
 `UpstreamCredentialSource.authorizationWithoutRequest`. Its default refuses with
 `UnsupportedOperationException` (one `WARN` per source), which fails the field: the backend is never
 called without the credential the source would have sent. The BFF's source implements it.
+In-process operations also pass the query limits; see [Limits](#4-limits).
 
 ### Introspection
 
