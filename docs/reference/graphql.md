@@ -447,7 +447,7 @@ All under `shiguchi.graphql`. See [configuration.md](configuration.md).
 | `data-loader.max-children-per-key` | `0` (unlimited; a one-to-many key over it fails) |
 | `data-loader.timeout` | `PT10S` |
 | `data-loader.on-error` | `ERROR` (`NULL` resolves a failed key to null without an error; quote it in YAML) |
-| `data-loader.cache.<TypeName>.ttl` / `.max-size` | `PT1H` / `10000` (cache map empty by default) |
+| `data-loader.cache.<TypeName>.ttl` / `.max-size` | `PT1H` / `10000` (cache map empty by default); `max-size` applies to the built-in provider only |
 | `data-loader.cache.<TypeName>.refresh-after` | none; shorter than `ttl`: serve the cached entity and reload it in the background (both providers) |
 | `data-loader.cache-provider` | `SHIGUCHI` (`SPRING` = cache `shiguchi-<TypeName>` of the application's `CacheManager`) |
 | `data-loader.cache-manager` | none (the primary `CacheManager`); `SPRING` provider: the `CacheManager` bean to use |

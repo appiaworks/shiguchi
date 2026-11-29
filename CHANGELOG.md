@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `ResponseCache` is now `final`, so it can no longer be subclassed; its public methods are unchanged. Nothing in the project extended it.
 - **GraphQL response cache key:** a per-caller entry is now keyed by the principal's name and its granted authorities, and every entry by the values of the `vary-headers`, so one name holding different authorities (a token re-issued with fewer roles) never shares an entry. Entries stored before the upgrade miss once.
 - `CachingBatchLoader` (`shiguchi-graphql`) is now package-private; it was public but unmarked and not meant for use outside the module.
-- **REST response cache on `SPRING`:** `DELETE /actuator/gateway-cache` and the per-service evict answer `-1` (the count of entries is unknown on a shared cache; invalidation is by epoch), and the endpoint reports `provider` and `errors` instead of `entries` and `weightBytes`. The built-in provider answers as before.
+- **REST response cache on `SPRING`:** `DELETE /actuator/gateway-cache` and the per-service evict answer `-1` (the count of entries is unknown on a shared cache; invalidation is by epoch), and the endpoint reports no `entries` or `weightBytes` there. The endpoint now reports `provider` and `errors` on both providers (`errors` is always `0` on the built-in one), which otherwise answers as before.
 
 ### Added
 
