@@ -318,8 +318,11 @@ All three pieces are needed for `resolves_type` to resolve:
 
 The target type must also be in the schema. When the service that owns it has not loaded yet (it was
 unavailable at startup and its route load was deferred), the gateway leaves the companion field out, for
-`resolves_type` and `resolves_many` alike, and logs one `WARN` naming the type, the field and the missing type.
-The schema still builds, and the field comes back on the rebuild that follows once that service loads.
+`resolves_type` and `resolves_many` alike. The schema still builds, and the field comes back on the rebuild that
+follows once that service loads. Each schema build logs one line listing the fields it left out, grouped by
+missing type: at `INFO` while services are still loading, and at `WARN` when none is (a service that is not
+configured, or a type name that matches nothing). A field first reported at `INFO` is reported once at `WARN`
+if its type is still missing on a rebuild after loading ends.
 
 ### One-to-many fields
 
