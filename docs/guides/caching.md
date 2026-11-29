@@ -192,7 +192,8 @@ The gateway gzips a unary body when the caller's `Accept-Encoding` allows gzip a
 least `min-size`. It adds `Vary: Accept-Encoding` to every response eligible for compression,
 whether or not this caller got gzip. The compressed form gets its own strong tag: `"abc"` becomes
 `"abc-gzip"`, because they are different bytes. A cached entry keeps its gzip form after the first
-time it is sent.
+time it is sent. Under a `SPRING` response cache the entry stores both tags and the gzip form, so
+every instance serves the same bytes under the same tag without compressing them again.
 
 Prefer this to Spring Boot's `server.compression`. That one compresses after the gateway has tagged
 the body, so the gateway sends its hash tags weak (`W/"…"`) when it is on, since it can no longer
@@ -456,9 +457,26 @@ void onCustomerDeleted(String id) {
 }
 ```
 
-Every method returns `false` and does nothing for a type with no cache entry. Entities are kept in
-the loader's shape, a map keyed by the JSON field names, which is what `put(type, id, Message)`
-writes. See [Keeping enriched data fresh](enrichment.md#keeping-enriched-data-fresh).
+Every method returns `false` and does nothing for a type with no cache entry. Under `SPRING`,
+`put` and `evict` also return `false` when the shared cache refused the write. The gateway then
+falls back to something coarser rather than leave the old entity in place:
+
+- a refused `put` writes a tombstone over the key, so the next load calls the backend;
+- a refused `evict` (or a refused tombstone) moves the whole type to a new epoch. It applies on
+  this instance at once, and is sent again every second until the cache takes it.
+
+Entities are kept in the loader's shape, a map keyed by the JSON field names. `put(type, id,
+Message)` writes what the gRPC loader would have mapped from the same message: 64-bit integers,
+enums and well-known types come out exactly as a load gives them.
+
+Under `SPRING` each entry also records the shape it was mapped in: a fingerprint of the entity
+message's proto files and the service's configuration. An instance whose loader maps the type
+differently (a rolling deploy that changed the proto or the service config) reads the entry as a
+miss and loads it again, instead of serving a field set it does not expect. Keys do not depend on
+the shape, so an `evict` from any version removes the entry for all of them. During the rollout two
+versions overwrite each other's entries, which costs misses, never wrong data.
+
+See [Keeping enriched data fresh](enrichment.md#keeping-enriched-data-fresh).
 
 ### Why the gateway's other caches stay in memory
 
@@ -503,8 +521,20 @@ invalidation works by epochs instead of removing entries.
 written, the end of its TTL and of its stale window, and the epochs current when it was looked up. A
 read past the stale window is a miss whatever the cache's own TTL. The cache's TTL only bounds
 memory, and the epoch keys live in the same cache, so set it to **at least 10 times the longest TTL
-plus stale window** of anything stored there. An epoch key that expires early is safe (every entry
-under it becomes a miss) but empties the cache in effect.
+plus stale window** of anything stored there. If a service or global epoch key expires early, every
+entry under it becomes a miss. That is safe, but in effect it empties the cache.
+
+**The cache needs an entry TTL.** Two kinds of epoch are unbounded: per-path epochs (REST) and
+per-type epochs (DataLoader). Their keys are created only when something invalidates them, never on
+a read, and a missing one counts as the initial epoch. Only the cache's TTL removes them. A bump is
+written after the entries it invalidates, so with a TTL the epoch key always outlives them. The
+gateway warns at startup when the cache has no entry TTL.
+
+The same reasoning rules out letting the store evict keys on its own. Suppose Redis, at `maxmemory`
+with an evicting policy (`allkeys-*`, or `volatile-*` since every key has a TTL), drops a per-path or
+per-type epoch key before the entries it invalidated. That epoch reads as initial again, and entries
+written before the bump can be served again until their own TTL ends. Size Redis so it does not
+reach `maxmemory`, or give the gateway a Redis of its own.
 
 **Invalidation by epochs.** A write to a REST path, a GraphQL mutation, `DELETE
 /actuator/gateway-cache`, and `DataLoaderCaches.evictAll` move an epoch to a new random value: the path (REST),
@@ -514,6 +544,20 @@ whatever else lives in it. For the response caches a schema reload changes the s
 every key, with the same effect; entities outlive reloads, as on the built-in cache. Each instance reads the epochs at most once a second, so **another instance
 can serve an invalidated entry for up to one second**. The instance that made the write sees it at
 once.
+
+**Invalidations the cache refuses.** When Redis refuses or times out a bump, the instance keeps it
+pending, uses it locally, and sends it again every second until it lands. After five failures in a
+row, the instance stops sending anything to the cache for five seconds, then sends a single probe.
+For the REST response cache the queue is bounded. Past 1 000 pending bumps the gateway stops queuing
+them and moves the global epoch instead, which makes every entry in that cache a miss. Each such
+collapse counts in `shiguchi.cache.store.errors` with `op=collapse`.
+
+**Writes from an instance that has not read the epochs.** An entry carries the epochs current when
+it was written. A write on an instance that never read one of them behaves in one of two ways:
+
+- If the epoch is per-path or per-type, the write stamps the initial epoch. That is what a missing
+  key means on every instance.
+- If it is any other epoch, the write is dropped and counts with `op=drop`.
 
 **Ordering across instances is best effort.** Writes go to the cache in the order each instance makes
 them, without waiting for an answer. Two instances that store the same key at the same time leave
@@ -528,7 +572,8 @@ RedisCacheManager.builder(RedisCacheWriter.create(redis, writer -> writer.immedi
 
 **Namespaces.** Keys start with `shiguchi:<spring.application.name>:<cache>`, so two applications
 pointed at one Redis never read each other's entries. Instances of one application must share the
-name, or they share nothing.
+name, or they share nothing. Without `spring.application.name` the namespace is `default`, shared
+with every other unnamed application on the same Redis, and the gateway logs a warning at startup.
 
 **What reaches the cache.** Keys are SHA-256 hashes of everything in the key: the caller's
 `Authorization` value, the principal and the path never reach Redis in clear. For values with little
