@@ -321,8 +321,10 @@ shiguchi:
       # exclude: ["*-internal"]
 ```
 
-The registry is listed every `interval`. Auto-registered services
-are refreshed like other `DYNAMIC` / `REST_DOWNSTREAM` ones when `shiguchi.refresh.enabled` is on.
+The registry is listed every `interval`, first once the application is ready. Auto-registered
+services are refreshed like other `DYNAMIC` / `REST_DOWNSTREAM` ones when `shiguchi.refresh.enabled`
+is on. Code that waits on `GraphQlSchemaReadiness` waits for that first listing and for the services
+it routes ([Waiting for the schema](enrichment.md#waiting-for-the-schema)).
 Every property is listed in the [configuration reference](../reference/configuration.md).
 
 ### Making a service discoverable

@@ -141,7 +141,7 @@ class GraphQlSchemaReadinessEndToEndTest {
 
     // ------------------------------------------------------------------ fixtures
 
-    private static int freePort() {
+    static int freePort() {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
         } catch (IOException e) {
@@ -269,7 +269,7 @@ class GraphQlSchemaReadinessEndToEndTest {
     }
 
     /** A real (socket) gRPC server with reflection, serving orders and the customer batch method. */
-    private static Server startBackend(int port) {
+    static Server startBackend(int port) {
         ServiceDescriptor service = FILE.findServiceByName("Shop");
         var list = io.grpc.MethodDescriptor.<DynamicMessage, DynamicMessage>newBuilder()
                 .setType(MethodType.UNARY)
