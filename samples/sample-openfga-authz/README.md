@@ -174,6 +174,14 @@ curl -H "Authorization: Bearer $BOB_TOKEN" http://localhost:8080/v1/orders/42
 curl -X DELETE -H "Authorization: Bearer $BOB_TOKEN" http://localhost:8080/v1/orders/42
 ```
 
+`OpenFgaGatewayAuthorizerIntegrationTest` runs these cases against a real OpenFGA
+(`openfga/openfga` in a container), with the model above and the tuples from step 3. It needs Docker
+or Podman:
+
+```bash
+./gradlew -p samples sample-openfga-authz:integrationTest
+```
+
 ## Contextual tuples
 
 JWT `groups` claims are sent as contextual tuples rather than synchronised into OpenFGA. This

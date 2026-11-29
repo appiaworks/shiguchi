@@ -155,6 +155,14 @@ Two of the ten are there specifically to stay honest about the dangerous cases:
 
 The policy is also `opa check --strict` clean.
 
+`OpaGatewayAuthorizerIntegrationTest` runs the authorizer against this same `policy.rego` and
+`data.json` on a real OPA (`openpolicyagent/opa` in a container), so the input document the gateway
+builds and the policy that reads it are checked together. It needs Docker or Podman:
+
+```bash
+./gradlew -p samples sample-opa-authz:integrationTest
+```
+
 ## Failure modes
 
 An **undefined rule is a deny.** OPA returns `{}` with no `result` key when the queried rule does

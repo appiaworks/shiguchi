@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    { "type": "user" },
+    {
+      "type": "group",
+      "relations": { "member": { "this": {} } },
+      "metadata": {
+        "relations": { "member": { "directly_related_user_types": [{ "type": "user" }] } }
+      }
+    },
+    {
+      "type": "order",
+      "relations": {
+        "owner": { "this": {} },
+        "viewer": { "union": { "child": [{ "this": {} }, { "computedUserset": { "relation": "owner" } }] } }
+      },
+      "metadata": {
+        "relations": {
+          "owner": { "directly_related_user_types": [{ "type": "user" }] },
+          "viewer": {
+            "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }]
+          }
+        }
+      }
+    },
+    {
+      "type": "account",
+      "relations": { "viewer": { "this": {} } },
+      "metadata": {
+        "relations": {
+          "viewer": {
+            "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }]
+          }
+        }
+      }
+    }
+  ]
+}
