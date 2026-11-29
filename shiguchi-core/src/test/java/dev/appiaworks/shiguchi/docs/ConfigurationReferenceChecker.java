@@ -33,7 +33,12 @@ public final class ConfigurationReferenceChecker {
             "shiguchi.graphql.dataloader.cache.refresh",
             "shiguchi.enrich.view.fanout",
             "shiguchi.enrich.view.overflow",
-            "shiguchi.enrich.view.missing.roots");
+            "shiguchi.enrich.view.missing.roots",
+            "shiguchi.enrich.view.invalid.roots",
+            "shiguchi.enrich.view.failed.roots",
+            "shiguchi.enrich.view.overflow.dropped",
+            "shiguchi.enrich.view.stale",
+            "shiguchi.cache.store.errors");
 
     private static final String REFERENCE_PATH = "docs/reference/configuration.md";
 
