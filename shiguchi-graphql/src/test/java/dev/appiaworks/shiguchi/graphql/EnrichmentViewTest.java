@@ -573,7 +573,8 @@ class EnrichmentViewTest {
                 .thenAwait(COALESCE)
                 .expectNextCount(2)
                 .then(() -> {
-                    assertThat(caches.store("Order").get("o1")).isNotNull();
+                    assertThat(caches.store("Order").getAll(List.of("o1")).block())
+                            .containsKey("o1");
                     rootDeletes.tryEmitNext("o1");
                 })
                 .thenAwait(COALESCE)
@@ -582,8 +583,10 @@ class EnrichmentViewTest {
                     assertThat(e.deleted()).isTrue();
                 })
                 .then(() -> {
-                    assertThat(caches.store("Order").get("o1")).isNull();
-                    assertThat(caches.store("Order").get("o2")).isNotNull();
+                    assertThat(caches.store("Order").getAll(List.of("o1")).block())
+                            .doesNotContainKey("o1");
+                    assertThat(caches.store("Order").getAll(List.of("o2")).block())
+                            .containsKey("o2");
                     assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
                                     .block())
                             .isEqualTo(1L);
