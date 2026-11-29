@@ -316,6 +316,11 @@ All three pieces are needed for `resolves_type` to resolve:
 - a `batch_key` field on the target type's message (the loader keys its results by it; without one it falls back to a field named `id`),
 - no existing field on the referencing message with the derived resolver name (`author_id` → `author`).
 
+The target type must also be in the schema. When the service that owns it has not loaded yet (it was
+unavailable at startup and its route load was deferred), the gateway leaves the companion field out, for
+`resolves_type` and `resolves_many` alike, and logs one `WARN` naming the type, the field and the missing type.
+The schema still builds, and the field comes back on the rebuild that follows once that service loads.
+
 ### One-to-many fields
 
 `resolves_type` points from a child to its one parent. The other direction, an author to all their books,
