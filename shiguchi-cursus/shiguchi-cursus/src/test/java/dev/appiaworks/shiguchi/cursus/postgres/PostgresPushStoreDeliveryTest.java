@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.appiaworks.shiguchi.cursus.PushDelivery;
 import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.Topic;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -14,10 +15,12 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.r2dbc.core.DatabaseClient;
 
 @DisplayName("PostgresPushStore delivery log (real Postgres)")
+@Tag(TestPostgres.TAG)
 class PostgresPushStoreDeliveryTest {
 
     private static final String TABLE = "push_event_delivery_test";

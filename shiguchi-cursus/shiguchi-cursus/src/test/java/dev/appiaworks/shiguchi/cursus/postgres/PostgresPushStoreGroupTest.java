@@ -7,6 +7,7 @@ import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.PushStore.Claimed;
 import dev.appiaworks.shiguchi.cursus.PushStore.GroupStatus;
 import dev.appiaworks.shiguchi.cursus.Topic;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import java.time.Duration;
 import java.util.List;
 import java.util.stream.Stream;
@@ -14,10 +15,12 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.r2dbc.core.DatabaseClient;
 
 @DisplayName("PostgresPushStore consumer groups (real Postgres)")
+@Tag(TestPostgres.TAG)
 class PostgresPushStoreGroupTest {
 
     private static final String TABLE = "push_event_group_test";

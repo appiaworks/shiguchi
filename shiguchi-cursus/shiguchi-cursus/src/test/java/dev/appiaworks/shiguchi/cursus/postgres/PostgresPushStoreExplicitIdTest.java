@@ -5,16 +5,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.appiaworks.shiguchi.cursus.PushEvent;
 import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.Topic;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.r2dbc.core.DatabaseClient;
 
 @DisplayName("PostgresPushStore: upstream ids stay attributes (real Postgres)")
+@Tag(TestPostgres.TAG)
 class PostgresPushStoreExplicitIdTest {
 
     private static final String TABLE = "push_event_explicit_id_test";

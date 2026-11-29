@@ -7,8 +7,8 @@ import dev.appiaworks.shiguchi.bff.session.BffSessionKeys;
 import dev.appiaworks.shiguchi.bff.session.BffSessionStore;
 import dev.appiaworks.shiguchi.bff.starter.BffRefreshSupport.Reply;
 import dev.appiaworks.shiguchi.bff.testing.StubIssuer;
+import dev.appiaworks.shiguchi.testing.postgres.TestPostgres;
 import io.grpc.Server;
-import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.boot.SpringBootConfiguration;
@@ -43,12 +44,12 @@ import org.springframework.web.reactive.function.client.WebClient;
  */
 @DisplayName("BFF token refresh, two instances over PostgreSQL, end to end (Boot 4)")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@Tag(TestPostgres.TAG)
 class BffRefreshJdbcEndToEndTest {
 
     private static final StubIssuer STUB = StubIssuer.start();
     private static final Server BACKEND = BffTestBackend.start();
     private static final Path PB_FILE = BffTestBackend.writeDescriptorSet();
-    private static EmbeddedPostgres postgres;
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
@@ -63,7 +64,7 @@ class BffRefreshJdbcEndToEndTest {
         /** Each instance opens its own connections to the one database. */
         @Bean
         DataSource dataSource() {
-            return postgres.getPostgresDatabase();
+            return TestPostgres.dataSource();
         }
     }
 
@@ -73,7 +74,6 @@ class BffRefreshJdbcEndToEndTest {
 
     @BeforeAll
     static void start() throws IOException {
-        postgres = EmbeddedPostgres.start();
         List<String> properties = BffRefreshSupport.properties(STUB, BACKEND, PB_FILE);
         properties.add("shiguchi.bff.session.store=JDBC");
         // Tokens are encrypted at rest: every test below runs through the encrypting store.
@@ -90,7 +90,6 @@ class BffRefreshJdbcEndToEndTest {
     static void stop() throws IOException {
         if (second != null) second.close();
         if (first != null) first.close();
-        if (postgres != null) postgres.close();
         BACKEND.shutdownNow();
         STUB.close();
         Files.deleteIfExists(PB_FILE);
