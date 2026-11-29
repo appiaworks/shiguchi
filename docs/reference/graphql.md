@@ -328,17 +328,17 @@ none`). See the [enrichment guide](../guides/enrichment.md).
 | `EnrichmentPlan` | immutable plan: `include`, `includeAll`, `join`, `joinWith`, `onMissingKey(SKIP\|FAIL)`, `maxBatch`, `trackDependencies` |
 | `EnrichResult` | `items()` in input order, `failures()` by input index, `dependencies()` by input index (`EntityRef` set) |
 | `EnrichmentException` | one failure: join `path()`, `key()`, cause |
-| `DataLoaderCaches` | `put`, `evict`, `evictAll`, `isCached` on the per-type entity caches (both providers); `putAsync`, `evictAsync`, `evictAllAsync` return `Mono<Boolean>`, completing once the write is handed to the cache |
-| `EnrichmentView` | `builder(enricher, plan)`, then `build()`; `output()` (`Flux<Enriched>`), `overflow()` (`Flux<Overflow>`), `reenrichAll()`, `reenrichFrom(fingerprint)` (both `Mono<Long>`, the roots queued), `fingerprint()`, static `fingerprint(plan)` |
+| `DataLoaderCaches` | `put`, `evict`, `evictAll`, `isCached` on the per-type entity caches (both providers); `put` and `evict` return false when the type is not cached or the cache already refused the write; `putAsync`, `evictAsync`, `evictAllAsync` return `Mono<Boolean>`, completing once the write is handed to the cache. `put(type, id, Message)` maps the message as the gRPC loader does. Under `SPRING` each entry carries the shape its loader maps the type in; an entry in another shape is a miss |
+| `EnrichmentView` | `builder(enricher, plan)`, then `build()`; `output()` (`Flux<Enriched>`), `overflow()` (`Flux<Overflow>`), `reenrichAll()` (`Mono<Long>`, the roots queued), `reenrichFrom(fingerprint)` (`Mono<Long>`, the roots re-enriched: needs `output()` subscribed, goes a page at a time, and fails, keeping the old entries, when any root came out failed), `fingerprint()`, static `fingerprint(plan)` |
 | `EnrichmentView.Builder` | see the options below |
 | `EnrichmentView.Overflow` | `ref()` (`EntityRef`), `dependents()`: an entity change past `maxFanOut` |
 | `Change` | `upsert(id, entity[, version])`, `delete(id[, version])`; `id()`, `entity()`, `version()` (`Long`, null when unversioned), `deleted()` |
 | `Enriched` | `of(rootId, item, version, failures)`, `deleted(rootId, version)` (a tombstone, version null when unknown), `failed(rootId, failures)` (a root the view gave up on; non-empty failures); `rootId()`, `item()` (null on a tombstone or failure), `version()`, `failures()` (`List<EnrichmentException>`), `deleted()`, `failed()`, `ok()` |
 | `EntityRef` | what an item was built from, by `kind()`, `name()`, `id()`: `entity(type, id)` (`ENTITY`: GraphQL type and entity id, also a one-to-many child by its batch key), `group(loaderName, parentKey)` (`GROUP`: the children of a one-to-many loader such as `Book#by:authorId` under one parent), `custom(joinName, key)` (`CUSTOM`: a `joinWith` key), `of(kind, name, id)` |
-| `DependencyIndex` | SPI, per plan fingerprint: `replaceAll(fp, List<Replace>)` (each `Replace(rootId, version, dependencies, revive)` atomic on its own, one `Boolean` per write, false when a newer version or a tombstone rejected it), `remove(fp, rootId, version)` (leaves a tombstone), `dependentCount(fp, ref)`, `dependents(fp, ref, cursor, limit)`, `rootIds(fp, cursor, limit)` (pages by root id, `Page(ids, next)`), `drop(fp)`, `recordFingerprint(viewName, fp)` (returns the previous one) |
+| `DependencyIndex` | SPI, per plan fingerprint: `replaceAll(fp, List<Replace>)` (each `Replace.of(rootId, version, dependencies, revive)` atomic on its own, one `Boolean` per write, false when a newer version or a tombstone rejected it), `remove(fp, rootId, version)` (leaves a tombstone), `dependentCount(fp, ref)`, `dependents(fp, ref, cursor, limit)`, `rootIds(fp, cursor, limit)` (pages by root id, `Page.of(ids, next)`, `Page.empty()`), `drop(fp)`, `registerFingerprint(viewName, fp)` (atomic; returns the view's earlier fingerprints not yet retired, oldest first, so the plans to migrate from; empty when a newer plan is registered), `retireFingerprint(viewName, fp)` (after a completed migration). `Page` and `Replace` are final classes |
 | `InMemoryDependencyIndex` | default; `new InMemoryDependencyIndex()` or `(tombstoneTtl)`, tombstones kept 24 h by default (`DEFAULT_TOMBSTONE_TTL`) |
-| `RedisDependencyIndex` | `(redis)`, `(redis, prefix)`, `(redis, prefix, tombstoneTtl)` on a `ReactiveStringRedisTemplate`; prefix `shiguchi:enrich`, tombstones 24 h by default; each replace or remove is one version-conditional Lua script; one plan's keys share a hash tag (one Cluster slot) |
-| `RootStore` | the roots kept for refetching when no loader serves the root type: `put(rootId, root)`, `putAll(roots)`, `get(rootIds)`, `remove(rootId)`, `asLoader()`; `InMemoryRootStore`, `RedisRootStore(redis, name)` or `(redis, prefix, name)` (one `name` per view) |
+| `RedisDependencyIndex` | package `dev.appiaworks.shiguchi.graphql.redis`; `(redis)`, `(redis, prefix)`, `(redis, prefix, tombstoneTtl)` on a `ReactiveStringRedisTemplate`; prefix `shiguchi:enrich`, tombstones 24 h by default; each replace or remove is one version-conditional Lua script; one plan's keys share a hash tag (one Cluster slot) |
+| `RootStore` | the roots kept for refetching when no loader serves the root type: `put(rootId, root, version)` (`Boolean`, false with nothing changed when the stored copy is newer), `putAll(roots, versions)` (the ids written), `get(rootIds)`, `remove(rootId)`, `asLoader()`; `InMemoryRootStore`, `RedisRootStore(redis, name)` (package `dev.appiaworks.shiguchi.graphql.redis`) or `(redis, prefix, name)` (one `name` per view) |
 
 `EnrichmentView.Builder` options:
 
@@ -349,7 +349,7 @@ none`). See the [enrichment guide](../guides/enrichment.md).
 | `rootDeletes(Flux<String>)` | empty | ids of deleted roots: each forgets its index entries and emits `Enriched.deleted` |
 | `changes(type, Flux<Change>)` | — | changes of the entities of one GraphQL type (`ENTITY`); call once per type |
 | `changes(kind, name, Flux<Change>)` | — | changes of a `GROUP` (loader name; the change id is the parent key) or `CUSTOM` (join name) ref |
-| `name(name)` | unset | records the plan fingerprint under this name in the index; a changed fingerprint re-enriches the previous plan's roots and drops its entries |
+| `name(name)` | unset | registers the plan fingerprint under this name in the index; a changed fingerprint re-enriches the previous plan's roots, then drops and retires its entries. An interrupted migration resumes on the next start; an instance still on an older plan never migrates back |
 | `rootLoader(loader)` / `rootStore(store)` | the `Enricher`'s loader for the root type | how roots are refetched; `build()` fails with none of the three |
 | `index(index)` | `InMemoryDependencyIndex` | where the dependencies live |
 | `caches(caches)` | none | `DataLoaderCaches` entity changes write through to, and roots are put in when their type is cached |
@@ -361,14 +361,18 @@ none`). See the [enrichment guide](../guides/enrichment.md).
 | `maxFanOut(n)` | 100 000 | most roots one change re-enriches before it becomes an `Overflow` |
 | `overflowBuffer(n)` | 1024 | overflows held for a slow `overflow()` subscriber before being dropped |
 | `reenrichPerSecond(n)` | 1 000 | pace of `reenrichAll()` and `reenrichFrom` |
-| `retry(maxRetries, minBackoff)` | 3, 100 ms | exponential retry of a failing batch; then root by root, a root still failing is `Enriched.failed`. `0` goes straight to root by root |
-| `retryOn(predicate)` | all but `IllegalArgumentException`, `IllegalStateException`, `NullPointerException`, `ClassCastException` | which errors are retried |
+| `retry(maxRetries, minBackoff)` | 3, 100 ms | exponential retry of a failing batch, and of a root whose joins failed transiently; then root by root, a root still failing is `Enriched.failed` with its index entry untouched (never a partial document). `0` goes straight to root by root |
+| `retryOn(predicate)` | gRPC `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED`; any non-gRPC error but `IllegalArgumentException`, `IllegalStateException`, `NullPointerException`, `ClassCastException` | which errors are transient, so retried (an `EnrichmentException` is judged by its cause); a root with only non-transient failures comes out enriched with its `failures()` |
 | `metadata(metadata)` | empty | the gRPC metadata every load carries (no caller: route authorization and per-caller credentials do not apply) |
 | `protoJson(protoJson)` | `ProtoJson.defaults()` | how protobuf roots and changes become maps; pass the gateway's |
 | `meterRegistry(registry)` | none | where the view's meters register |
 | `fingerprint(fp)` | `fingerprint(plan)` | overrides the plan fingerprint |
 
-The output never terminates on a bad root or a backend outage. An id-list join with any failed id
+The output never terminates on a bad root or a backend outage, and never completes, even when the
+input streams do: cancel it to stop the view, never `blockLast()` it. A root a change re-enriches that
+the root loader no longer finds comes out as `Enriched.deleted`. A root copy (`RootStore`) is written
+only when its version is newer than the stored one. A change's dependents are paged and streamed,
+each page read retried on its own. An id-list join with any failed id
 resolves to `null` (the failure is listed), never a partial list; an item with no list joins `[]`,
 also under `onMissingKey(FAIL)`. The GraphQL endpoint does the same under `on-error: NULL`.
 
@@ -376,7 +380,13 @@ Meters: Caffeine cache metrics per cached type (`cache.gets`, `cache.puts`, `cac
 `cache=shiguchi-<TypeName>`), the same through Boot's `CacheMetricsRegistrar` under `SPRING`,
 `shiguchi.graphql.dataloader.cache.refresh` (tags `type`, `outcome` = `success`/`failure`/`not_found`) per
 refreshed entity, and `shiguchi.cache.store.errors` (tags `cache`, `op`) for failed reads and writes of a
-`SPRING` cache, which become misses and no-ops. An `EnrichmentView` given a `meterRegistry` records,
+`SPRING` cache, which become misses and no-ops. `op` is `get`, `put` or `decode` (an entry that does
+not read back); `breaker`, a call skipped while the breaker is open (after 5 failures in a row, nothing
+is sent for 5 s, then one probe); `drop`, a write dropped because its epoch was never read on this
+instance (eager epochs only) or the write queue refused it; `collapse`, the REST response cache moving
+its global epoch past 1 000 pending bumps. Refused invalidations stay pending and are resent every
+second. At startup a `SPRING` cache logs a warning when `spring.application.name` is missing or when a
+cache holding per-path or per-type epochs has no entry TTL (those keys expire only through it). An `EnrichmentView` given a `meterRegistry` records,
 tagged `type`:
 
 | Meter | Type | Counts |
@@ -384,9 +394,10 @@ tagged `type`:
 | `shiguchi.enrich.view.fanout` | summary | roots one entity change re-enriches (tag = the changed ref's name) |
 | `shiguchi.enrich.view.overflow` | counter | entity changes not propagated for exceeding `maxFanOut` (tag = the changed ref's name) |
 | `shiguchi.enrich.view.overflow.dropped` | counter | overflows dropped because the `overflow()` subscriber lagged |
-| `shiguchi.enrich.view.missing.roots` | counter | roots a change re-enriches that the root loader no longer finds |
+| `shiguchi.enrich.view.missing.roots` | counter | roots a change re-enriches that the root loader no longer finds (emitted as `Enriched.deleted`) |
 | `shiguchi.enrich.view.invalid.roots` | counter | roots skipped for not being a message of the plan's type or having no id |
 | `shiguchi.enrich.view.failed.roots` | counter | roots given up on after retrying, emitted as `Enriched.failed` |
+| `shiguchi.enrich.view.failed.propagations` | counter | entity changes whose roots were not all re-enriched because the index kept failing (the rest wait for the entity's next change) |
 | `shiguchi.enrich.view.stale` | counter | results and deletes the index rejected as older than what it holds |
 
 ### Introspection
