@@ -239,9 +239,21 @@ public final class ResponseCache implements SchemaReloadListener {
         return new SpringCacheStore<>(
                 cache,
                 environment == null ? null : environment.getProperty("spring.application.name"),
-                RenderedResponseCodec.INSTANCE,
+                codec(rest),
                 errors(config.getCacheName(), meterRegistry),
-                System::currentTimeMillis);
+                System::currentTimeMillis,
+                GLOBAL_EPOCH,
+                name -> name.startsWith(PATH_EPOCH));
+    }
+
+    /** The codec storing the gzipped body of the answers {@code rest.compression} sends gzipped. */
+    static RenderedResponseCodec codec(RestConfig rest) {
+        RestConfig.CompressionConfig compression = rest.getCompression();
+        if (compression == null || !compression.isEnabled()) return RenderedResponseCodec.INSTANCE;
+        long minSize =
+                compression.getMinSize() == null ? 0 : compression.getMinSize().toBytes();
+        return new RenderedResponseCodec(response ->
+                response.body().length >= minSize && ShiguchiFilter.compressible(compression, response.contentType()));
     }
 
     /** Store errors, counted as {@code shiguchi.cache.store.errors{cache,op}} when Micrometer is there. */

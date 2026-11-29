@@ -10,19 +10,33 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 
 /**
  * A {@link RenderedResponse} as bytes, for the {@code SPRING} provider of {@code rest.response-cache}:
- * content type, headers, body and the resource's entity tag. The strong {@code ETag} and the gzipped
- * body are not stored; the decoded response computes them again when first asked.
+ * content type, headers, body, the resource's entity tag, the body's strong tag and, for a body
+ * {@code rest.compression} would gzip, the gzipped body, so a hit on another instance hashes and
+ * compresses nothing.
  */
 final class RenderedResponseCodec implements ValueCodec<RenderedResponse> {
 
-    static final RenderedResponseCodec INSTANCE = new RenderedResponseCodec();
+    /** Stores the gzipped body only when the answer already computed it. */
+    static final RenderedResponseCodec INSTANCE = new RenderedResponseCodec(r -> false);
 
-    private RenderedResponseCodec() {}
+    private final Predicate<RenderedResponse> compressible;
+
+    /** {@code compressible}: whether an answer is sent gzipped, so its gzipped body is worth storing. */
+    RenderedResponseCodec(Predicate<RenderedResponse> compressible) {
+        this.compressible = compressible;
+    }
+
+    /** Version 2 added the strong tag and the gzipped body. */
+    @Override
+    public int version() {
+        return 2;
+    }
 
     @Override
     public byte[] encode(RenderedResponse value) {
@@ -42,6 +56,11 @@ final class RenderedResponseCodec implements ValueCodec<RenderedResponse> {
             out.writeInt(value.body().length);
             out.write(value.body());
             writeNullable(out, value.resourceEtag());
+            out.writeUTF(value.hashTag());
+            byte[] gzipped = value.gzippedIfComputed();
+            if (gzipped == null && compressible.test(value)) gzipped = value.gzipped();
+            out.writeInt(gzipped == null ? -1 : gzipped.length);
+            if (gzipped != null) out.write(gzipped);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -62,8 +81,20 @@ final class RenderedResponseCodec implements ValueCodec<RenderedResponse> {
             byte[] body = new byte[in.readInt()];
             in.readFully(body);
             String resourceEtag = readNullable(in);
+            String hashTag = in.readUTF();
+            int gzippedLength = in.readInt();
+            byte[] gzipped = null;
+            if (gzippedLength >= 0) {
+                gzipped = new byte[gzippedLength];
+                in.readFully(gzipped);
+            }
             return new RenderedResponse(
-                    contentType == null ? null : MediaType.parseMediaType(contentType), headers, body, resourceEtag);
+                    contentType == null ? null : MediaType.parseMediaType(contentType),
+                    headers,
+                    body,
+                    resourceEtag,
+                    hashTag,
+                    gzipped);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
