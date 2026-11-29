@@ -6,6 +6,7 @@ import dev.appiaworks.shiguchi.graphql.DependencyIndex;
 import dev.appiaworks.shiguchi.graphql.EntityRef;
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -47,7 +48,7 @@ class RedisEnrichmentViewStoreTest {
     }
 
     private static boolean replace(DependencyIndex index, String fp, DependencyIndex.Replace r) {
-        return index.replaceAll(fp, List.of(r)).block().getFirst();
+        return index.replaceAll(fp, List.of(r)).block(Duration.ofSeconds(10)).getFirst();
     }
 
     @Test
@@ -60,17 +61,25 @@ class RedisEnrichmentViewStoreTest {
         EntityRef r1 = EntityRef.entity("Region", "r1");
 
         assertThat(index.replaceAll("fp", List.of(put("o1", null, c1, r1), put("o2", null, c1)))
-                        .block())
+                        .block(Duration.ofSeconds(10)))
                 .containsExactly(true, true);
-        assertThat(index.dependentCount("fp", c1).block()).isEqualTo(2L);
+        assertThat(index.dependentCount("fp", c1).block(Duration.ofSeconds(10))).isEqualTo(2L);
 
         replace(index, "fp", put("o1", null, c2, r1));
 
-        assertThat(index.dependents("fp", c1, null, 10).block().ids()).containsExactly("o2");
-        assertThat(index.dependents("fp", c2, null, 10).block().ids()).containsExactly("o1");
-        assertThat(index.dependentCount("fp", r1).block()).isEqualTo(1L);
-        assertThat(index.dependentCount("other", c1).block()).isZero();
-        assertThat(index.rootIds("fp", null, 10).block().ids()).containsExactly("o1", "o2");
+        assertThat(index.dependents("fp", c1, null, 10)
+                        .block(Duration.ofSeconds(10))
+                        .ids())
+                .containsExactly("o2");
+        assertThat(index.dependents("fp", c2, null, 10)
+                        .block(Duration.ofSeconds(10))
+                        .ids())
+                .containsExactly("o1");
+        assertThat(index.dependentCount("fp", r1).block(Duration.ofSeconds(10))).isEqualTo(1L);
+        assertThat(index.dependentCount("other", c1).block(Duration.ofSeconds(10)))
+                .isZero();
+        assertThat(index.rootIds("fp", null, 10).block(Duration.ofSeconds(10)).ids())
+                .containsExactly("o1", "o2");
     }
 
     @Test
@@ -80,11 +89,11 @@ class RedisEnrichmentViewStoreTest {
         EntityRef ref = EntityRef.entity("Customer", "c1");
         for (String id : List.of("b", "a", "e", "c", "d")) replace(index, "fp", put(id, null, ref));
 
-        DependencyIndex.Page first = index.dependents("fp", ref, null, 2).block();
+        DependencyIndex.Page first = index.dependents("fp", ref, null, 2).block(Duration.ofSeconds(10));
         DependencyIndex.Page second =
-                index.dependents("fp", ref, first.next(), 2).block();
+                index.dependents("fp", ref, first.next(), 2).block(Duration.ofSeconds(10));
         DependencyIndex.Page third =
-                index.dependents("fp", ref, second.next(), 2).block();
+                index.dependents("fp", ref, second.next(), 2).block(Duration.ofSeconds(10));
 
         assertThat(first.ids()).containsExactly("a", "b");
         assertThat(second.ids()).containsExactly("c", "d");
@@ -99,11 +108,14 @@ class RedisEnrichmentViewStoreTest {
         EntityRef ref = EntityRef.entity("Customer", "c1");
         replace(index, "fp", put("o1", 4L, ref));
 
-        assertThat(index.remove("fp", "o1", 5L).block()).isTrue();
+        assertThat(index.remove("fp", "o1", 5L).block(Duration.ofSeconds(10))).isTrue();
 
-        assertThat(index.dependentCount("fp", ref).block()).isZero();
-        assertThat(index.rootIds("fp", null, 10).block().ids()).isEmpty();
-        assertThat(template.keys("t3:*").collectList().block()).containsExactly("t3:{fp}:tomb:o1");
+        assertThat(index.dependentCount("fp", ref).block(Duration.ofSeconds(10)))
+                .isZero();
+        assertThat(index.rootIds("fp", null, 10).block(Duration.ofSeconds(10)).ids())
+                .isEmpty();
+        assertThat(template.keys("t3:*").collectList().block(Duration.ofSeconds(10)))
+                .containsExactly("t3:{fp}:tomb:o1");
     }
 
     @Test
@@ -119,8 +131,12 @@ class RedisEnrichmentViewStoreTest {
         assertThat(replace(b, "fp", put("o1", 6L, oldCustomer))).isFalse();
         assertThat(replace(b, "fp", put("o1", 10L, newCustomer))).isTrue();
 
-        assertThat(a.dependents("fp", newCustomer, null, 10).block().ids()).containsExactly("o1");
-        assertThat(a.dependentCount("fp", oldCustomer).block()).isZero();
+        assertThat(a.dependents("fp", newCustomer, null, 10)
+                        .block(Duration.ofSeconds(10))
+                        .ids())
+                .containsExactly("o1");
+        assertThat(a.dependentCount("fp", oldCustomer).block(Duration.ofSeconds(10)))
+                .isZero();
     }
 
     @Test
@@ -130,17 +146,20 @@ class RedisEnrichmentViewStoreTest {
         RedisDependencyIndex index = new RedisDependencyIndex(template, "t6");
         EntityRef ref = EntityRef.entity("Customer", "c1");
         replace(index, "fp", put("o1", 3L, ref));
-        assertThat(index.remove("fp", "o1", 5L).block()).isTrue();
+        assertThat(index.remove("fp", "o1", 5L).block(Duration.ofSeconds(10))).isTrue();
 
         assertThat(replace(index, "fp", DependencyIndex.Replace.of("o1", null, Set.of(ref), false)))
                 .isFalse();
         assertThat(replace(index, "fp", put("o1", 4L, ref))).isFalse();
-        assertThat(index.remove("fp", "o1", 4L).block()).isFalse();
-        assertThat(index.rootIds("fp", null, 10).block().ids()).isEmpty();
+        assertThat(index.remove("fp", "o1", 4L).block(Duration.ofSeconds(10))).isFalse();
+        assertThat(index.rootIds("fp", null, 10).block(Duration.ofSeconds(10)).ids())
+                .isEmpty();
 
         assertThat(replace(index, "fp", put("o1", 6L, ref))).isTrue();
-        assertThat(index.rootIds("fp", null, 10).block().ids()).containsExactly("o1");
-        assertThat(template.hasKey("t6:{fp}:tomb:o1").block()).isFalse();
+        assertThat(index.rootIds("fp", null, 10).block(Duration.ofSeconds(10)).ids())
+                .containsExactly("o1");
+        assertThat(template.hasKey("t6:{fp}:tomb:o1").block(Duration.ofSeconds(10)))
+                .isFalse();
     }
 
     @Test
@@ -153,7 +172,7 @@ class RedisEnrichmentViewStoreTest {
 
         RedisDependencyIndex index = new RedisDependencyIndex(template, "t7");
         replace(index, "fp", put("o1", null, EntityRef.entity("ab", "c")));
-        assertThat(index.dependentCount("fp", EntityRef.entity("a", "bc")).block())
+        assertThat(index.dependentCount("fp", EntityRef.entity("a", "bc")).block(Duration.ofSeconds(10)))
                 .isZero();
     }
 
@@ -165,10 +184,12 @@ class RedisEnrichmentViewStoreTest {
         replace(index, "old", put("o1", 1L, ref));
         replace(index, "new", put("o1", 1L, ref));
 
-        index.drop("old").block();
+        index.drop("old").block(Duration.ofSeconds(10));
 
-        assertThat(index.rootIds("old", null, 10).block().ids()).isEmpty();
-        assertThat(index.rootIds("new", null, 10).block().ids()).containsExactly("o1");
+        assertThat(index.rootIds("old", null, 10).block(Duration.ofSeconds(10)).ids())
+                .isEmpty();
+        assertThat(index.rootIds("new", null, 10).block(Duration.ofSeconds(10)).ids())
+                .containsExactly("o1");
     }
 
     @Test
@@ -181,18 +202,19 @@ class RedisEnrichmentViewStoreTest {
                                 "o1", Map.of("id", "o1", "title", "One", "version", 3),
                                 "o2", Map.of("id", "o2", "title", "Two")),
                         Map.of("o1", 3L))
-                .block();
-        other.put("o1", Map.of("id", "o1", "title", "Invoice"), null).block();
+                .block(Duration.ofSeconds(10));
+        other.put("o1", Map.of("id", "o1", "title", "Invoice"), null).block(Duration.ofSeconds(10));
 
         Map<String, Map<String, Object>> found =
-                store.get(List.of("o1", "missing", "o2")).block();
+                store.get(List.of("o1", "missing", "o2")).block(Duration.ofSeconds(10));
 
         assertThat(found).containsOnlyKeys("o1", "o2");
         assertThat(found.get("o1")).containsEntry("title", "One").containsEntry("version", 3);
-        assertThat(other.get(List.of("o1")).block().get("o1")).containsEntry("title", "Invoice");
+        assertThat(other.get(List.of("o1")).block(Duration.ofSeconds(10)).get("o1"))
+                .containsEntry("title", "Invoice");
 
-        store.remove("o1").block();
-        assertThat(store.get(List.of("o1")).block()).isEmpty();
+        store.remove("o1").block(Duration.ofSeconds(10));
+        assertThat(store.get(List.of("o1")).block(Duration.ofSeconds(10))).isEmpty();
     }
 
     @Test
@@ -200,24 +222,26 @@ class RedisEnrichmentViewStoreTest {
             "GIVEN a root stored at v2 WHEN v1 arrives late and then an unversioned copy SHOULD keep v2 and let the unversioned one through")
     void GIVEN_newerStoredRoot_WHEN_olderArrives_SHOULD_rejectIt() {
         RedisRootStore store = new RedisRootStore(template, "t9", "orders");
-        assertThat(store.put("o1", Map.of("id", "o1", "title", "Two"), 2L).block())
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "Two"), 2L).block(Duration.ofSeconds(10)))
                 .isTrue();
 
-        assertThat(store.put("o1", Map.of("id", "o1", "title", "One"), 1L).block())
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "One"), 1L).block(Duration.ofSeconds(10)))
                 .isFalse();
         assertThat(store.putAll(Map.of("o1", Map.of("id", "o1", "title", "One")), Map.of("o1", 1L))
-                        .block())
+                        .block(Duration.ofSeconds(10)))
                 .isEmpty();
-        assertThat(store.get(List.of("o1")).block().get("o1")).containsEntry("title", "Two");
+        assertThat(store.get(List.of("o1")).block(Duration.ofSeconds(10)).get("o1"))
+                .containsEntry("title", "Two");
 
-        assertThat(store.put("o1", Map.of("id", "o1", "title", "Plain"), null).block())
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "Plain"), null).block(Duration.ofSeconds(10)))
                 .isTrue();
-        assertThat(store.put("o1", Map.of("id", "o1", "title", "One"), 1L).block())
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "One"), 1L).block(Duration.ofSeconds(10)))
                 .as("the unversioned write kept v2")
                 .isFalse();
-        assertThat(store.put("o1", Map.of("id", "o1", "title", "Ten"), 10L).block())
+        assertThat(store.put("o1", Map.of("id", "o1", "title", "Ten"), 10L).block(Duration.ofSeconds(10)))
                 .isTrue();
-        assertThat(store.get(List.of("o1")).block().get("o1")).containsEntry("title", "Ten");
+        assertThat(store.get(List.of("o1")).block(Duration.ofSeconds(10)).get("o1"))
+                .containsEntry("title", "Ten");
     }
 
     @Test
@@ -226,16 +250,22 @@ class RedisEnrichmentViewStoreTest {
     void GIVEN_registeredPlans_WHEN_olderRegistersAgain_SHOULD_beSuperseded() {
         RedisDependencyIndex index = new RedisDependencyIndex(template, "t10");
 
-        assertThat(index.registerFingerprint("orders", "a").block()).isEmpty();
-        assertThat(index.registerFingerprint("orders", "b").block()).containsExactly("a");
-        assertThat(index.registerFingerprint("orders", "c").block()).containsExactly("a", "b");
-        assertThat(index.registerFingerprint("orders", "b").block())
+        assertThat(index.registerFingerprint("orders", "a").block(Duration.ofSeconds(10)))
+                .isEmpty();
+        assertThat(index.registerFingerprint("orders", "b").block(Duration.ofSeconds(10)))
+                .containsExactly("a");
+        assertThat(index.registerFingerprint("orders", "c").block(Duration.ofSeconds(10)))
+                .containsExactly("a", "b");
+        assertThat(index.registerFingerprint("orders", "b").block(Duration.ofSeconds(10)))
                 .as("superseded")
                 .isEmpty();
 
-        index.retireFingerprint("orders", "a").block();
-        assertThat(index.registerFingerprint("orders", "c").block()).containsExactly("b");
-        assertThat(index.registerFingerprint("orders", "a").block()).isEmpty();
-        assertThat(index.registerFingerprint("invoices", "a").block()).isEmpty();
+        index.retireFingerprint("orders", "a").block(Duration.ofSeconds(10));
+        assertThat(index.registerFingerprint("orders", "c").block(Duration.ofSeconds(10)))
+                .containsExactly("b");
+        assertThat(index.registerFingerprint("orders", "a").block(Duration.ofSeconds(10)))
+                .isEmpty();
+        assertThat(index.registerFingerprint("invoices", "a").block(Duration.ofSeconds(10)))
+                .isEmpty();
     }
 }

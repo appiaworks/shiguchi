@@ -110,6 +110,11 @@ configure(subprojects.filter { it.name != "shiguchi-bom" }) {
     apply(plugin = "org.gradle.test-retry")
     tasks.withType<Test> {
         useJUnitPlatform()
+        // A hung test fails by name after five minutes instead of silently eating the CI job's
+        // timeout. The slowest test runs under a minute. SAME_THREAD (the default mode) interrupts the
+        // test thread, which ends a latch wait, a block() or a Future.get(); SEPARATE_THREAD would run
+        // the body off the thread that extensions set thread-locals on (security context, MDC).
+        systemProperty("junit.jupiter.execution.timeout.default", "5m")
         if (coverage) {
             finalizedBy(tasks.withType<JacocoReport>())
         }

@@ -329,7 +329,7 @@ class EnrichmentViewTest {
         AtomicBoolean deleted = new AtomicBoolean();
         BatchLoader orderLoader = (keys, md) -> {
             orderCalls.add(List.copyOf(keys));
-            if (deleted.compareAndSet(false, true)) index.remove(fp, "o1", 5L).block();
+            if (deleted.compareAndSet(false, true)) index.remove(fp, "o1", 5L).block(Duration.ofSeconds(10));
             Map<String, Map<String, Object>> found = new LinkedHashMap<>();
             for (String k : keys) if (orders.containsKey(k)) found.put(k, orders.get(k));
             return Mono.just(found);
@@ -346,9 +346,12 @@ class EnrichmentViewTest {
                 .then(() -> {
                     assertThat(orderCalls).hasSize(1);
                     assertThat(count(meters, "stale")).isEqualTo(1.0);
-                    assertThat(index.rootIds(fp, null, 10).block().ids()).isEmpty();
+                    assertThat(index.rootIds(fp, null, 10)
+                                    .block(Duration.ofSeconds(10))
+                                    .ids())
+                            .isEmpty();
                     assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
-                                    .block())
+                                    .block(Duration.ofSeconds(10)))
                             .isZero();
                 })
                 .thenCancel()
@@ -377,8 +380,10 @@ class EnrichmentViewTest {
                 .assertNext(e -> assertThat(e.ok()).isTrue())
                 .thenAwait(COALESCE)
                 .expectNext(Enriched.deleted("o1", null))
-                .then(() ->
-                        assertThat(index.rootIds(fp, null, 10).block().ids()).isEmpty())
+                .then(() -> assertThat(index.rootIds(fp, null, 10)
+                                .block(Duration.ofSeconds(10))
+                                .ids())
+                        .isEmpty())
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
     }
@@ -496,10 +501,10 @@ class EnrichmentViewTest {
 
         assertThat(count(metersB, "stale")).isEqualTo(1.0);
         assertThat(index.dependents(fp, EntityRef.custom("customer", "c2"), null, 10)
-                        .block()
+                        .block(Duration.ofSeconds(10))
                         .ids())
                 .containsExactly("o1");
-        assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1")).block())
+        assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1")).block(Duration.ofSeconds(10)))
                 .isZero();
     }
 
@@ -514,23 +519,23 @@ class EnrichmentViewTest {
                 .thenAwait(COALESCE)
                 .expectNextCount(1)
                 .then(() -> assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
-                                .block())
+                                .block(Duration.ofSeconds(10)))
                         .isEqualTo(1L))
                 .then(() -> emitRoots(order("o1", "c2", 2)))
                 .thenAwait(COALESCE)
                 .expectNextCount(1)
                 .then(() -> {
                     assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
-                                    .block())
+                                    .block(Duration.ofSeconds(10)))
                             .isZero();
                     assertThat(index.dependentCount(fp, EntityRef.custom("region", "r1"))
-                                    .block())
+                                    .block(Duration.ofSeconds(10)))
                             .isZero();
                     assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c2"))
-                                    .block())
+                                    .block(Duration.ofSeconds(10)))
                             .isEqualTo(1L);
                     assertThat(index.dependentCount(fp, EntityRef.custom("region", "r2"))
-                                    .block())
+                                    .block(Duration.ofSeconds(10)))
                             .isEqualTo(1L);
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
@@ -578,7 +583,7 @@ class EnrichmentViewTest {
                 .thenAwait(COALESCE)
                 .expectNextCount(2)
                 .then(() -> {
-                    assertThat(caches.store("Order").getAll(List.of("o1")).block())
+                    assertThat(caches.store("Order").getAll(List.of("o1")).block(Duration.ofSeconds(10)))
                             .containsKey("o1");
                     rootDeletes.tryEmitNext("o1");
                 })
@@ -588,14 +593,17 @@ class EnrichmentViewTest {
                     assertThat(e.deleted()).isTrue();
                 })
                 .then(() -> {
-                    assertThat(caches.store("Order").getAll(List.of("o1")).block())
+                    assertThat(caches.store("Order").getAll(List.of("o1")).block(Duration.ofSeconds(10)))
                             .doesNotContainKey("o1");
-                    assertThat(caches.store("Order").getAll(List.of("o2")).block())
+                    assertThat(caches.store("Order").getAll(List.of("o2")).block(Duration.ofSeconds(10)))
                             .containsKey("o2");
                     assertThat(index.dependentCount(fp, EntityRef.custom("customer", "c1"))
-                                    .block())
+                                    .block(Duration.ofSeconds(10)))
                             .isEqualTo(1L);
-                    assertThat(index.rootIds(fp, null, 10).block().ids()).containsExactly("o2");
+                    assertThat(index.rootIds(fp, null, 10)
+                                    .block(Duration.ofSeconds(10))
+                                    .ids())
+                            .containsExactly("o2");
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
                 .thenAwait(PROPAGATE)
@@ -693,7 +701,10 @@ class EnrichmentViewTest {
                 .expectNoEvent(Duration.ofSeconds(5))
                 .then(() -> {
                     assertThat(count(meters, "missing.roots")).isEqualTo(1.0);
-                    assertThat(index.rootIds(fp, null, 10).block().ids()).containsExactly("o1");
+                    assertThat(index.rootIds(fp, null, 10)
+                                    .block(Duration.ofSeconds(10))
+                                    .ids())
+                            .containsExactly("o1");
                 })
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
@@ -739,13 +750,19 @@ class EnrichmentViewTest {
         assertThat(out).extracting(Enriched::rootId).containsExactly("o1", "o2", "o3");
         assertThat(out.get(0).item()).containsOnlyKeys("id", "version", "customer");
         assertThat(orderCalls).containsExactly(List.of("o1", "o2"), List.of("o3"));
-        assertThat(index.rootIds(oldView.fingerprint(), null, 10).block().ids()).isEmpty();
+        assertThat(index.rootIds(oldView.fingerprint(), null, 10)
+                        .block(Duration.ofSeconds(10))
+                        .ids())
+                .isEmpty();
         assertThat(index.dependentCount(oldView.fingerprint(), EntityRef.custom("region", "r1"))
-                        .block())
+                        .block(Duration.ofSeconds(10)))
                 .isZero();
-        assertThat(index.rootIds(newView.fingerprint(), null, 10).block().ids()).containsExactly("o1", "o2", "o3");
+        assertThat(index.rootIds(newView.fingerprint(), null, 10)
+                        .block(Duration.ofSeconds(10))
+                        .ids())
+                .containsExactly("o1", "o2", "o3");
         assertThat(index.dependentCount(newView.fingerprint(), EntityRef.custom("customer", "c1"))
-                        .block())
+                        .block(Duration.ofSeconds(10)))
                 .isEqualTo(2L);
     }
 
@@ -769,7 +786,8 @@ class EnrichmentViewTest {
                 .thenAwait(COALESCE)
                 .expectNextCount(1)
                 .then(() -> {
-                    assertThat(store.get(List.of("o9")).block()).containsKey("o9");
+                    assertThat(store.get(List.of("o9")).block(Duration.ofSeconds(10)))
+                            .containsKey("o9");
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
                 .thenAwait(PROPAGATE)
@@ -808,17 +826,18 @@ class EnrichmentViewTest {
         EntityRef ref = EntityRef.custom("customer", "c1");
         for (String id : List.of("b", "a", "d", "c", "e"))
             index.replaceAll("fp", List.of(DependencyIndex.Replace.of(id, null, Set.of(ref), true)))
-                    .block();
-        DependencyIndex.Page first = index.dependents("fp", ref, null, 2).block();
+                    .block(Duration.ofSeconds(10));
+        DependencyIndex.Page first = index.dependents("fp", ref, null, 2).block(Duration.ofSeconds(10));
         assertThat(first.ids()).containsExactly("a", "b");
         DependencyIndex.Page second =
-                index.dependents("fp", ref, first.next(), 2).block();
+                index.dependents("fp", ref, first.next(), 2).block(Duration.ofSeconds(10));
         assertThat(second.ids()).containsExactly("c", "d");
         DependencyIndex.Page third =
-                index.dependents("fp", ref, second.next(), 2).block();
+                index.dependents("fp", ref, second.next(), 2).block(Duration.ofSeconds(10));
         assertThat(third.ids()).containsExactly("e");
         assertThat(third.next()).isNull();
-        assertThat(index.rootIds("other", null, 2).block().ids()).isEmpty();
+        assertThat(index.rootIds("other", null, 2).block(Duration.ofSeconds(10)).ids())
+                .isEmpty();
     }
 
     @Test
@@ -827,20 +846,21 @@ class EnrichmentViewTest {
     void GIVEN_inMemoryTombstone_WHEN_lateReenrich_SHOULD_rejectUntilRevived() {
         EntityRef ref = EntityRef.custom("customer", "c1");
         index.replaceAll("fp", List.of(DependencyIndex.Replace.of("o1", 3L, Set.of(ref), true)))
-                .block();
-        assertThat(index.remove("fp", "o1", 5L).block()).isTrue();
+                .block(Duration.ofSeconds(10));
+        assertThat(index.remove("fp", "o1", 5L).block(Duration.ofSeconds(10))).isTrue();
 
         assertThat(index.replaceAll("fp", List.of(DependencyIndex.Replace.of("o1", null, Set.of(ref), false)))
-                        .block())
+                        .block(Duration.ofSeconds(10)))
                 .containsExactly(false);
         assertThat(index.replaceAll("fp", List.of(DependencyIndex.Replace.of("o1", 4L, Set.of(ref), true)))
-                        .block())
+                        .block(Duration.ofSeconds(10)))
                 .containsExactly(false);
-        assertThat(index.remove("fp", "o1", 4L).block()).isFalse();
+        assertThat(index.remove("fp", "o1", 4L).block(Duration.ofSeconds(10))).isFalse();
         assertThat(index.replaceAll("fp", List.of(DependencyIndex.Replace.of("o1", 6L, Set.of(ref), true)))
-                        .block())
+                        .block(Duration.ofSeconds(10)))
                 .containsExactly(true);
-        assertThat(index.rootIds("fp", null, 10).block().ids()).containsExactly("o1");
+        assertThat(index.rootIds("fp", null, 10).block(Duration.ofSeconds(10)).ids())
+                .containsExactly("o1");
     }
 
     @Test
@@ -866,7 +886,10 @@ class EnrichmentViewTest {
                 .then(() -> roots.tryEmitNext(Map.of("id", "o1", "customerId", "c1", "title", "One", "version", 1)))
                 .thenAwait(COALESCE)
                 .then(() -> {
-                    assertThat(store.get(List.of("o1")).block().get("o1")).containsEntry("title", "Two");
+                    assertThat(store.get(List.of("o1"))
+                                    .block(Duration.ofSeconds(10))
+                                    .get("o1"))
+                            .containsEntry("title", "Two");
                     assertThat(count(meters, "stale")).isEqualTo(1.0);
                     customerChanges.tryEmitNext(Change.upsert("c1", customers.get("c1")));
                 })
@@ -905,7 +928,7 @@ class EnrichmentViewTest {
                 })
                 .then(() -> {
                     assertThat(index.rootIds(view.fingerprint(), null, 10)
-                                    .block()
+                                    .block(Duration.ofSeconds(10))
                                     .ids())
                             .containsExactly("o2");
                     assertThat(count(meters, "missing.roots")).isEqualTo(1.0);
@@ -986,11 +1009,11 @@ class EnrichmentViewTest {
                     assertThat(customerCalls).hasSize(3);
                     String fp = view.fingerprint();
                     assertThat(index.dependents(fp, EntityRef.custom("customer", "c1"), null, 10)
-                                    .block()
+                                    .block(Duration.ofSeconds(10))
                                     .ids())
                             .containsExactly("o1");
                     assertThat(index.dependents(fp, EntityRef.custom("customer", "c2"), null, 10)
-                                    .block()
+                                    .block(Duration.ofSeconds(10))
                                     .ids())
                             .isEmpty();
                     assertThat(count(meters, "failed.roots")).isEqualTo(1.0);
@@ -1213,8 +1236,10 @@ class EnrichmentViewTest {
                 .verify(Duration.ofSeconds(10));
 
         assertThat(orderCalls).containsExactly(List.of("o1", "o2"));
-        assertThat(index.rootIds(oldFp, null, 10).block().ids()).containsExactly("o1", "o2", "o3");
-        assertThat(index.registerFingerprint("orders", newFp).block()).containsExactly(oldFp);
+        assertThat(index.rootIds(oldFp, null, 10).block(Duration.ofSeconds(10)).ids())
+                .containsExactly("o1", "o2", "o3");
+        assertThat(index.registerFingerprint("orders", newFp).block(Duration.ofSeconds(10)))
+                .containsExactly(oldFp);
 
         clearCalls();
         EnrichmentView restarted = migratingView(customerOnlyPlan(loader(customers, customerCalls)));
@@ -1228,9 +1253,12 @@ class EnrichmentViewTest {
                 .verify(Duration.ofSeconds(10));
 
         assertThat(out).extracting(Enriched::rootId).containsExactly("o1", "o2", "o3");
-        assertThat(index.rootIds(oldFp, null, 10).block().ids()).isEmpty();
-        assertThat(index.rootIds(newFp, null, 10).block().ids()).containsExactly("o1", "o2", "o3");
-        assertThat(index.registerFingerprint("orders", newFp).block()).isEmpty();
+        assertThat(index.rootIds(oldFp, null, 10).block(Duration.ofSeconds(10)).ids())
+                .isEmpty();
+        assertThat(index.rootIds(newFp, null, 10).block(Duration.ofSeconds(10)).ids())
+                .containsExactly("o1", "o2", "o3");
+        assertThat(index.registerFingerprint("orders", newFp).block(Duration.ofSeconds(10)))
+                .isEmpty();
     }
 
     @Test
@@ -1251,8 +1279,9 @@ class EnrichmentViewTest {
                 .verify(Duration.ofSeconds(10));
 
         assertThat(out).allMatch(Enriched::failed);
-        assertThat(index.rootIds(oldFp, null, 10).block().ids()).containsExactly("o1", "o2", "o3");
-        assertThat(index.registerFingerprint("orders", view.fingerprint()).block())
+        assertThat(index.rootIds(oldFp, null, 10).block(Duration.ofSeconds(10)).ids())
+                .containsExactly("o1", "o2", "o3");
+        assertThat(index.registerFingerprint("orders", view.fingerprint()).block(Duration.ofSeconds(10)))
                 .containsExactly(oldFp);
     }
 
@@ -1279,8 +1308,13 @@ class EnrichmentViewTest {
                 .verify(Duration.ofSeconds(10));
 
         assertThat(orderCalls).isEmpty();
-        assertThat(index.rootIds(newView.fingerprint(), null, 10).block().ids()).containsExactly("o1", "o2", "o3");
-        assertThat(index.rootIds(oldFp, null, 10).block().ids()).isEmpty();
-        assertThat(index.registerFingerprint("orders", oldFp).block()).isEmpty();
+        assertThat(index.rootIds(newView.fingerprint(), null, 10)
+                        .block(Duration.ofSeconds(10))
+                        .ids())
+                .containsExactly("o1", "o2", "o3");
+        assertThat(index.rootIds(oldFp, null, 10).block(Duration.ofSeconds(10)).ids())
+                .isEmpty();
+        assertThat(index.registerFingerprint("orders", oldFp).block(Duration.ofSeconds(10)))
+                .isEmpty();
     }
 }
