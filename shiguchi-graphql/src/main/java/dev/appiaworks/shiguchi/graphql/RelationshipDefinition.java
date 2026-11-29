@@ -76,13 +76,18 @@ public final class RelationshipDefinition implements RelationshipSource {
         return Source.BEAN;
     }
 
+    /** The type in {@code from} may be the GraphQL type name or the proto full name. */
     @Override
     public List<Relationship> relationships(Descriptor parent, FieldDescriptor source) {
+        return relationships(parent, source, GraphQlTypeNames.IDENTITY);
+    }
+
+    List<Relationship> relationships(Descriptor parent, FieldDescriptor source, GraphQlTypeNames names) {
         String[] parts = YamlRelationshipSource.split(from);
-        if (!parts[0].equals(parent.getName())) return List.of();
+        if (!names.matches(parts[0], parent)) return List.of();
         if (!parts[1].equals(source.getName()) && !parts[1].equals(source.getJsonName())) return List.of();
         Relationship declared =
-                YamlRelationshipSource.toRelationship(toConfig(), parent.getName(), source.getJsonName());
+                YamlRelationshipSource.toRelationship(toConfig(), names.of(parent), source.getJsonName());
         return List.of(new Relationship(
                 declared.parentType(),
                 declared.fieldName(),

@@ -91,6 +91,19 @@ public class GraphQlSchemaBuilder {
 
     private volatile List<GraphQlContributor> contributors = List.of();
 
+    /** The type names of the last SDL; computed at the start of each build. */
+    private volatile GraphQlTypeNames typeNames = GraphQlTypeNames.IDENTITY;
+    /** The resolver of the build in progress, naming types by {@link #typeNames}. */
+    private RelationshipResolver activeResolver;
+    /** GraphQL type name to {sourceKey, what produced it, service}; scratch, rebuilt with each SDL. */
+    private final Map<String, String[]> typeClaims = new HashMap<>();
+    /** One message per collision found in the build in progress, in the order they were found. */
+    private final Map<String, String> collisions = new LinkedHashMap<>();
+    /** The service whose route is being emitted, for collision messages. */
+    private String currentService = "";
+    /** Collisions and prefix conflicts already logged, so a rebuild does not repeat the WARN. */
+    private final Set<String> warnedTypeNames = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     public GraphQlSchemaBuilder(
             GrpcRouteRegistry registry,
             RelayConnectionTransformer relayTransformer,
@@ -118,7 +131,17 @@ public class GraphQlSchemaBuilder {
 
     /** The resolver in effect, for readers that must agree with the schema (the console's relationship badges). */
     RelationshipResolver relationshipResolver() {
-        return relationshipResolver;
+        return relationshipResolver.withNames(typeNames);
+    }
+
+    /** The resolver of the build in progress (or of the current names, outside a build). */
+    private RelationshipResolver resolver() {
+        return activeResolver != null ? activeResolver : relationshipResolver.withNames(typeNames);
+    }
+
+    /** The type names of the current schema, for readers that turn a configured name into a GraphQL one. */
+    GraphQlTypeNames typeNames() {
+        return typeNames;
     }
 
     /** Beans that add fields of their own (the push module's subscription fields); optional. */
@@ -248,7 +271,18 @@ public class GraphQlSchemaBuilder {
         placeholderOnlyTypes.clear();
         collectingRelationships.clear();
         collectingKeys.clear();
+        typeClaims.clear();
+        collisions.clear();
+        currentService = "";
+        GraphQlTypeNames names = GraphQlTypeNames.compute(registry, gatewayProperties, fieldOptions, warnedTypeNames);
+        this.typeNames = names;
+        activeResolver = relationshipResolver.withNames(names);
         String sdl = generateSdl(federationKeys);
+        if (!collisions.isEmpty() && gatewayProperties.getGraphql().isFailOnTypeCollision()) {
+            throw new IllegalStateException(collisions.size()
+                    + " GraphQL type name collision(s) and shiguchi.graphql.fail-on-type-collision is true:\n  - "
+                    + String.join("\n  - ", collisions.values()));
+        }
         return new SdlResult(
                 sdl,
                 federationKeys != null ? Map.copyOf(federationKeys) : Map.of(),
@@ -291,6 +325,7 @@ public class GraphQlSchemaBuilder {
         for (var entry : registry.graphQlRoutesWithContext()) {
             RouteDefinition route = entry.getKey();
             ServiceEndpointContext ctx = entry.getValue();
+            currentService = ctx.getConfig().getName();
 
             Optional<MethodDescriptor> mdOpt = ctx.lookupMethod(route.getFullServiceName(), route.getMethodName());
 
@@ -303,7 +338,7 @@ public class GraphQlSchemaBuilder {
                         mutations,
                         subscriptions,
                         resolverFields,
-                        route.getGraphQlParentType());
+                        typeNames.canonical(route.getGraphQlParentType()));
                 recordRootCost(route);
                 continue;
             }
@@ -331,26 +366,17 @@ public class GraphQlSchemaBuilder {
                     returnType = emitReturnType(outputDesc, typeDefs, emitted, yamlOverrides, federationKeys);
                     if (returnType == null) {
                         anyConnection = true;
-                        String connName = relayTransformer.connectionTypeName(outputDesc);
-                        typeDefs.putIfAbsent(connName, relayTransformer.generateConnectionSdl(outputDesc));
-                        Descriptor nodeDesc = nodeDescriptor(outputDesc);
-                        if (nodeDesc != null)
-                            emitObjectType(nodeDesc, typeDefs, emitted, 0, yamlOverrides, federationKeys);
-                        returnType = connName;
+                        returnType = emitConnection(outputDesc, typeDefs, emitted, yamlOverrides, federationKeys);
                     }
                 }
             } else if (relayTransformer.isConnectionCandidate(outputDesc)) {
                 anyConnection = true;
-                String connName = relayTransformer.connectionTypeName(outputDesc);
-                typeDefs.putIfAbsent(connName, relayTransformer.generateConnectionSdl(outputDesc));
-                Descriptor nodeDesc = nodeDescriptor(outputDesc);
-                if (nodeDesc != null) emitObjectType(nodeDesc, typeDefs, emitted, 0, yamlOverrides, federationKeys);
-                returnType = connName;
+                returnType = emitConnection(outputDesc, typeDefs, emitted, yamlOverrides, federationKeys);
             } else if (isWellKnown(outputDesc)) {
                 returnType = wellKnownScalar(outputDesc);
             } else {
                 emitObjectType(outputDesc, typeDefs, emitted, 0, yamlOverrides, federationKeys);
-                returnType = outputDesc.getName();
+                returnType = typeNames.of(outputDesc);
             }
 
             // Wrap return type in list for server-streaming non-subscription RPCs.
@@ -373,7 +399,7 @@ public class GraphQlSchemaBuilder {
                     mutations,
                     subscriptions,
                     resolverFields,
-                    route.getGraphQlParentType());
+                    typeNames.canonical(route.getGraphQlParentType()));
             recordRootCost(route);
         }
 
@@ -397,6 +423,7 @@ public class GraphQlSchemaBuilder {
 
         // Fields from outside the routes: each contributor writes into the same buffers.
         for (GraphQlContributor contributor : contributors) {
+            currentService = "contributor " + contributor.getClass().getSimpleName();
             contributor.contributeSchema(new GraphQlContributor.Schema() {
                 @Override
                 public void subscriptionField(String declaration) {
@@ -408,11 +435,12 @@ public class GraphQlSchemaBuilder {
                 public String objectType(Descriptor descriptor) {
                     if (isWellKnown(descriptor)) return wellKnownScalar(descriptor);
                     emitObjectType(descriptor, typeDefs, emitted, 0, yamlOverrides, federationKeys);
-                    return descriptor.getName();
+                    return typeNames.of(descriptor);
                 }
 
                 @Override
                 public void type(String name, String sdl) {
+                    claim(name, "sdl#" + name, "SDL type " + name);
                     if (emitted.add(name)) typeDefs.put(name, sdl.endsWith("\n") ? sdl : sdl + "\n");
                 }
             });
@@ -607,7 +635,7 @@ public class GraphQlSchemaBuilder {
 
         if (!userFields.isEmpty()) {
             if (route.getGraphQlOperationType() == RouteDefinition.GraphQlOperationType.MUTATION) {
-                String inputTypeName = inputDesc.getName() + "Input";
+                String inputTypeName = typeNames.inputOf(inputDesc);
                 emitInputType(inputDesc, inputTypeName, typeDefs, emitted, 0, yamlOverrides);
                 args.append("input: ").append(inputTypeName).append("!");
             } else {
@@ -623,7 +651,7 @@ public class GraphQlSchemaBuilder {
                         args.append(fieldName).append(": ").append(gqlType);
                     }
                 } else {
-                    String inputTypeName = inputDesc.getName() + "Input";
+                    String inputTypeName = typeNames.inputOf(inputDesc);
                     emitInputType(inputDesc, inputTypeName, typeDefs, emitted, 0, yamlOverrides);
                     args.append("input: ").append(inputTypeName);
                 }
@@ -660,15 +688,17 @@ public class GraphQlSchemaBuilder {
             Map<String, FieldOverrideConfig> yamlOverrides,
             Map<String, String> federationKeys) {
 
-        String typeName = descriptor.getName();
-        if (depth > MAX_DEPTH || emitted.contains(typeName) || isWellKnown(descriptor)) return;
+        if (depth > MAX_DEPTH || isWellKnown(descriptor)) return;
+        String typeName = typeNames.of(descriptor);
+        claim(typeName, descriptor.getFullName(), descriptor.getFullName());
+        if (emitted.contains(typeName)) return;
         emitted.add(typeName);
 
         TypeRule typeRule = fieldOptions.typeRule(descriptor);
 
         // Federation keys: (shiguchi.type).keys, else the field marked batch_key.
         List<String> keySets = new ArrayList<>();
-        Optional<RelationshipSource.BatchKey> batchKey = relationshipResolver.batchKey(descriptor);
+        Optional<RelationshipSource.BatchKey> batchKey = resolver().batchKey(descriptor);
         batchKey.ifPresent(collectingKeys::add);
         if (federationKeys != null) {
             for (String key : typeRule.getKeysList()) keySets.add(resolveKeyFields(descriptor, key));
@@ -727,7 +757,7 @@ public class GraphQlSchemaBuilder {
             // Companion resolver fields: resolves_type references and resolves_many lists. A list is
             // nullable [Child!], never [Child!]!, so a failed batch can still null the field
             // instead of failing the parent.
-            for (Relationship rel : relationshipResolver.relationships(descriptor, field)) {
+            for (Relationship rel : resolver().relationships(descriptor, field)) {
                 collectingRelationships.add(rel);
                 sb.append("  ").append(rel.fieldName()).append(": ");
                 if (rel.many() || rel.idList())
@@ -753,7 +783,9 @@ public class GraphQlSchemaBuilder {
             int depth,
             Map<String, FieldOverrideConfig> yamlOverrides) {
 
-        if (depth > MAX_DEPTH || emitted.contains(inputTypeName)) return;
+        if (depth > MAX_DEPTH) return;
+        claim(inputTypeName, descriptor.getFullName() + "#Input", descriptor.getFullName() + " (as an input)");
+        if (emitted.contains(inputTypeName)) return;
         emitted.add(inputTypeName);
 
         StringBuilder sb = new StringBuilder();
@@ -794,10 +826,11 @@ public class GraphQlSchemaBuilder {
         typeDefs.putIfAbsent(inputTypeName, sb.toString());
     }
 
-    private void emitEnumType(EnumDescriptor enumDescriptor, Map<String, String> typeDefs, Set<String> emitted) {
+    private String emitEnumType(EnumDescriptor enumDescriptor, Map<String, String> typeDefs, Set<String> emitted) {
 
-        String enumName = enumDescriptor.getName();
-        if (emitted.contains(enumName)) return;
+        String enumName = typeNames.of(enumDescriptor);
+        claim(enumName, enumDescriptor.getFullName(), enumDescriptor.getFullName());
+        if (emitted.contains(enumName)) return enumName;
         emitted.add(enumName);
 
         StringBuilder sb = new StringBuilder();
@@ -807,6 +840,7 @@ public class GraphQlSchemaBuilder {
                 .forEach(v -> sb.append("  ").append(v.getName()).append("\n"));
         sb.append("}\n");
         typeDefs.putIfAbsent(enumName, sb.toString());
+        return enumName;
     }
 
     private String resolveFieldType(
@@ -835,20 +869,18 @@ public class GraphQlSchemaBuilder {
             case FLOAT, DOUBLE -> "Float";
             case BOOL -> "Boolean";
             case ENUM -> {
-                EnumDescriptor e = field.getEnumType();
-                emitEnumType(e, typeDefs, emitted);
-                yield e.getName();
+                yield emitEnumType(field.getEnumType(), typeDefs, emitted);
             }
             case MESSAGE -> {
                 Descriptor msg = field.getMessageType();
                 if (isWellKnown(msg)) yield wellKnownScalar(msg);
                 if (isInput) {
-                    String nestedInputName = msg.getName() + "Input";
+                    String nestedInputName = typeNames.inputOf(msg);
                     emitInputType(msg, nestedInputName, typeDefs, emitted, depth, yamlOverrides);
                     yield nestedInputName;
                 } else {
                     emitObjectType(msg, typeDefs, emitted, depth, yamlOverrides, federationKeys);
-                    yield msg.getName();
+                    yield typeNames.of(msg);
                 }
             }
             default -> "String";
@@ -883,8 +915,13 @@ public class GraphQlSchemaBuilder {
         }
 
         // YAML override (takes precedence field-by-field)
-        String yamlKey = field.getContainingType().getName() + "." + field.getName();
-        FieldOverrideConfig override = yamlOverrides.get(yamlKey);
+        // Keyed by "Type.field", the type as its GraphQL name or its proto full name.
+        Descriptor owner = field.getContainingType();
+        FieldOverrideConfig override = null;
+        if (!yamlOverrides.isEmpty()) {
+            override = yamlOverrides.get(typeNames.of(owner) + "." + field.getName());
+            if (override == null) override = yamlOverrides.get(owner.getFullName() + "." + field.getName());
+        }
         if (override == null) {
             return new FieldHints(protoRequired, protoId, protoName, protoDefault, protoOmit, protoDesc, protoDepr);
         }
@@ -932,7 +969,48 @@ public class GraphQlSchemaBuilder {
         if (relayTransformer.isConnectionCandidate(outputDesc)) return null;
         if (isWellKnown(outputDesc)) return wellKnownScalar(outputDesc);
         emitObjectType(outputDesc, typeDefs, emitted, 0, yamlOverrides, federationKeys);
-        return outputDesc.getName();
+        return typeNames.of(outputDesc);
+    }
+
+    /**
+     * Emits the Relay Connection and Edge of a paged response and its node type; returns the
+     * Connection name. Both names follow the response's GraphQL name, the node its own.
+     */
+    private String emitConnection(
+            Descriptor outputDesc,
+            Map<String, String> typeDefs,
+            Set<String> emitted,
+            Map<String, FieldOverrideConfig> yamlOverrides,
+            Map<String, String> federationKeys) {
+        String connName = relayTransformer.connectionTypeName(typeNames.of(outputDesc));
+        Descriptor nodeDesc = nodeDescriptor(outputDesc);
+        String nodeType = typeNames.of(nodeDesc);
+        claim(connName, "connection#" + nodeType, "the Relay connection of " + outputDesc.getFullName());
+        claim(
+                connName.replace("Connection", "Edge"),
+                "edge#" + nodeType,
+                "the Relay edge of " + outputDesc.getFullName());
+        typeDefs.putIfAbsent(connName, relayTransformer.generateConnectionSdl(connName, nodeType));
+        emitObjectType(nodeDesc, typeDefs, emitted, 0, yamlOverrides, federationKeys);
+        return connName;
+    }
+
+    /**
+     * Records that {@code name} is produced by {@code sourceKey}. A different source claiming a name
+     * already taken is a collision: the first keeps the name and the other is silently merged into
+     * it, so it is logged once (and fails the build under {@code fail-on-type-collision}).
+     */
+    private void claim(String name, String sourceKey, String what) {
+        String[] previous = typeClaims.putIfAbsent(name, new String[] {sourceKey, what, currentService});
+        if (previous == null || previous[0].equals(sourceKey)) return;
+        String key = name + "|" + previous[0] + "|" + sourceKey;
+        if (collisions.containsKey(key)) return;
+        String message = "GraphQL type name collision: '" + name + "' is generated from " + previous[1]
+                + " (service '" + previous[2] + "') and from " + what + " (service '" + currentService
+                + "'); the first keeps the name and the second is merged into it. Rename one with"
+                + " (shiguchi.type).name or (shiguchi.enum_type).name, or give its service a graphql-type-prefix";
+        collisions.put(key, message);
+        if (warnedTypeNames.add(key)) log.warn(message);
     }
 
     private static FieldDescriptor findFieldByJsonName(Descriptor descriptor, String jsonName) {
@@ -960,7 +1038,7 @@ public class GraphQlSchemaBuilder {
             case RESOLVER ->
                 route.getGraphQlParentType() != null
                                 && !route.getGraphQlParentType().isBlank()
-                        ? route.getGraphQlParentType()
+                        ? typeNames.canonical(route.getGraphQlParentType())
                         : "Query";
         };
         collectingCosts.put(parent + "." + route.getGraphQlName(), cost);

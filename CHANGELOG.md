@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **GraphQL type names:** `(shiguchi.type).name` and the new `(shiguchi.enum_type).name` rename a proto message or enum in the GraphQL schema (an input becomes `<name>Input`; the name must be a valid GraphQL name). `graphql-type-prefix` now applies to proto services too (`DYNAMIC`, `STATIC`, `PB_FILE`), not only `REST_DOWNSTREAM`; an explicit name wins and gets no prefix, well-known types are never prefixed, and a type reached by services with different prefixes takes the prefix of the first service in `shiguchi.services` order, with a `WARN`. Configuration that names a type (`relationships[]`, `data-loader.types`/`cache`, `loader_for`, `resolves_type`, `parent_type`) accepts the GraphQL name or the proto full name. A rename also renames the federation entity. With none of this configured the schema is unchanged. See docs/guides/graphql-annotations.md.
+- `shiguchi.graphql.fail-on-type-collision` (default `false`): fail the schema build when two different proto types would get the same GraphQL type name.
+
+### Fixed
+
+- GraphQL type name collisions are now reported. Two proto messages or enums with the same simple name in different packages were silently merged into one GraphQL type; the gateway now logs one `WARN` per collision naming both full names and both services. The merge itself is unchanged unless `fail-on-type-collision` is set.
+
 ### Changed
 
 - **API status:** the Cursus and BFF extension points and four `shiguchi-rest`/`shiguchi-core` types are promoted from `EXPERIMENTAL` to `STABLE` (since 1.0.0), so the compatibility gate holds them to the stable rules: `PushStore`, `PushBroker`, `PushArchive`, `PushSource`, `PushHook`, `PushEvent`, `PushDelivery`, `SourcedEvent`, `Topic`, `TopicPattern`, `Qos`, `PushException` and the `PushProperties` configuration model (`shiguchi-cursus`); `BffSessionStore`, `BffSessionAuthenticator`, `BffSession`, `BffLogin`, `BffSessionClaims`, `BffSessionKeys` and `BffSessionUnavailableException` (`shiguchi-bff`); `JwtPrincipalConverter`, `CookieSessions`, `CookieAuthenticated`, `CookieSessionEnded` and `ResponseCache` (`shiguchi-rest`); `GatewayHostedService` (`shiguchi-core`). The Cursus and BFF facades and built-in stores, the GraphQL extension points, `shiguchi-backend-support` and `GatewayPolicy` stay `EXPERIMENTAL`. See docs/operations/api-compatibility.md.

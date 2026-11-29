@@ -132,6 +132,15 @@ public final class GraphQlOptionReader {
                 : dev.appiaworks.shiguchi.proto.TypeRule.getDefaultInstance();
     }
 
+    /** The {@code (shiguchi.enum_type)} rule of an enum, or the default (empty) rule. */
+    public dev.appiaworks.shiguchi.proto.EnumTypeRule enumTypeRule(
+            com.google.protobuf.Descriptors.EnumDescriptor enumType) {
+        var options = enumType.getOptions();
+        return options.hasExtension(GraphQlProto.enumType)
+                ? options.getExtension(GraphQlProto.enumType)
+                : dev.appiaworks.shiguchi.proto.EnumTypeRule.getDefaultInstance();
+    }
+
     // -------------------------------------------------------------------------
     // Locating the 1079 option
     // -------------------------------------------------------------------------

@@ -182,7 +182,8 @@ public class GrpcDataLoaderRegistryFactory implements SchemaReloadListener {
         for (String typeName : List.copyOf(pipeline.types())) {
             if (!registeredTypes.add(typeName)) continue;
             added++;
-            DataLoaderConfig.TypeCache cacheConfig = config.getCache().get(typeName);
+            DataLoaderConfig.TypeCache cacheConfig =
+                    GrpcBatchDataLoaderRegistrar.configFor(config.getCache(), typeName, registrar.typeNames());
             if (cacheConfig != null) {
                 log.info(
                         "DataLoader for type {} caches entities across requests (ttl={}, maxSize={})",
@@ -287,7 +288,8 @@ public class GrpcDataLoaderRegistryFactory implements SchemaReloadListener {
     private void reportUnmatchedCacheEntries() {
         Set<String> known = pipeline.types();
         List<String> unmatched = config.getCache().keySet().stream()
-                .filter(type -> !known.contains(type))
+                .filter(type ->
+                        !known.contains(GrpcBatchDataLoaderRegistrar.canonicalLoaderName(type, registrar.typeNames())))
                 .toList();
         if (unmatched.isEmpty()) return;
         List<String> pending = pendingServices.get();

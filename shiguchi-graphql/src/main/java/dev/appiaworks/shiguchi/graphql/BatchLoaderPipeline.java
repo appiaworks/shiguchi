@@ -116,7 +116,8 @@ public class BatchLoaderPipeline {
 
     /** True when a service (gRPC or REST) pins {@code name}'s loader to an endpoint: the pin beats a bean. */
     private boolean pinned(String name) {
-        DataLoaderConfig.TypeConfig typeConfig = config.getTypes().get(name);
+        DataLoaderConfig.TypeConfig typeConfig =
+                GrpcBatchDataLoaderRegistrar.configFor(config.getTypes(), name, grpcRegistrar.typeNames());
         return typeConfig != null
                 && typeConfig.getEndpoint() != null
                 && !typeConfig.getEndpoint().isBlank();
@@ -297,7 +298,8 @@ public class BatchLoaderPipeline {
     }
 
     private BatchLoader layer(String type, BatchLoader raw) {
-        DataLoaderConfig.TypeCache cacheConfig = config.getCache().get(type);
+        DataLoaderConfig.TypeCache cacheConfig =
+                GrpcBatchDataLoaderRegistrar.configFor(config.getCache(), type, grpcRegistrar.typeNames());
         return layers.compute(type, (t, current) -> {
                     if (current != null && current.raw() == raw) return current;
                     BatchOutcome.Loader chunking = (keys, md) -> chunkedOutcome(

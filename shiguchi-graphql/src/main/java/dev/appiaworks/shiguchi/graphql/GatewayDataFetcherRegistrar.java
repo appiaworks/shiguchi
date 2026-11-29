@@ -72,7 +72,9 @@ public class GatewayDataFetcherRegistrar {
                                 "RESOLVER route '{}' has no parent_type; registering on Query", route.getGraphQlName());
                         yield "Query";
                     }
-                    yield pt;
+                    // The same name the schema builder gave the parent: a full name or a pre-prefix
+                    // simple name resolves to the emitted GraphQL type name
+                    yield schemaBuilder != null ? schemaBuilder.typeNames().canonical(pt) : pt;
                 }
             };
             codeRegistryBuilder.dataFetcher(

@@ -9,6 +9,7 @@ import dev.appiaworks.shiguchi.config.GrpcLoaderConfig;
 import dev.appiaworks.shiguchi.config.RelationshipConfig;
 import dev.appiaworks.shiguchi.config.RestBatchLoaderConfig;
 import dev.appiaworks.shiguchi.config.ServiceDefinition;
+import dev.appiaworks.shiguchi.reflection.GraphQlOptionReader;
 import dev.appiaworks.shiguchi.rest.ReactiveGrpcDispatcher;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.OpenApiToDescriptor;
@@ -69,6 +70,10 @@ public class GrpcBatchDataLoaderRegistrar {
     private volatile List<RelationshipDefinition> beanRelationships = List.of();
     private volatile Set<String> beanLoaderNames = Set.of();
     private volatile OpenApiRelationshipIndex openApiIndex;
+    /** The GraphQL type names of the last scan: loader names, YAML types and pins resolve through them. */
+    private volatile GraphQlTypeNames typeNames = GraphQlTypeNames.IDENTITY;
+
+    private final Set<String> warnedTypeNames = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public GrpcBatchDataLoaderRegistrar(GrpcRouteRegistry registry, ReactiveGrpcDispatcher dispatcher) {
         this(registry, dispatcher, new DataLoaderConfig(), null);
@@ -147,6 +152,7 @@ public class GrpcBatchDataLoaderRegistrar {
     @PostConstruct
     synchronized void scan() {
         log.debug("Scanning routes for batch loaders...");
+        typeNames = computeTypeNames();
 
         // type -> endpoint name -> that endpoint's loader route. The registry's contexts hold one
         // service each, so a transient old+new overlap while a service is replaced collapses here.
@@ -156,7 +162,7 @@ public class GrpcBatchDataLoaderRegistrar {
             for (RouteDefinition route : ctx.getRoutes()) {
                 if (!route.isLoader()) continue;
                 candidates
-                        .computeIfAbsent(loaderName(route), t -> new LinkedHashMap<>())
+                        .computeIfAbsent(loaderNameOf(route), t -> new LinkedHashMap<>())
                         .putIfAbsent(endpoint, route);
             }
         }
@@ -237,6 +243,69 @@ public class GrpcBatchDataLoaderRegistrar {
                 : route.getLoaderFor();
     }
 
+    /**
+     * {@link #loaderName} with the type resolved to its GraphQL name: a {@code loader_for} given as
+     * a proto full name, or as the simple name of a type a prefix renamed, names the same loader as
+     * the GraphQL name does.
+     */
+    String loaderNameOf(RouteDefinition route) {
+        String type = typeNames.canonical(route.getLoaderFor());
+        return route.isGroupedLoader() ? groupedName(type, route.getLoaderGroupBy()) : type;
+    }
+
+    /**
+     * A loader name from configuration ({@code data-loader.types.<name>}, {@code data-loader.cache.<name>})
+     * with its type part resolved to the GraphQL name, so the key may be the GraphQL type name or
+     * the proto full name.
+     */
+    String canonicalLoaderName(String name) {
+        return canonicalLoaderName(name, typeNames);
+    }
+
+    static String canonicalLoaderName(String name, GraphQlTypeNames names) {
+        if (name == null || names == null) return name;
+        int by = name.indexOf("#by:");
+        return by < 0 ? names.canonical(name) : names.canonical(name.substring(0, by)) + name.substring(by);
+    }
+
+    /** The entry of a map keyed by loader name for {@code loaderName}, under either spelling of the type. */
+    <V> V configFor(Map<String, V> byName, String loaderName) {
+        return configFor(byName, loaderName, typeNames);
+    }
+
+    /** As {@link #configFor(Map, String)} with the given names; null names match the key as written. */
+    static <V> V configFor(Map<String, V> byName, String loaderName, GraphQlTypeNames names) {
+        if (byName == null || byName.isEmpty()) return null;
+        V value = byName.get(loaderName);
+        if (value != null || names == null) return value;
+        for (Map.Entry<String, V> e : byName.entrySet()) {
+            if (loaderName.equals(canonicalLoaderName(e.getKey(), names))) return e.getValue();
+        }
+        return null;
+    }
+
+    /** The type names for the services loaded now; the schema builder computes the same ones. */
+    GraphQlTypeNames typeNames() {
+        return typeNames;
+    }
+
+    private GraphQlTypeNames computeTypeNames() {
+        try {
+            return GraphQlTypeNames.compute(
+                    registry,
+                    properties,
+                    GraphQlOptionReader.of(
+                            properties != null && properties.getGraphql() != null
+                                    ? properties.getGraphql().getCompatOptions()
+                                    : null),
+                    warnedTypeNames);
+        } catch (IllegalArgumentException e) {
+            // An invalid name or prefix: the schema build reports it; loaders keep the plain names
+            log.debug("GraphQL type names not resolved for the loaders: {}", e.getMessage());
+            return GraphQlTypeNames.IDENTITY;
+        }
+    }
+
     /** {@code Type#by:groupField}, the group field in its JSON (camelCase) spelling. */
     static String groupedName(String type, String groupBy) {
         return type + "#by:" + snakeToCamel(groupBy);
@@ -279,7 +348,7 @@ public class GrpcBatchDataLoaderRegistrar {
      */
     private void checkGroupedCaches(Map<String, Map<String, RouteDefinition>> candidates) {
         for (String name : config.getCache().keySet()) {
-            Map<String, RouteDefinition> byEndpoint = candidates.get(name);
+            Map<String, RouteDefinition> byEndpoint = candidates.get(canonicalLoaderName(name));
             if (byEndpoint == null || byEndpoint.values().stream().noneMatch(RouteDefinition::isGroupedLoader))
                 continue;
             String message = "shiguchi.graphql.data-loader.cache." + name + " names a one-to-many loader (group_by);"
@@ -314,7 +383,7 @@ public class GrpcBatchDataLoaderRegistrar {
                     .orElse(null);
             if (ctx == null) continue; // not loaded yet: checked on the scan that sees it
             Map<String, Descriptor> types = new HashMap<>();
-            for (var fd : ctx.getFileDescriptors().values()) collectMessages(fd.getMessageTypes(), types);
+            for (var fd : ctx.getFileDescriptors().values()) collectMessages(fd.getMessageTypes(), types, typeNames);
             String base = "shiguchi.services[" + i + "] (" + svc.getName() + ")";
             for (int j = 0; j < svc.getRelationships().size(); j++) {
                 RelationshipConfig rel = svc.getRelationships().get(j);
@@ -391,7 +460,8 @@ public class GrpcBatchDataLoaderRegistrar {
             String service = " (service " + entry.serviceName() + ")";
             entry.extensions().problems().forEach(p -> problems.add(p + service));
             Map<String, Descriptor> types = new HashMap<>();
-            for (var fd : entry.context().getFileDescriptors().values()) collectMessages(fd.getMessageTypes(), types);
+            for (var fd : entry.context().getFileDescriptors().values())
+                collectMessages(fd.getMessageTypes(), types, typeNames);
             Set<String> seen = new HashSet<>();
             for (var ref : entry.extensions().references()) {
                 RelationshipConfig rel = new RelationshipConfig();
@@ -415,7 +485,7 @@ public class GrpcBatchDataLoaderRegistrar {
         problems.forEach(log::error);
     }
 
-    private static void addExtensionProblem(
+    private void addExtensionProblem(
             List<String> problems,
             String where,
             RelationshipConfig rel,
@@ -444,7 +514,7 @@ public class GrpcBatchDataLoaderRegistrar {
         if (definitions.isEmpty()) return;
         Map<String, Descriptor> types = new HashMap<>();
         for (ServiceEndpointContext ctx : registry.contextsInStableOrder()) {
-            for (var fd : ctx.getFileDescriptors().values()) collectMessages(fd.getMessageTypes(), types);
+            for (var fd : ctx.getFileDescriptors().values()) collectMessages(fd.getMessageTypes(), types, typeNames);
         }
         boolean allLoaded = true;
         if (properties != null && properties.getServices() != null) {
@@ -471,7 +541,7 @@ public class GrpcBatchDataLoaderRegistrar {
         problems.forEach(log::error);
     }
 
-    private static String relationshipProblem(
+    private String relationshipProblem(
             RelationshipConfig rel,
             Map<String, Descriptor> types,
             Map<String, Map<String, RouteDefinition>> candidates,
@@ -484,7 +554,8 @@ public class GrpcBatchDataLoaderRegistrar {
         FieldDescriptor field = findField(parent, from[1]);
         if (field == null) return "'" + from[1] + "' is not a field of " + parent.getFullName();
         if (rel.getTo() == null || rel.getTo().isBlank()) return "to is required";
-        var declared = YamlRelationshipSource.toRelationship(rel, parent.getName(), field.getJsonName());
+        var declared = YamlRelationshipSource.toRelationship(rel, typeNames.of(parent), field.getJsonName());
+        String to = typeNames.canonical(rel.getTo());
         if (!seen.add(declared.parentType() + "." + declared.fieldName())) {
             return "duplicate: " + declared.parentType() + "." + declared.fieldName()
                     + " is declared twice; give each relationship from the same field its own 'field' name";
@@ -497,17 +568,19 @@ public class GrpcBatchDataLoaderRegistrar {
         }
         if (rel.isMany()) {
             if (rel.getGroupBy() == null || rel.getGroupBy().isBlank()) return "many: true needs group-by";
-            Descriptor child = types.get(rel.getTo());
+            Descriptor child = types.containsKey(to) ? types.get(to) : types.get(rel.getTo());
             if (child != null && findField(child, rel.getGroupBy()) == null) {
                 return "group-by '" + rel.getGroupBy() + "' is not a field of " + child.getFullName();
             }
-            String loader = groupedName(rel.getTo(), rel.getGroupBy());
-            if (!candidates.containsKey(loader) && !restTypes.contains(loader)) {
+            String loader = groupedName(to, rel.getGroupBy());
+            if (!candidates.containsKey(loader)
+                    && !restTypes.contains(loader)
+                    && !restTypes.contains(groupedName(rel.getTo(), rel.getGroupBy()))) {
                 return "no loader for " + rel.getTo() + " with group_by '" + rel.getGroupBy()
                         + "'; declare one in loaders[] or with loader_for/group_by in the proto,"
                         + " or in rest-batch-loaders[] with group-by for a REST_DOWNSTREAM service";
             }
-        } else if (!candidates.containsKey(rel.getTo()) && !restTypes.contains(rel.getTo())) {
+        } else if (!candidates.containsKey(to) && !restTypes.contains(to) && !restTypes.contains(rel.getTo())) {
             return "no loader for type " + rel.getTo() + "; declare one in loaders[] or with loader_for in the proto";
         }
         return null;
@@ -532,10 +605,13 @@ public class GrpcBatchDataLoaderRegistrar {
         return null;
     }
 
-    private static void collectMessages(List<Descriptor> messages, Map<String, Descriptor> into) {
+    /** Indexes messages by GraphQL type name and by proto full name: YAML may use either. */
+    private static void collectMessages(
+            List<Descriptor> messages, Map<String, Descriptor> into, GraphQlTypeNames names) {
         for (Descriptor d : messages) {
-            into.putIfAbsent(d.getName(), d);
-            collectMessages(d.getNestedTypes(), into);
+            into.putIfAbsent(names.of(d), d);
+            into.putIfAbsent(d.getFullName(), d);
+            collectMessages(d.getNestedTypes(), into, names);
         }
     }
 
@@ -585,12 +661,12 @@ public class GrpcBatchDataLoaderRegistrar {
     private void checkPins(Map<String, Map<String, RouteDefinition>> candidates) {
         for (Map.Entry<String, DataLoaderConfig.TypeConfig> entry :
                 config.getTypes().entrySet()) {
-            String type = entry.getKey();
+            String type = canonicalLoaderName(entry.getKey());
             String pin = pinFor(type);
             if (pin == null) continue;
             Map<String, RouteDefinition> byEndpoint = candidates.get(type);
             if (byEndpoint != null && byEndpoint.containsKey(pin)) continue;
-            String message = "shiguchi.graphql.data-loader.types." + type + ".endpoint is " + pin
+            String message = "shiguchi.graphql.data-loader.types." + entry.getKey() + ".endpoint is " + pin
                     + ", but that endpoint has no loader_for " + type;
             if (!started) throw new IllegalStateException(message);
             log.error(message);
@@ -598,7 +674,7 @@ public class GrpcBatchDataLoaderRegistrar {
     }
 
     private String pinFor(String type) {
-        DataLoaderConfig.TypeConfig typeConfig = config.getTypes().get(type);
+        DataLoaderConfig.TypeConfig typeConfig = configFor(config.getTypes(), type);
         if (typeConfig == null || typeConfig.getEndpoint() == null) return null;
         String pin = typeConfig.getEndpoint().trim();
         return pin.isEmpty() ? null : pin;

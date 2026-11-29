@@ -44,6 +44,21 @@ different packages collide. Message nesting is capped at depth 10.
 `LocalDate`, `LocalTime` and `Decimal` are declared only when `shiguchi.json.scalar-types` enables
 them. `JSON`, `DateTime` and `Void` are always declared.
 
+### Type names
+
+An object, input or enum type is named after the proto message or enum's simple name (input types get
+`Input`). Resolution, first match wins: `(shiguchi.type).name` / `(shiguchi.enum_type).name`, then the
+service's `graphql-type-prefix` + simple name, then the simple name. Well-known types
+(`google.protobuf.*`, `google.api.*`) are never renamed or prefixed. Two different proto types that
+end up with the same name are a collision: a `WARN` names both full names and both services, and the
+second is merged into the first, or the build fails with `shiguchi.graphql.fail-on-type-collision`.
+A type reached by services with different prefixes takes the prefix of the first in
+`shiguchi.services` order, with a `WARN`.
+
+Configuration that names a type (`relationships[]` `from`/`to`, `data-loader.types.*`,
+`data-loader.cache.*`, `loader_for`, `resolves_type`, `parent_type`) accepts the GraphQL name
+(`BetaItem`) or the proto full name (`beta.v1.Item`); a simple name carried by only one type also works.
+
 ### Operation type and field name
 
 | Case | Result |
@@ -114,6 +129,8 @@ Full field lists: [proto-options.md](proto-options.md).
 | `directives` | raw directives appended to the field |
 | `(shiguchi.type)` `keys`, `unresolvable` | federation keys; `unresolvable` emits `resolvable: false` |
 | `(shiguchi.type)` `description`, `directives` | type docstring, raw directives |
+| `(shiguchi.type)` `name` | GraphQL name of the object type (input: `<name>Input`); no prefix added |
+| `(shiguchi.enum_type)` `name` | GraphQL name of the enum type; no prefix added |
 | `(shiguchi.method)` `cache_ttl_seconds` | makes the method cacheable by the response cache |
 | `(shiguchi.method)` `auth_scopes` | forces per-caller cache keys |
 
@@ -306,6 +323,8 @@ is the largest among the results.
 (`type _Service { sdl: String! }`); `Query._entities(representations: [_Any!]!): [_Entity]!`; and
 `union _Entity` over keyed types. Keys come from `(shiguchi.type).keys`, else the field with
 `batch_key`. `_entities` resolves by the first single-field key; composite keys are published only.
+The entity name is the GraphQL type name, so `(shiguchi.type).name` or a `graphql-type-prefix` changes
+the `__typename` other subgraphs and the router use for it.
 The federation types and fields (`_Any`, `_Service`, `_Entity`, `_service`, `_entities`) are added by the
 Apollo federation transformer that DGS applies; the gateway supplies the `_entities` fetcher and the
 `__typename` resolution. `_service { sdl }` returns the subgraph SDL without the federation directives,
@@ -334,6 +353,7 @@ All under `shiguchi.graphql`. See [configuration.md](configuration.md).
 | `enabled` | `true` |
 | `selection-projection` | `true` |
 | `federation.enabled` | `false` |
+| `fail-on-type-collision` | `false` |
 | `limits.max-depth` | `0` |
 | `limits.max-complexity` | `0` |
 | `limits.max-stream-items` | `0` |

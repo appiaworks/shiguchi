@@ -12,6 +12,7 @@ Import `shiguchi/annotations.proto` for all of them, or one file on its own.
 | `(shiguchi.graphql)` | `MethodOptions` | `GraphQlRule` |
 | `(shiguchi.field)` | `FieldOptions` | `FieldRule` |
 | `(shiguchi.type)` | `MessageOptions` | `TypeRule` |
+| `(shiguchi.enum_type)` | `EnumOptions` | `EnumTypeRule` |
 
 ### `GraphQlRule`
 
@@ -98,6 +99,16 @@ Usage: option (shiguchi.type) = { keys: "id" };
 | `unresolvable` | `bool` | Emit @key(resolvable: false): other subgraphs may reference the type, this one cannot resolve it. |
 | `directives` | `repeated string` | Raw SDL directives appended verbatim to the type, e.g. '@tag(name: "internal")'. |
 | `description` | `string` | Doc-string emitted as the GraphQL type description. |
+| `name` | `string` | The GraphQL name of the type, instead of the message's simple name. Must be a valid GraphQL name ([_A-Za-z][_0-9A-Za-z]*, not starting with "__"). Used as-is: the service's graphql-type-prefix is not added. When the message is an input, the input type is "<name>Input". Renaming an entity also renames it in the federated supergraph. Example: option (shiguchi.type) = { name: "InventoryContainer" }; |
+
+### `EnumTypeRule`
+
+Enum option: how a proto enum is exposed as a GraphQL enum type.
+Usage: option (shiguchi.enum_type) = { name: "AssetStatus" };
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | `string` | The GraphQL name of the enum, instead of its simple name. Same rules as TypeRule.name. |
 
 ## `shiguchi/method.proto`
 
