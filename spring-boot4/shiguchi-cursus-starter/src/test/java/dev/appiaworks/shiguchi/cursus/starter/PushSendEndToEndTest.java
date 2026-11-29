@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.appiaworks.shiguchi.proto.cursus.DeliverRequest;
 import dev.appiaworks.shiguchi.proto.cursus.PushPeerGrpc;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.StatusRuntimeException;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -38,7 +40,6 @@ import org.springframework.web.reactive.socket.client.ReactorNettyWebSocketClien
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
-import redis.embedded.RedisServer;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
@@ -74,6 +75,7 @@ import tools.jackson.databind.json.JsonMapper;
             "management.endpoints.web.exposure.include=gateway-push,health"
         })
 @DisplayName("Push targeted Send across two instances, end to end (Boot 4)")
+@Tag(TestRedis.TAG)
 class PushSendEndToEndTest {
 
     @SpringBootConfiguration
@@ -112,7 +114,7 @@ class PushSendEndToEndTest {
             .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static int redisPort;
     private static int grpcA;
     private static int grpcB;
@@ -121,7 +123,7 @@ class PushSendEndToEndTest {
 
     @DynamicPropertySource
     static void ports(DynamicPropertyRegistry registry) {
-        registry.add("spring.data.redis.host", () -> "localhost");
+        registry.add("spring.data.redis.host", () -> redis.host());
         registry.add("spring.data.redis.port", () -> redisPort);
         registry.add("shiguchi.grpc.port", () -> grpcA);
         registry.add("shiguchi.cursus.peer.address", () -> "localhost:" + grpcA);
@@ -135,17 +137,16 @@ class PushSendEndToEndTest {
 
     @BeforeAll
     static void startRedisAndSecondInstance() throws IOException {
-        redisPort = freePort();
+        redis = TestRedis.start();
+        redisPort = redis.port();
         grpcA = freePort();
         grpcB = freePort();
-        redis = RedisServer.newRedisServer().port(redisPort).build();
-        redis.start();
         second = new SpringApplicationBuilder(TestApp.class, OwnResources.class)
                 .web(WebApplicationType.REACTIVE)
                 .properties(
                         "server.port=0",
                         "spring.main.banner-mode=off",
-                        "spring.data.redis.host=localhost",
+                        "spring.data.redis.host=" + redis.host(),
                         "spring.data.redis.port=" + redisPort,
                         "shiguchi.ui.enabled=false",
                         "shiguchi.openapi.enabled=false",

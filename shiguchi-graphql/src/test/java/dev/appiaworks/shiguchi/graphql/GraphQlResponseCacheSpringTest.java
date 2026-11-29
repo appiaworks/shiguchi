@@ -10,12 +10,12 @@ import dev.appiaworks.shiguchi.config.GraphQlConfig;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import dev.appiaworks.shiguchi.routing.RouteDefinition.GraphQlOperationType;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import graphql.ExecutionResult;
 import graphql.ExecutionResultImpl;
 import io.grpc.MethodDescriptor;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
@@ -35,6 +35,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.Cache;
 import org.springframework.cache.concurrent.ConcurrentMapCache;
@@ -49,9 +50,9 @@ import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.util.LinkedMultiValueMap;
 import reactor.core.publisher.Mono;
-import redis.embedded.RedisServer;
 
 @DisplayName("GraphQL response cache: the SPRING provider shared by instances")
+@Tag(TestRedis.TAG)
 class GraphQlResponseCacheSpringTest {
 
     private static final String STORE = "lim.Store";
@@ -59,18 +60,14 @@ class GraphQlResponseCacheSpringTest {
     private static final String UPDATE = "mutation { updateItem(id: \"1\") { id } }";
     private static final Duration WAIT = Duration.ofSeconds(5);
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static LettuceConnectionFactory connections;
 
     @BeforeAll
     static void startRedis() throws IOException {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(port).build();
-        redis.start();
-        connections = new LettuceConnectionFactory("localhost", port);
+        redis = TestRedis.start();
+        int port = redis.port();
+        connections = new LettuceConnectionFactory(redis.host(), port);
         connections.afterPropertiesSet();
         // open the connection now: the first one can take longer than the store's read timeout
         try (var connection = connections.getConnection()) {

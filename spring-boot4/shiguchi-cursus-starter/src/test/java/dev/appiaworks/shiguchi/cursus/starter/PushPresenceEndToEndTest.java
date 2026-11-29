@@ -3,8 +3,8 @@ package dev.appiaworks.shiguchi.cursus.starter;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.appiaworks.shiguchi.cursus.PushMetrics;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterAll;
@@ -12,6 +12,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -27,7 +28,6 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
-import redis.embedded.RedisServer;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
@@ -58,6 +58,7 @@ import tools.jackson.databind.json.JsonMapper;
             "management.endpoints.web.exposure.include=gateway-push,health"
         })
 @DisplayName("Push presence across two instances, end to end (Boot 4)")
+@Tag(TestRedis.TAG)
 class PushPresenceEndToEndTest {
 
     @SpringBootConfiguration
@@ -84,24 +85,21 @@ class PushPresenceEndToEndTest {
             .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static int redisPort;
     private static ConfigurableApplicationContext second;
     private static WebClient secondClient;
 
     @DynamicPropertySource
     static void redis(DynamicPropertyRegistry registry) {
-        registry.add("spring.data.redis.host", () -> "localhost");
+        registry.add("spring.data.redis.host", () -> redis.host());
         registry.add("spring.data.redis.port", () -> redisPort);
     }
 
     @BeforeAll
     static void startRedisAndSecondInstance() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            redisPort = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(redisPort).build();
-        redis.start();
+        redis = TestRedis.start();
+        redisPort = redis.port();
         second = instance();
         secondClient = WebClient.create(
                 "http://localhost:" + second.getEnvironment().getRequiredProperty("local.server.port"));
@@ -120,7 +118,7 @@ class PushPresenceEndToEndTest {
                 .properties(
                         "server.port=0",
                         "spring.main.banner-mode=off",
-                        "spring.data.redis.host=localhost",
+                        "spring.data.redis.host=" + redis.host(),
                         "spring.data.redis.port=" + redisPort,
                         "shiguchi.ui.enabled=false",
                         "shiguchi.openapi.enabled=false",

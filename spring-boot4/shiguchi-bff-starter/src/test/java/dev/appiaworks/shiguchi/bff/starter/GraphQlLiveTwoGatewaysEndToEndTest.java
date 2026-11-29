@@ -8,8 +8,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.appiaworks.shiguchi.bff.starter.GraphQlLiveTestSupport.Backend;
 import dev.appiaworks.shiguchi.bff.starter.GraphQlLiveTestSupport.Socket;
 import dev.appiaworks.shiguchi.bff.testing.StubIssuer;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -18,6 +18,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -27,7 +28,6 @@ import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.web.reactive.function.client.WebClient;
-import redis.embedded.RedisServer;
 
 /**
  * Two gateway applications over one embedded Redis with Cursus on and the same gRPC backend: a
@@ -36,6 +36,7 @@ import redis.embedded.RedisServer;
  * result inside the test can only come from the invalidation that crossed Redis.
  */
 @DisplayName("GraphQL live query across two gateways over Redis end to end (Boot 4)")
+@Tag(TestRedis.TAG)
 class GraphQlLiveTwoGatewaysEndToEndTest {
 
     private static final StubIssuer STUB = StubIssuer.start();
@@ -52,7 +53,7 @@ class GraphQlLiveTwoGatewaysEndToEndTest {
         }
     }
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static ConfigurableApplicationContext gatewayA;
     private static ConfigurableApplicationContext gatewayB;
     private static int portA;
@@ -61,12 +62,8 @@ class GraphQlLiveTwoGatewaysEndToEndTest {
 
     @BeforeAll
     static void start() throws IOException {
-        int redisPort;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            redisPort = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(redisPort).build();
-        redis.start();
+        redis = TestRedis.start();
+        int redisPort = redis.port();
         gatewayA = gateway(redisPort, "gateway-a");
         gatewayB = gateway(redisPort, "gateway-b");
         portA = BffRefreshSupport.port(gatewayA);
@@ -89,7 +86,7 @@ class GraphQlLiveTwoGatewaysEndToEndTest {
                 "shiguchi.cursus.broker=REDIS",
                 "shiguchi.cursus.store=REDIS",
                 "shiguchi.cursus.namespaces.user.auth=PRINCIPAL_MATCH",
-                "spring.data.redis.host=localhost",
+                "spring.data.redis.host=" + redis.host(),
                 "spring.data.redis.port=" + redisPort));
         return BffRefreshSupport.start(TestApp.class, properties);
     }

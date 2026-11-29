@@ -4,11 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.appiaworks.shiguchi.config.CacheProvider;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import io.grpc.Metadata;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.math.BigDecimal;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +22,7 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
@@ -31,27 +32,23 @@ import org.springframework.data.redis.cache.RedisCacheManager;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
-import redis.embedded.RedisServer;
 
 @DisplayName("DataLoaderCaches: the SPRING provider shared by instances")
+@Tag(TestRedis.TAG)
 class DataLoaderCachesSpringTest {
 
     private static final Metadata MD = new Metadata();
     private static final Duration WAIT = Duration.ofSeconds(5);
     private static final long T0 = 1_800_000_000_000L;
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static LettuceConnectionFactory connections;
 
     @BeforeAll
     static void startRedis() throws IOException {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(port).build();
-        redis.start();
-        connections = new LettuceConnectionFactory("localhost", port);
+        redis = TestRedis.start();
+        int port = redis.port();
+        connections = new LettuceConnectionFactory(redis.host(), port);
         connections.afterPropertiesSet();
         // open the connection now: the first one can take longer than the store's read timeout
         try (var connection = connections.getConnection()) {

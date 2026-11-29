@@ -7,9 +7,9 @@ import dev.appiaworks.shiguchi.bff.session.BffSessionKeys;
 import dev.appiaworks.shiguchi.bff.session.BffSessionStore;
 import dev.appiaworks.shiguchi.bff.starter.BffRefreshSupport.Reply;
 import dev.appiaworks.shiguchi.bff.testing.StubIssuer;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import io.grpc.Server;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.boot.SpringBootConfiguration;
@@ -33,7 +34,6 @@ import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.WebClient;
-import redis.embedded.RedisServer;
 
 /**
  * The slice's proof on the Boot 4 gateway: two gateway instances sharing one embedded Redis, 25
@@ -42,6 +42,7 @@ import redis.embedded.RedisServer;
  */
 @DisplayName("BFF token refresh, two instances over Redis, end to end (Boot 4)")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@Tag(TestRedis.TAG)
 class BffRefreshRedisEndToEndTest {
 
     private static final StubIssuer STUB = StubIssuer.start();
@@ -59,24 +60,20 @@ class BffRefreshRedisEndToEndTest {
         }
     }
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static ConfigurableApplicationContext first;
     private static ConfigurableApplicationContext second;
     private static List<WebClient> clients;
 
     @BeforeAll
     static void start() throws IOException {
-        int redisPort;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            redisPort = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(redisPort).build();
-        redis.start();
+        redis = TestRedis.start();
+        int redisPort = redis.port();
         List<String> properties = BffRefreshSupport.properties(STUB, BACKEND, PB_FILE);
         properties.addAll(List.of(
                 "shiguchi.bff.session.store=REDIS",
                 "shiguchi.bff.session.redis.key-prefix=e2e:bff:",
-                "spring.data.redis.host=localhost",
+                "spring.data.redis.host=" + redis.host(),
                 "spring.data.redis.port=" + redisPort));
         // Tokens are encrypted at rest: every test below runs through the encrypting store.
         properties.addAll(BffRefreshSupport.encryption());
