@@ -25,10 +25,13 @@ dependencies {
 
     // GrpcPortRegistrationAutoConfiguration runs in a BACKEND app and only when its own Eureka
     // client is on the classpath, so the client is never a dependency of this library.
+    // eureka-client still declares httpclient 4.5.3 (CVE-2020-13956, fixed in 4.5.13). Spring Cloud's
+    // Eureka transport is RestClient/WebClient, so it is dropped rather than upgraded. Its
+    // commons-configuration 1.x / commons-lang 2.x stay: DiscoveryClient needs commons-lang at runtime.
     compileOnly(platform(libs.spring.cloud.train.bom))
-    compileOnly(libs.spring.cloud.eureka.client)
+    compileOnly(libs.spring.cloud.eureka.client) { excludeLegacyEurekaDeps() }
     testImplementation(platform(libs.spring.cloud.train.bom))
-    testImplementation(libs.spring.cloud.eureka.client)
+    testImplementation(libs.spring.cloud.eureka.client) { excludeLegacyEurekaDeps() }
     // Same for the Consul publisher: the backend brings spring-cloud-consul-discovery.
     compileOnly(libs.spring.cloud.consul.discovery)
     testImplementation(libs.spring.cloud.consul.discovery)
@@ -39,4 +42,8 @@ dependencies {
     testImplementation(libs.grpc.inprocess)
     testImplementation(libs.spring.boot.starter.test)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+fun ExternalModuleDependency.excludeLegacyEurekaDeps() {
+    exclude(group = "org.apache.httpcomponents", module = "httpclient")
 }
