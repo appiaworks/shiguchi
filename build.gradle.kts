@@ -163,7 +163,8 @@ configure(subprojects.filter { it.name != "shiguchi-bom" }) {
     configure<com.diffplug.gradle.spotless.SpotlessExtension> {
         ratchetFrom(ratchetBase)
         java {
-            targetExclude("**/build/**")
+            // test-support/ sits outside every project dir, which Spotless refuses; see redisTestModules.
+            targetExclude("**/build/**", rootProject.fileTree("test-support"))
             palantirJavaFormat()
         }
     }
@@ -316,6 +317,41 @@ configure(subprojects.filter { it.name in functionalTestModules }) {
                 url = uri(rootProject.layout.buildDirectory.dir("functional-test-repo"))
             }
         }
+    }
+}
+
+// Redis tests on a current Redis, on demand.
+//
+// `test` runs every Redis test on embedded-redis (Redis 5 on Windows, 6.x elsewhere), so `check` needs
+// no Docker. `integrationTest` runs the same classes (JUnit tag "redis") against a current Redis or
+// Valkey in a container, where Lettuce speaks RESP3: `./gradlew integrationTest -PredisImage=valkey/valkey:8.1`.
+// TestRedis (test-support/redis) picks one or the other from a system property. Not part of `check`; on
+// CI, the Integration tests workflow runs it per image.
+val redisTestModules = setOf(
+    "shiguchi-bff",
+    "shiguchi-core",
+    "shiguchi-cursus",
+    "shiguchi-graphql",
+    "shiguchi-rest",
+    "shiguchi-bff-spring-boot4-starter",
+    "shiguchi-cursus-spring-boot4-starter",
+)
+val redisImage = providers.gradleProperty("redisImage").orElse("redis:8.2")
+configure(subprojects.filter { it.name in redisTestModules }) {
+    val sourceSets = the<SourceSetContainer>()
+    sourceSets.named("test") { java.srcDir(rootProject.layout.projectDirectory.dir("test-support/redis/java")) }
+    dependencies {
+        "testImplementation"("com.github.codemonstur:embedded-redis:1.4.4")
+        "testImplementation"("org.testcontainers:testcontainers")
+    }
+    tasks.register<Test>("integrationTest") {
+        group = "verification"
+        description = "Runs the Redis tests against a Redis container (-PredisImage, needs Docker or Podman)."
+        testClassesDirs = sourceSets["test"].output.classesDirs
+        classpath = sourceSets["test"].runtimeClasspath
+        useJUnitPlatform { includeTags("redis") }
+        systemProperty("shiguchi.test.redis.image", redisImage.get())
+        shouldRunAfter(tasks.named("test"))
     }
 }
 

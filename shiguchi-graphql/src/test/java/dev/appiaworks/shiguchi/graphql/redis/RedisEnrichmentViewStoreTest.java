@@ -4,8 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.appiaworks.shiguchi.graphql.DependencyIndex;
 import dev.appiaworks.shiguchi.graphql.EntityRef;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -13,26 +13,23 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
-import redis.embedded.RedisServer;
 
+@Tag(TestRedis.TAG)
 class RedisEnrichmentViewStoreTest {
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static LettuceConnectionFactory connections;
     private static ReactiveStringRedisTemplate template;
 
     @BeforeAll
     static void startRedis() throws IOException {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(port).build();
-        redis.start();
-        connections = new LettuceConnectionFactory("localhost", port);
+        redis = TestRedis.start();
+        int port = redis.port();
+        connections = new LettuceConnectionFactory(redis.host(), port);
         connections.afterPropertiesSet();
         template = new ReactiveStringRedisTemplate(connections);
     }

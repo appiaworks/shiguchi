@@ -48,7 +48,7 @@ automatic trigger — a run is 20-30 hosted-runner minutes.
 
 Tests that need real infrastructure (Kafka and OpenSearch in containers, through Testcontainers)
 live in `integrationTest` suites, outside `check`, so `./gradlew build` and CI's `Build & Test`
-never need Docker. Today the suite is in `samples/sample-enrich-kafka-opensearch`. Samples build
+never need Docker. The samples suite is in `samples/sample-enrich-kafka-opensearch`. Samples build
 against published artifacts, so publish this checkout first, under a version of its own so a
 released version in `~/.m2` is not overwritten:
 
@@ -79,7 +79,22 @@ On macOS, `podman machine start` prints the socket path to set as `DOCKER_HOST`.
 at least 2 GB of memory (each container's heap is capped at 512 MB). Without a reachable container
 engine the task fails rather than skipping, so a green run always means the tests ran.
 
-On CI the suite runs on demand: dispatch the *Integration tests* workflow from the Actions tab, or
+The libraries' Redis tests (tagged `redis`, in `shiguchi-core`, `-rest`, `-graphql`, `-bff`, `-cursus`
+and the BFF and Cursus starters) run twice. `test` runs them on embedded-redis (Redis 5 on Windows,
+6.x elsewhere), so the normal build needs no Docker. `integrationTest` runs the same classes against
+a container of `-PredisImage` (default `redis:8.2`), where the client speaks RESP3. These are root
+modules, so nothing has to be published first:
+
+```bash
+./gradlew integrationTest                                # redis:8.2
+./gradlew integrationTest -PredisImage=valkey/valkey:8.1
+./gradlew :shiguchi-cursus:integrationTest              # one module
+```
+
+A Redis test starts its server through `TestRedis` (`test-support/redis/java`, added to those modules'
+test sources by the root build): connect to its `host()` and `port()`, never a fixed `localhost`.
+
+On CI both run on demand, the Redis tests on `redis:8.2` and `valkey/valkey:8.1`: dispatch the *Integration tests* workflow from the Actions tab, or
 add the `run-integration` label to a PR.
 
 Rebuild the UI frontend (bundled into `shiguchi-ui` static resources):

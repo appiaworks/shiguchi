@@ -3,8 +3,8 @@ package dev.appiaworks.shiguchi.cursus.starter;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.appiaworks.shiguchi.cursus.PushMetrics;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -14,6 +14,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -34,7 +35,6 @@ import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
-import redis.embedded.RedisServer;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
@@ -72,6 +72,7 @@ import tools.jackson.databind.json.JsonMapper;
             "management.endpoints.web.exposure.include=gateway-push,health"
         })
 @DisplayName("Push archive on Redis: search, republish, tombstone, export end to end (Boot 4)")
+@Tag(TestRedis.TAG)
 class PushRedisArchiveEndToEndTest {
 
     static final String ADMIN_TOKEN = "admin-token";
@@ -109,22 +110,19 @@ class PushRedisArchiveEndToEndTest {
             new ParameterizedTypeReference<>() {};
     private static final String ADMIN = "/actuator/gateway-push";
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static int redisPort;
 
     @DynamicPropertySource
     static void redis(DynamicPropertyRegistry registry) {
-        registry.add("spring.data.redis.host", () -> "localhost");
+        registry.add("spring.data.redis.host", () -> redis.host());
         registry.add("spring.data.redis.port", () -> redisPort);
     }
 
     @BeforeAll
     static void startRedis() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            redisPort = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(redisPort).build();
-        redis.start();
+        redis = TestRedis.start();
+        redisPort = redis.port();
     }
 
     @AfterAll

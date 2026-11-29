@@ -6,14 +6,15 @@ import dev.appiaworks.shiguchi.authz.AuthorizationRequest;
 import dev.appiaworks.shiguchi.authz.ThrottledException;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import io.grpc.MethodDescriptor;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
@@ -23,7 +24,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import redis.embedded.RedisServer;
 
 /**
  * {@code shiguchi.rate-limit.rules[]} with {@code backend: REDIS} against a real (embedded) Redis:
@@ -31,18 +31,16 @@ import redis.embedded.RedisServer;
  * instances, and per-rule isolation. The server is an embedded binary, so no Docker is needed.
  */
 @DisplayName("Rate-limit rules policy over Redis (real Redis)")
+@Tag(TestRedis.TAG)
 class RateLimitRulesRedisTest {
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static int port;
 
     @BeforeAll
     static void startRedis() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(port).build();
-        redis.start();
+        redis = TestRedis.start();
+        port = redis.port();
     }
 
     @AfterAll
@@ -55,7 +53,7 @@ class RateLimitRulesRedisTest {
     static class Infra {
         @Bean(destroyMethod = "destroy")
         LettuceConnectionFactory connections() {
-            LettuceConnectionFactory factory = new LettuceConnectionFactory("localhost", port);
+            LettuceConnectionFactory factory = new LettuceConnectionFactory(redis.host(), port);
             factory.afterPropertiesSet();
             return factory;
         }

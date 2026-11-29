@@ -4,8 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.appiaworks.shiguchi.cursus.PushStore.ConnectionRecord;
 import dev.appiaworks.shiguchi.cursus.Topic;
+import dev.appiaworks.shiguchi.testing.redis.TestRedis;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -13,19 +13,20 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
-import redis.embedded.RedisServer;
 
 @DisplayName("RedisPushStore connection registry (real Redis)")
+@Tag(TestRedis.TAG)
 class RedisPushStoreRegistryTest {
 
     private static final Duration TTL = Duration.ofMinutes(10);
     private static final Instant T0 = Instant.parse("2026-10-11T10:00:00Z");
 
-    private static RedisServer redis;
+    private static TestRedis redis;
     private static LettuceConnectionFactory connections;
     private static ReactiveStringRedisTemplate template;
 
@@ -35,13 +36,9 @@ class RedisPushStoreRegistryTest {
 
     @BeforeAll
     static void startRedis() throws IOException {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        redis = RedisServer.newRedisServer().port(port).build();
-        redis.start();
-        connections = new LettuceConnectionFactory("localhost", port);
+        redis = TestRedis.start();
+        int port = redis.port();
+        connections = new LettuceConnectionFactory(redis.host(), port);
         connections.afterPropertiesSet();
         template = new ReactiveStringRedisTemplate(connections);
     }
