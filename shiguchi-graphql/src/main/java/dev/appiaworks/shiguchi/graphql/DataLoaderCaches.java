@@ -3,9 +3,12 @@ package dev.appiaworks.shiguchi.graphql;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
+import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import dev.appiaworks.protobuf.extras.ProtoJson;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
+import dev.appiaworks.protobuf.extras.serde.ProtoMapConverter;
 import dev.appiaworks.shiguchi.cache.store.CacheManagers;
 import dev.appiaworks.shiguchi.cache.store.Envelope;
 import dev.appiaworks.shiguchi.cache.store.GenerationClock;
@@ -26,10 +29,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import org.springframework.cache.CacheManager;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -75,6 +81,8 @@ public class DataLoaderCaches {
     private final LongSupplier wallClock;
     private final Map<String, Store> stores = new ConcurrentHashMap<>();
     private final GenerationClock clock;
+    /** type -> the shape its loader maps entities in, for the SPRING entries; null = the default. */
+    private volatile Function<String, String> shapes = type -> null;
 
     /** Built-in caches only, no metrics: for use outside a Spring context. */
     public DataLoaderCaches(DataLoaderConfig config) {
@@ -144,22 +152,19 @@ public class DataLoaderCaches {
     public boolean put(String type, String id, Map<String, Object> entity) {
         Store store = store(type);
         if (store == null) return false;
-        store.put(Objects.requireNonNull(id, "id"), Objects.requireNonNull(entity, "entity"));
-        return true;
+        return store.put(Objects.requireNonNull(id, "id"), Objects.requireNonNull(entity, "entity"));
     }
 
     /** Caches a protobuf message, as the loader would have mapped it, as {@code type}'s entity {@code id}. */
     public boolean put(String type, String id, Message entity) {
-        Objects.requireNonNull(entity, "entity");
-        return put(type, id, ProtoJson.defaults().toMap(entity));
+        return put(type, id, toMap(entity));
     }
 
     /** Drops {@code type}'s entity {@code id}: its next load calls the backend. */
     public boolean evict(String type, String id) {
         Store store = store(type);
         if (store == null) return false;
-        store.evict(Objects.requireNonNull(id, "id"));
-        return true;
+        return store.evict(Objects.requireNonNull(id, "id"));
     }
 
     /** Drops every cached entity of {@code type}. */
@@ -179,8 +184,27 @@ public class DataLoaderCaches {
 
     /** {@link #put(String, String, Message)}, completing once the write is handed to the cache. */
     public Mono<Boolean> putAsync(String type, String id, Message entity) {
-        Objects.requireNonNull(entity, "entity");
-        return putAsync(type, id, ProtoJson.defaults().toMap(entity));
+        return putAsync(type, id, toMap(entity));
+    }
+
+    /**
+     * {@code message} as the gRPC batch loader maps a response: the gateway's mapping, not
+     * {@link ProtoJson#defaults()}, which differs for 64-bit integers, enums and well-known types.
+     */
+    static Map<String, Object> toMap(Message message) {
+        Objects.requireNonNull(message, "entity");
+        // always re-read, as the loader's messages are: dynamic all the way down, even when a
+        // DynamicMessage was built with generated sub-messages
+        return ProtoMapConverter.dynamicToMap(toDynamic(message));
+    }
+
+    private static DynamicMessage toDynamic(Message message) {
+        try {
+            return DynamicMessage.parseFrom(message.getDescriptorForType(), message.toByteString());
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalArgumentException(
+                    "Cannot read " + message.getDescriptorForType().getFullName(), e);
+        }
     }
 
     /** {@link #evict}, completing once the evict is handed to the cache. */
@@ -200,6 +224,11 @@ public class DataLoaderCaches {
         return store.clearAsync();
     }
 
+    /** Names the shape each type's loader maps entities in; set by the loader pipeline. */
+    void shapes(Function<String, String> resolver) {
+        this.shapes = resolver == null ? type -> null : resolver;
+    }
+
     /** {@code type}'s cache, created on first use and kept across schema reloads; null when it has none. */
     Store store(String type) {
         if (type == null) return null;
@@ -213,9 +242,17 @@ public class DataLoaderCaches {
                 cacheManager, CACHE_NAME_PREFIX + type, "shiguchi.graphql.data-loader.cache." + type);
         if (springMetrics != null) springMetrics.accept(cache);
         StoreErrors errors = errors(CACHE_NAME_PREFIX + type, meters);
-        SpringCacheStore<Object> remote =
-                new SpringCacheStore<>(cache, namespace, TaggedValueCodec.INSTANCE, errors, wallClock);
-        return new SpringStore(type, remote, c, tombstoneTtl(config), wallClock, meters, errors, clock);
+        // type epochs are lazy: an instance that only writes (a change stream) still writes under them
+        SpringCacheStore<Object> remote = new SpringCacheStore<>(
+                cache,
+                namespace,
+                TaggedValueCodec.INSTANCE,
+                errors,
+                wallClock,
+                null,
+                name -> name.startsWith(SpringStore.EPOCH_PREFIX));
+        return new SpringStore(
+                type, remote, c, tombstoneTtl(config), wallClock, meters, errors, clock, () -> shapes.apply(type));
     }
 
     /** How long an evict's tombstone lives: longer than any load that started before it can take. */
@@ -320,11 +357,11 @@ public class DataLoaderCaches {
         /** Stores what a load that started at generation {@code g0} returned, id by id, unless a newer write won. */
         abstract void putLoaded(Map<String, Map<String, Object>> entities, long g0);
 
-        /** An explicit write: newer than every load in flight. */
-        abstract void put(String id, Map<String, Object> entity);
+        /** An explicit write: newer than every load in flight. False when it is known to be dropped. */
+        abstract boolean put(String id, Map<String, Object> entity);
 
-        /** An explicit evict: loads in flight do not bring the id back. */
-        abstract void evict(String id);
+        /** An explicit evict: loads in flight do not bring the id back. False when it is known to be dropped. */
+        abstract boolean evict(String id);
 
         /** Drops every entity; loads in flight do not bring any back. */
         abstract void clear();
@@ -351,14 +388,12 @@ public class DataLoaderCaches {
 
         /** {@link #put}, completing with whether the write was handed to the cache. */
         Mono<Boolean> putAsync(String id, Map<String, Object> entity) {
-            put(id, entity);
-            return Mono.just(true);
+            return Mono.just(put(id, entity));
         }
 
         /** {@link #evict}, completing with whether the evict was handed to the cache. */
         Mono<Boolean> evictAsync(String id) {
-            evict(id);
-            return Mono.just(true);
+            return Mono.just(evict(id));
         }
 
         /** {@link #clear}, completing once it took effect on this instance. */
@@ -541,29 +576,32 @@ public class DataLoaderCaches {
         @Override
         void putLoaded(Map<String, Map<String, Object>> entities, long g0) {
             long now = ticker.read();
+            // a load is not remembered in generations: only explicit writes are, so a burst of loads
+            // never forgets one and raises the fence (the entry's own generation orders older loads)
             entities.forEach((id, entity) -> cache.asMap().compute(id, (k, current) -> {
                 if (newerThan(k, current, g0)) return current;
-                generations.put(k, g0);
                 return new Entry(entity, now, g0);
             }));
         }
 
         @Override
-        void put(String id, Map<String, Object> entity) {
+        boolean put(String id, Map<String, Object> entity) {
             cache.asMap().compute(id, (k, current) -> {
                 long g = generation();
                 generations.put(k, g);
                 return new Entry(entity, ticker.read(), g);
             });
+            return true;
         }
 
         @Override
-        void evict(String id) {
+        boolean evict(String id) {
             cache.asMap().compute(id, (k, current) -> {
                 // recorded before the entry goes: a load in flight sees it and stores nothing
                 generations.put(k, generation());
                 return null;
             });
+            return true;
         }
 
         @Override
@@ -608,8 +646,20 @@ public class DataLoaderCaches {
      * newer than the load's, less a clock-skew allowance. Entities are copied into plain maps and lists.
      */
     static final class SpringStore extends Store {
-        /** The data loader's caches outlive schema reloads, so its keys carry no schema fingerprint. */
+        /**
+         * The key prefix. The data loader's caches outlive schema reloads, so keys carry no schema
+         * fingerprint: the entity's shape travels in the value ({@link #SHAPE}), and an evict reaches the
+         * id whatever shape its entry was written in.
+         */
         static final String FINGERPRINT = "dl";
+        /** The shape an entry carries when the type's loader names none (beans, REST). */
+        static final String DEFAULT_SHAPE = FINGERPRINT;
+        /** Value fields: the shape the entity was mapped in, and the entity. */
+        static final String SHAPE = "$shape";
+
+        static final String ENTITY = "$entity";
+        /** Prefix of a type's epoch name; lazy, so a write-only instance writes under it. */
+        static final String EPOCH_PREFIX = "type:";
         /** How far apart two instances' clocks may be for a remote write to still count as newer. */
         static final long SKEW_MILLIS = 250;
 
@@ -625,6 +675,8 @@ public class DataLoaderCaches {
         private final Counter failure;
         private final Counter notFound;
         private final Object lock = new Object();
+        private final Supplier<String> shape;
+        private final AtomicBoolean warmed = new AtomicBoolean();
         /** id -> generation of its last write on this instance; forgetting one raises {@link #fence}. */
         private final Cache<String, Long> generations;
         /** No load that started at or before this generation stores anything. */
@@ -638,11 +690,13 @@ public class DataLoaderCaches {
                 LongSupplier wallClock,
                 MeterRegistry meters,
                 StoreErrors errors,
-                GenerationClock clock) {
+                GenerationClock clock,
+                Supplier<String> shape) {
             super(errors, clock);
             this.type = type;
             this.remote = remote;
-            this.epochNames = List.of("type:" + type);
+            this.shape = shape == null ? () -> DEFAULT_SHAPE : shape;
+            this.epochNames = List.of(EPOCH_PREFIX + type);
             this.ttlMillis = config.getTtl().toMillis();
             Duration refreshAfter = config.getRefreshAfter();
             this.refreshMillis = refreshAfter == null ? 0 : refreshAfter.toMillis();
@@ -682,7 +736,15 @@ public class DataLoaderCaches {
             long now = wallClock.getAsLong();
             long staleUntil = now + ttlMillis;
             long freshUntil = refreshMillis > 0 ? now + refreshMillis : staleUntil;
-            return new Envelope<>(serializable(entity), now, freshUntil, staleUntil, epochs, generation);
+            Map<String, Object> value = new LinkedHashMap<>(2);
+            value.put(SHAPE, currentShape());
+            value.put(ENTITY, serializable(entity));
+            return new Envelope<>(value, now, freshUntil, staleUntil, epochs, generation);
+        }
+
+        private String currentShape() {
+            String s = shape.get();
+            return s == null ? DEFAULT_SHAPE : s;
         }
 
         private Envelope<Object> tombstone(long generation) {
@@ -717,10 +779,14 @@ public class DataLoaderCaches {
                         return remote.getAll(byKey.keySet()).collectList().map(entries -> {
                             long now = wallClock.getAsLong();
                             Map<String, Hit> found = new LinkedHashMap<>();
+                            String current = currentShape();
                             for (Map.Entry<String, Envelope<Object>> e : entries) {
                                 Envelope<Object> envelope = e.getValue();
                                 if (envelope.tombstone() || !envelope.validFor(epochs)) continue;
-                                if (!(envelope.value() instanceof Map<?, ?> entity)) continue;
+                                // another shape (a deploy that maps the type differently) is a miss
+                                if (!(envelope.value() instanceof Map<?, ?> value)
+                                        || !current.equals(value.get(SHAPE))
+                                        || !(value.get(ENTITY) instanceof Map<?, ?> entity)) continue;
                                 boolean stale = refreshMillis > 0 && !envelope.fresh(now);
                                 found.put(byKey.get(e.getKey()), new Hit((Map<String, Object>) entity, stale));
                             }
@@ -742,7 +808,7 @@ public class DataLoaderCaches {
         Mono<Void> putLoaded(Map<String, Map<String, Object>> entities, long g0, Object token) {
             if (!(token instanceof List<?> epochs)) return Mono.empty();
             List<String> under = (List<String>) epochs;
-            return conditionally(entities.keySet(), g0, id -> entry(entities.get(id), under, g0));
+            return conditionally(entities.keySet(), g0, false, id -> entry(entities.get(id), under, g0));
         }
 
         @Override
@@ -752,15 +818,18 @@ public class DataLoaderCaches {
 
         @Override
         Mono<Void> evictGone(Collection<String> ids, long g0, Object token) {
-            return conditionally(ids, g0, id -> tombstone(generation()));
+            return conditionally(ids, g0, true, id -> tombstone(generation()));
         }
 
         /**
          * Writes {@code write(id)} for each id no newer write touched: not on this instance since
          * {@code g0}, and not remotely since {@code g0} less the skew allowance. Completes once the
-         * writes are handed to the cache, giving up on waiting after a bounded time.
+         * writes are handed to the cache, giving up on waiting after a bounded time. Only a
+         * {@code remember}ed write enters {@link #generations}: loads do not, so a burst of them never
+         * pushes out an explicit write's generation and raises the fence.
          */
-        private Mono<Void> conditionally(Collection<String> ids, long g0, Function<String, Envelope<Object>> write) {
+        private Mono<Void> conditionally(
+                Collection<String> ids, long g0, boolean remember, Function<String, Envelope<Object>> write) {
             Map<String, String> byKey = new LinkedHashMap<>();
             for (String id : ids) {
                 if (!newerHere(id, g0)) byKey.put(key(id), id);
@@ -779,7 +848,7 @@ public class DataLoaderCaches {
                                     return;
                                 if (newerHere(id, g0)) return;
                                 Envelope<Object> envelope = write.apply(id);
-                                generations.put(id, envelope.generation());
+                                if (remember) generations.put(id, envelope.generation());
                                 writes.add(remote.putAsync(key, envelope));
                             });
                         }
@@ -792,39 +861,96 @@ public class DataLoaderCaches {
         }
 
         @Override
-        void put(String id, Map<String, Object> entity) {
-            putAsync(id, entity);
+        boolean put(String id, Map<String, Object> entity) {
+            return now(putAsync(id, entity));
         }
 
+        /**
+         * Writes {@code entity} under the type's current epoch. When the cache refuses the write (an
+         * open breaker, a full queue, a value it cannot encode) the entry it would have replaced must
+         * not stay: a tombstone takes its place, and if that is refused too the type moves to a new
+         * epoch, which this instance applies at once and sends when the cache is back.
+         */
         @Override
         Mono<Boolean> putAsync(String id, Map<String, Object> entity) {
+            warm();
+            long g;
+            Mono<Boolean> written;
             synchronized (lock) {
-                long g = generation();
+                g = generation();
                 generations.put(id, g);
                 // the epochs are resolved in the write lane, so an evict after this lands after it
-                return remote.putCurrent(key(id), epochNames, entry(entity, List.of(), g));
+                written = remote.putCurrent(key(id), epochNames, entry(entity, List.of(), g));
             }
+            return settle(written, ok -> {
+                if (!ok) invalidate(id, g);
+            });
         }
 
         @Override
-        void evict(String id) {
-            evictAsync(id);
+        boolean evict(String id) {
+            return now(evictAsync(id));
         }
 
+        /** Leaves a tombstone; when the cache refuses it, moves the type to a new epoch instead. */
         @Override
         Mono<Boolean> evictAsync(String id) {
+            Mono<Boolean> written;
             synchronized (lock) {
                 long g = generation();
                 generations.put(id, g);
-                return remote.putAsync(key(id), tombstone(g));
+                written = remote.putAsync(key(id), tombstone(g));
             }
+            return settle(written, ok -> {
+                if (!ok) bumpType();
+            });
+        }
+
+        /** Replaces the entry a refused write of generation {@code g} left behind, unless a newer write did. */
+        private void invalidate(String id, long g) {
+            Mono<Boolean> tombstone;
+            synchronized (lock) {
+                Long last = generations.getIfPresent(id);
+                if (last != null && last != g) return;
+                tombstone = remote.putAsync(key(id), tombstone(g));
+            }
+            settle(tombstone, ok -> {
+                if (!ok) bumpType();
+            });
+        }
+
+        private void bumpType() {
+            fence.accumulateAndGet(generation(), Math::max);
+            remote.bump(epochNames.get(0));
+        }
+
+        /** Reads the type's epoch once, so a write-only instance stamps the current one, not the initial. */
+        private void warm() {
+            if (warmed.compareAndSet(false, true)) remote.epochs(epochNames).subscribe(e -> {}, e -> {});
+        }
+
+        /**
+         * {@code written} with {@code then} run on its outcome whether or not the caller subscribes; an
+         * error counts as refused.
+         */
+        private static Mono<Boolean> settle(Mono<Boolean> written, Consumer<Boolean> then) {
+            Mono<Boolean> settled = written.onErrorReturn(false).doOnNext(then).cache();
+            settled.subscribe(ok -> {}, e -> {});
+            return settled;
+        }
+
+        /** False when {@code result} is already known to be refused; true while it is pending. */
+        private static boolean now(Mono<Boolean> result) {
+            AtomicReference<Boolean> known = new AtomicReference<>();
+            result.subscribe(known::set, e -> known.set(false));
+            Boolean ok = known.get();
+            return ok == null || ok;
         }
 
         @Override
         void clear() {
             // a new epoch, never Cache.clear(): on Redis that scans the keyspace
-            fence.accumulateAndGet(generation(), Math::max);
-            remote.bump(epochNames.get(0));
+            bumpType();
         }
 
         @Override

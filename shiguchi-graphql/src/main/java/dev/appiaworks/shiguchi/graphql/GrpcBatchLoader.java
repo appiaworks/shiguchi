@@ -1,5 +1,7 @@
 package dev.appiaworks.shiguchi.graphql;
 
+import com.google.protobuf.Descriptors;
+import dev.appiaworks.shiguchi.cache.store.SchemaFingerprint;
 import dev.appiaworks.shiguchi.rest.ReactiveGrpcDispatcher;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
@@ -33,6 +35,7 @@ public class GrpcBatchLoader implements BatchLoader {
     private final String batchResultJsonName;
     private final String entityKeyJsonName;
     private final Duration timeout;
+    private volatile String shapeFingerprint;
 
     public GrpcBatchLoader(
             RouteDefinition route,
@@ -110,6 +113,39 @@ public class GrpcBatchLoader implements BatchLoader {
                 .onErrorMap(io.grpc.StatusRuntimeException.class, this::backendError)
                 .doOnError(ex -> log.warn(
                         "[BatchLoader] Batch load failed for route={}: {}", route.getGraphQlName(), ex.getMessage()));
+    }
+
+    /**
+     * The shape this loader maps entities in, for cache entries shared across deploys: the entity
+     * message's descriptor closure plus the service's configuration. Coarse on purpose (any change to
+     * those files or to the service's config gives a new shape); null when the method is unknown.
+     */
+    String shapeFingerprint() {
+        String fingerprint = shapeFingerprint;
+        if (fingerprint != null) return fingerprint;
+        Descriptors.Descriptor entity = entityDescriptor();
+        if (entity == null) return null;
+        String config = ctx.getConfig() == null ? "" : SchemaFingerprint.shapeOf(ctx.getConfig());
+        fingerprint = SchemaFingerprint.of(List.of(entity.getFile()), entity.getFullName() + "\n" + config);
+        shapeFingerprint = fingerprint;
+        return fingerprint;
+    }
+
+    /** The message one entity is: a stream item, or an item of the response's result field. */
+    private Descriptors.Descriptor entityDescriptor() {
+        if (ctx == null) return null;
+        Descriptors.MethodDescriptor method = ctx.lookupMethod(route.getFullServiceName(), route.getMethodName())
+                .orElse(null);
+        if (method == null) return null;
+        Descriptors.Descriptor output = method.getOutputType();
+        if (route.getMethodType() == MethodDescriptor.MethodType.SERVER_STREAMING) return output;
+        for (Descriptors.FieldDescriptor field : output.getFields()) {
+            if (field.getJsonName().equals(batchResultJsonName)
+                    && field.getJavaType() == Descriptors.FieldDescriptor.JavaType.MESSAGE) {
+                return field.getMessageType();
+            }
+        }
+        return null;
     }
 
     /** A gRPC failure with the service and method it came from, so the error a client sees names its backend. */

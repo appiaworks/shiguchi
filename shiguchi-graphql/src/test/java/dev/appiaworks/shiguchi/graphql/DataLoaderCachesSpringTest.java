@@ -14,9 +14,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -303,5 +305,177 @@ class DataLoaderCachesSpringTest {
         assertThat(found.get("followers")).isInstanceOf(Long.class);
         assertThat(found.get("rank")).isInstanceOf(Integer.class);
         assertThat(found.get("score")).isEqualTo(new BigDecimal("0.10"));
+    }
+
+    /** A cache that throws on every operation while {@link #down} is set, as a Redis that goes away. */
+    private static final class ToggleManager extends ConcurrentMapCacheManager {
+        final AtomicBoolean down = new AtomicBoolean();
+
+        @Override
+        protected Cache createConcurrentMapCache(String name) {
+            return new ConcurrentMapCache(name) {
+                private void check() {
+                    if (down.get()) throw new IllegalStateException("cache down");
+                }
+
+                @Override
+                protected Object lookup(Object key) {
+                    check();
+                    return super.lookup(key);
+                }
+
+                @Override
+                public void put(Object key, Object value) {
+                    check();
+                    super.put(key, value);
+                }
+
+                @Override
+                public ValueWrapper putIfAbsent(Object key, Object value) {
+                    check();
+                    return super.putIfAbsent(key, value);
+                }
+
+                @Override
+                public void evict(Object key) {
+                    check();
+                    super.evict(key);
+                }
+            };
+        }
+    }
+
+    /** Loads {@code id} through {@code loader}, swallowing errors: a poll step. */
+    private static String tryLoad(CachingBatchLoader loader, String id) {
+        try {
+            Map<String, Map<String, Object>> found =
+                    loader.loadMapped(List.of(id), MD).block(WAIT);
+            return found == null || !found.containsKey(id) ? null : name(found, id);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN an evict the cache refuses WHEN the cache recovers SHOULD neither instance serve the evicted entity")
+    void GIVEN_an_evict_the_cache_refuses_WHEN_the_cache_recovers_SHOULD_neither_instance_serve_it() throws Exception {
+        ToggleManager shared = new ToggleManager();
+        AtomicLong wallClock = new AtomicLong(T0);
+        DataLoaderConfig config = config(Duration.ofMinutes(10), null);
+        DataLoaderCaches here = caches(config, shared, null, wallClock);
+        DataLoaderCaches there = caches(config, shared, null, wallClock);
+        Backend hereBackend = new Backend();
+        hereBackend.prefix = "v2-";
+        Backend thereBackend = new Backend();
+        thereBackend.prefix = "v2-";
+        CachingBatchLoader hereLoader = new CachingBatchLoader(hereBackend, here.store("Author"));
+        CachingBatchLoader thereLoader = new CachingBatchLoader(thereBackend, there.store("Author"));
+        assertThat(here.putAsync("Author", "a1", Map.of("id", "a1", "name", "old"))
+                        .block(WAIT))
+                .isTrue();
+        assertThat(name(thereLoader.loadMapped(List.of("a1"), MD).block(WAIT), "a1"))
+                .isEqualTo("old");
+
+        shared.down.set(true);
+        assertThat(here.evictAsync("Author", "a1").block(WAIT)).isFalse();
+        for (int i = 0; i < 5; i++) { // enough refusals to open the breaker
+            assertThat(here.putAsync("Author", "x" + i, Map.of("id", "x" + i)).block(WAIT))
+                    .isFalse();
+        }
+        shared.down.set(false);
+        wallClock.addAndGet(6_000); // past the breaker's open window and the local epochs' refresh
+
+        // the refused evict became a new epoch for the type, sent once the cache took writes again
+        await(() -> "v2-a1".equals(tryLoad(hereLoader, "a1")));
+        await(() -> "v2-a1".equals(tryLoad(thereLoader, "a1")));
+    }
+
+    @Test
+    @DisplayName("GIVEN a put the cache refuses WHEN loading SHOULD not serve the entry it replaced, nor drop others")
+    void GIVEN_a_put_the_cache_refuses_WHEN_loading_SHOULD_not_serve_the_entry_it_replaced() throws Exception {
+        ConcurrentMapCacheManager shared = new ConcurrentMapCacheManager();
+        DataLoaderConfig config = config(Duration.ofMinutes(10), null);
+        DataLoaderCaches here = caches(config, shared, null, new AtomicLong(T0));
+        DataLoaderCaches there = caches(config, shared, null, new AtomicLong(T0));
+        Backend backend = new Backend();
+        CachingBatchLoader thereLoader = new CachingBatchLoader(backend, there.store("Author"));
+        assertThat(here.putAsync("Author", "a1", Map.of("id", "a1", "name", "old"))
+                        .block(WAIT))
+                .isTrue();
+        assertThat(here.putAsync("Author", "a2", Map.of("id", "a2", "name", "old"))
+                        .block(WAIT))
+                .isTrue();
+        assertThat(thereLoader.loadMapped(List.of("a1", "a2"), MD).block(WAIT)).hasSize(2);
+        assertThat(backend.calls).isEmpty();
+
+        assertThat(here.putAsync("Author", "a1", Map.of("id", "a1", "when", new Object()))
+                        .block(WAIT))
+                .isFalse();
+
+        // a tombstone replaced the old entry: the next load reaches the backend
+        await(() -> "v1-a1".equals(tryLoad(thereLoader, "a1")));
+        assertThat(name(thereLoader.loadMapped(List.of("a2"), MD).block(WAIT), "a2"))
+                .as("only the refused id: no new epoch for the type")
+                .isEqualTo("old");
+        assertThat(backend.calls).allMatch(call -> call.equals(List.of("a1")));
+    }
+
+    @Test
+    @DisplayName("GIVEN more loaded ids than generations remembered WHEN a load in flight completes SHOULD store it")
+    void GIVEN_more_loaded_ids_than_generations_remembered_WHEN_a_load_completes_SHOULD_store_it() throws Exception {
+        ConcurrentMapCacheManager manager = new ConcurrentMapCacheManager();
+        DataLoaderConfig config = config(Duration.ofMinutes(10), null);
+        DataLoaderCaches caches = caches(config, manager, null, new AtomicLong(T0));
+        DataLoaderCaches.SpringStore store = (DataLoaderCaches.SpringStore) caches.store("Author");
+        Backend backend = new Backend();
+        CachingBatchLoader loader = new CachingBatchLoader(backend, store);
+        int many = DataLoaderCaches.generationsFor(config.getCache().get("Author")) + 100;
+        List<String> burst = IntStream.range(0, many).mapToObj(i -> "b" + i).toList();
+
+        Sinks.One<Map<String, Map<String, Object>>> slow = Sinks.one();
+        backend.next.set(slow.asMono());
+        var inFlight = loader.loadMapped(List.of("z1"), MD).toFuture();
+        await(() -> backend.calls.size() == 1);
+        assertThat(loader.loadMapped(burst, MD).block(WAIT)).hasSize(many);
+        slow.tryEmitValue(Map.of("z1", Map.of("id", "z1", "name", "v1-z1")));
+        inFlight.join();
+
+        // loads are not remembered as writes: the burst forgot none, so no fence stops z1's store
+        await(() -> DataLoaderCachesTest.entryKeys(manager.getCache("shiguchi-Author"))
+                .contains(store.key("z1")));
+        loader.loadMapped(List.of("z1", "b0"), MD).block(WAIT);
+        assertThat(backend.calls).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("GIVEN an entry written in another shape WHEN loading SHOULD miss, and an evict reaches every shape")
+    void GIVEN_an_entry_written_in_another_shape_WHEN_loading_SHOULD_miss() {
+        ConcurrentMapCacheManager shared = new ConcurrentMapCacheManager();
+        DataLoaderConfig config = config(Duration.ofMinutes(10), null);
+        DataLoaderCaches one = caches(config, shared, null, new AtomicLong(T0));
+        DataLoaderCaches two = caches(config, shared, null, new AtomicLong(T0));
+        two.shapes(type -> "s2"); // a deploy whose loader maps Author differently
+        Backend oneBackend = new Backend();
+        Backend twoBackend = new Backend();
+        CachingBatchLoader oneLoader = new CachingBatchLoader(oneBackend, one.store("Author"));
+        CachingBatchLoader twoLoader = new CachingBatchLoader(twoBackend, two.store("Author"));
+
+        assertThat(one.putAsync("Author", "a1", Map.of("id", "a1", "name", "pushed"))
+                        .block(WAIT))
+                .isTrue();
+        assertThat(name(oneLoader.loadMapped(List.of("a1"), MD).block(WAIT), "a1"))
+                .isEqualTo("pushed");
+        assertThat(oneBackend.calls).isEmpty();
+        assertThat(name(twoLoader.loadMapped(List.of("a1"), MD).block(WAIT), "a1"))
+                .as("the other shape's entry is a miss")
+                .isEqualTo("v1-a1");
+        assertThat(twoBackend.calls).hasSize(1);
+
+        assertThat(two.evictAsync("Author", "a1").block(WAIT)).isTrue();
+        assertThat(name(oneLoader.loadMapped(List.of("a1"), MD).block(WAIT), "a1"))
+                .as("the evict, from either shape, removed the entry")
+                .isEqualTo("v1-a1");
+        assertThat(oneBackend.calls).hasSize(1);
     }
 }

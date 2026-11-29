@@ -5,6 +5,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
+import com.google.protobuf.DescriptorProtos;
+import com.google.protobuf.Descriptors;
+import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.Int64Value;
+import com.google.protobuf.Timestamp;
+import com.google.protobuf.TimestampProto;
+import dev.appiaworks.protobuf.extras.serde.ProtoMapConverter;
 import dev.appiaworks.shiguchi.cache.store.GenerationClock;
 import dev.appiaworks.shiguchi.config.CacheProvider;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
@@ -527,5 +534,115 @@ class DataLoaderCachesTest {
 
         assertThat(name(loader.loadMapped(List.of("a1"), MD).block(), "a1")).isEqualTo("pushed");
         assertThat(backend.calls).hasSize(2);
+    }
+
+    // ============================================================ generations and put(Message)
+
+    @Test
+    @DisplayName(
+            "GIVEN the built-in cache WHEN more ids load than generations are remembered SHOULD still store a load in flight")
+    void GIVEN_builtIn_cache_WHEN_more_ids_load_than_generations_remembered_SHOULD_store_a_load_in_flight() {
+        DataLoaderCaches.CaffeineStore store = new DataLoaderCaches.CaffeineStore(
+                "Author",
+                Caffeine.newBuilder().build(),
+                null,
+                Ticker.systemTicker(),
+                null,
+                DataLoaderCaches.errors("Author", null),
+                new GenerationClock(),
+                4);
+        Backend backend = new Backend();
+        CachingBatchLoader loader = new CachingBatchLoader(backend, store);
+        Sinks.One<Map<String, Map<String, Object>>> slow = Sinks.one();
+        backend.next.set(slow.asMono());
+        var inFlight = loader.loadMapped(List.of("z1"), MD).toFuture();
+        List<String> burst = new ArrayList<>();
+        for (int i = 0; i < 10; i++) burst.add("b" + i);
+
+        loader.loadMapped(burst, MD).block();
+        store.cleanUpGenerations();
+        slow.tryEmitValue(Map.of("z1", Map.of("id", "z1", "name", "v1-z1")));
+        inFlight.join();
+
+        // loads are not remembered as writes: the burst forgot none, so no fence stops z1's store
+        loader.loadMapped(List.of("z1", "b0", "b9"), MD).block();
+        assertThat(backend.calls).hasSize(2);
+    }
+
+    /** {@code f14.Author}: an int64, an enum and a Timestamp, the fields ProtoJson maps differently. */
+    private static Descriptors.Descriptor authorDescriptor() throws Exception {
+        DescriptorProtos.FileDescriptorProto proto = DescriptorProtos.FileDescriptorProto.newBuilder()
+                .setName("f14.proto")
+                .setPackage("f14")
+                .setSyntax("proto3")
+                .addDependency("google/protobuf/timestamp.proto")
+                .addEnumType(DescriptorProtos.EnumDescriptorProto.newBuilder()
+                        .setName("Level")
+                        .addValue(DescriptorProtos.EnumValueDescriptorProto.newBuilder()
+                                .setName("LEVEL_UNSPECIFIED")
+                                .setNumber(0))
+                        .addValue(DescriptorProtos.EnumValueDescriptorProto.newBuilder()
+                                .setName("HIGH")
+                                .setNumber(1)))
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder()
+                        .setName("Author")
+                        .addField(field("id", 1, DescriptorProtos.FieldDescriptorProto.Type.TYPE_STRING, null))
+                        .addField(field("followers", 2, DescriptorProtos.FieldDescriptorProto.Type.TYPE_INT64, null))
+                        .addField(field("level", 3, DescriptorProtos.FieldDescriptorProto.Type.TYPE_ENUM, ".f14.Level"))
+                        .addField(field(
+                                "born",
+                                4,
+                                DescriptorProtos.FieldDescriptorProto.Type.TYPE_MESSAGE,
+                                ".google.protobuf.Timestamp")))
+                .build();
+        return Descriptors.FileDescriptor.buildFrom(
+                        proto, new Descriptors.FileDescriptor[] {TimestampProto.getDescriptor()})
+                .findMessageTypeByName("Author");
+    }
+
+    private static DescriptorProtos.FieldDescriptorProto field(
+            String name, int number, DescriptorProtos.FieldDescriptorProto.Type type, String typeName) {
+        DescriptorProtos.FieldDescriptorProto.Builder field = DescriptorProtos.FieldDescriptorProto.newBuilder()
+                .setName(name)
+                .setNumber(number)
+                .setType(type)
+                .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_OPTIONAL);
+        if (typeName != null) field.setTypeName(typeName);
+        return field.build();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a protobuf entity with a generated sub-message WHEN put SHOULD cache it as the gRPC loader maps it")
+    void GIVEN_a_protobuf_entity_WHEN_put_SHOULD_cache_it_as_the_grpc_loader_maps_it() throws Exception {
+        Descriptors.Descriptor author = authorDescriptor();
+        DynamicMessage message = DynamicMessage.newBuilder(author)
+                .setField(author.findFieldByName("id"), "a1")
+                .setField(author.findFieldByName("followers"), 9_007_199_254_740_993L)
+                .setField(
+                        author.findFieldByName("level"),
+                        author.getFile().findEnumTypeByName("Level").findValueByName("HIGH"))
+                .setField(
+                        author.findFieldByName("born"),
+                        Timestamp.newBuilder().setSeconds(1_700_000_000L).build())
+                .build();
+        // the loader maps what it decoded: a message dynamic all the way down
+        DynamicMessage decoded = DynamicMessage.parseFrom(author, message.toByteString());
+        Map<String, Object> loaderMapping = ProtoMapConverter.dynamicToMap(decoded);
+        DataLoaderCaches caches = new DataLoaderCaches(config(CacheProvider.SHIGUCHI, Duration.ofMinutes(5), null));
+        Backend backend = new Backend();
+        CachingBatchLoader loader = new CachingBatchLoader(backend, caches.store("Author"));
+
+        assertThat(caches.put("Author", "a1", message)).isTrue();
+        Map<String, Object> cached =
+                loader.loadMapped(List.of("a1"), MD).block().get("a1");
+
+        assertThat(backend.calls).isEmpty();
+        assertThat(cached).isEqualTo(loaderMapping);
+        Int64Value generated = Int64Value.of(9_007_199_254_740_993L);
+        assertThat(DataLoaderCaches.toMap(generated))
+                .as("a generated message maps as its dynamic copy")
+                .isEqualTo(ProtoMapConverter.dynamicToMap(
+                        DynamicMessage.parseFrom(Int64Value.getDescriptor(), generated.toByteString())));
     }
 }

@@ -106,6 +106,8 @@ public class BatchLoaderPipeline {
         this.restRegistrar = restRegistrar;
         this.config = config;
         this.caches = caches;
+        // shared cache entries carry the shape the type's gRPC loader maps entities in
+        caches.shapes(type -> rawLoader(type) instanceof GrpcBatchLoader grpc ? grpc.shapeFingerprint() : null);
         for (BatchLoaderDefinition definition : definitions) {
             String name = definition.name();
             boolean duplicate = definition.isGrouped()
