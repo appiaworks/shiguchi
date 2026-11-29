@@ -304,6 +304,13 @@ see [observability](../operations/observability.md#the-gateway-relationships-end
 Which of these endpoints are gated, and how to restrict the rest, is in
 [actuator endpoints](../guides/security.md#actuator-endpoints).
 
+These names are the URLs (`/actuator/gateway-routes`). The endpoint ids are camelCase (`gatewayRefresh`,
+`gatewayRoutes`, `gatewayTraffic`, `gatewayRelationships`, `gatewayDiscovery`, `gatewayCache`, `gatewayPush`,
+`gatewayBffSessions`); the gateway maps each to its dashed path through
+`management.endpoints.web.path-mapping`, at the lowest precedence, so your own mapping wins. The dashed and
+camelCase spellings are interchangeable in `management.endpoints.web.exposure.include` and in
+`management.endpoint.<id>.*` keys.
+
 ### Startup validation
 
 The configuration is checked while Spring Boot binds it. A mistake stops the application with

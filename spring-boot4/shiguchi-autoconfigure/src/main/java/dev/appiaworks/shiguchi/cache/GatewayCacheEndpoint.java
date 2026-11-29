@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
  * {@code gateway-cache}; the delete operations are writes, so keep it off public exposure.
  */
 @Component
-@Endpoint(id = "gateway-cache")
+@Endpoint(id = "gatewayCache")
 public class GatewayCacheEndpoint {
 
     private final ResponseCache cache;

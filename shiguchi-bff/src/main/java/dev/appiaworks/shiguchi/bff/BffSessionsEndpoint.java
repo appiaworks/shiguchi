@@ -21,14 +21,18 @@ import org.springframework.security.core.GrantedAuthority;
  * Actuator endpoint for BFF sessions: {@code GET /actuator/gateway-bff-sessions/{provider}/{subject}}
  * answers how many live sessions a user has at a provider and when each was created and last used
  * (no tokens, no handles); {@code DELETE} on the same path ends them all. Exposed only when
- * {@code management.endpoints.web.exposure.include} names {@code gateway-bff-sessions}. Both
+ * {@code management.endpoints.web.exposure.include} names {@code gatewayBffSessions} (or the dashed
+ * {@code gateway-bff-sessions}). Both
  * methods need an authenticated caller (the gateway's security chain gates them, the way it gates
  * the {@code gateway-push} writes) and the role {@code shiguchi.bff.admin.role} names. Without a
  * role the endpoint refuses every caller (403): there is no "any authenticated caller" default.
  */
-@Endpoint(id = "gateway-bff-sessions")
+@Endpoint(id = BffSessionsEndpoint.ID)
 @ApiStatus(value = ApiStatus.Status.EXPERIMENTAL, since = "0.14.0")
 public class BffSessionsEndpoint {
+
+    /** The endpoint id; the URL stays {@code /actuator/gateway-bff-sessions}. */
+    static final String ID = "gatewayBffSessions";
 
     private static final Duration BLOCK = Duration.ofSeconds(30);
 

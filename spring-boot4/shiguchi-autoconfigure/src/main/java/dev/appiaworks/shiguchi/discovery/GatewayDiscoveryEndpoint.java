@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
  * internal topology: keep it off public exposure.
  */
 @Component
-@Endpoint(id = "gateway-discovery")
+@Endpoint(id = "gatewayDiscovery")
 @ConditionalOnProperty(prefix = "shiguchi.discovery.auto-register", name = "enabled", havingValue = "true")
 public class GatewayDiscoveryEndpoint {
 

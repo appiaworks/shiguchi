@@ -22,7 +22,7 @@ import org.springframework.stereotype.Component;
  * topology, so treat it like any other actuator endpoint and keep it off public exposure.
  */
 @Component
-@Endpoint(id = "gateway-routes")
+@Endpoint(id = "gatewayRoutes")
 public class GatewayRoutesEndpoint {
 
     private final GatewayRoutesReport report;

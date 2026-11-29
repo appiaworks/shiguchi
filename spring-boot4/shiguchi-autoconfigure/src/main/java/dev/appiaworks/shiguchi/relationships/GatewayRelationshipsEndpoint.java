@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
  * {@code gateway-relationships}. It describes internal topology: keep it off public exposure.
  */
 @Component
-@Endpoint(id = "gateway-relationships")
+@Endpoint(id = "gatewayRelationships")
 @ConditionalOnClass(name = "dev.appiaworks.shiguchi.graphql.RelationshipReport")
 @ConditionalOnProperty(prefix = "shiguchi.graphql", name = "enabled", matchIfMissing = true)
 public class GatewayRelationshipsEndpoint {

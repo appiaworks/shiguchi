@@ -159,7 +159,14 @@ class BffGatewaySettingsValidationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"gateway-bff-sessions", "health, gateway-bff-sessions", "*"})
+    @ValueSource(
+            strings = {
+                "gatewayBffSessions",
+                "gateway-bff-sessions",
+                "health, gatewayBffSessions",
+                "health, gateway-bff-sessions",
+                "*"
+            })
     @DisplayName("GIVEN the exposure list names the sessions endpoint or * WHEN checked SHOULD report it exposed")
     void given_exposureNamesSessionsEndpoint_when_checked_should_reportExposed(String include) {
         MockEnvironment environment = new MockEnvironment();
@@ -180,7 +187,7 @@ class BffGatewaySettingsValidationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "health,info", "gateway-bff-sessions-x"})
+    @ValueSource(strings = {"", "health,info", "gateway-bff-sessions-x", "gatewayBffSessionsX", "Bad_Id"})
     @DisplayName("GIVEN the exposure list omits the sessions endpoint WHEN checked SHOULD report it not exposed")
     void given_exposureOmitsSessionsEndpoint_when_checked_should_reportNotExposed(String include) {
         MockEnvironment environment = new MockEnvironment();

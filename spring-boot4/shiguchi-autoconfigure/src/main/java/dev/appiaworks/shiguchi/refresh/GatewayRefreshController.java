@@ -12,13 +12,13 @@ import org.springframework.stereotype.Component;
  * Actuator endpoint for manually triggering a gateway schema refresh.
  *
  * Exposed at POST /actuator/gateway-refresh when the refresh scheduler is active.
- * Requires management.endpoints.web.exposure.include to contain "gateway-refresh".
+ * Requires management.endpoints.web.exposure.include to contain "gatewayRefresh" (or the dashed "gateway-refresh").
  *
  * POST /actuator/gateway-refresh             — refresh all DYNAMIC services
  * POST /actuator/gateway-refresh {"name":"x"} — refresh one named service
  */
 @Component
-@Endpoint(id = "gateway-refresh")
+@Endpoint(id = "gatewayRefresh")
 @ConditionalOnBean(GatewayRefreshScheduler.class)
 public class GatewayRefreshController {
 
