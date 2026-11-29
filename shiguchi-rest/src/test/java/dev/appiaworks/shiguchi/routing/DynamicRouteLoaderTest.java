@@ -965,4 +965,58 @@ class DynamicRouteLoaderTest {
         assertThat(ctx.getRoutes()).hasSize(1);
         assertThat(ctx.getRoutes().get(0).getTags()).containsExactly("pii", "financial");
     }
+
+    // -------------------------------------------------------------------------
+    // Channel ownership: a failed or superseded load must not orphan a channel
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("GIVEN route publication fails after the context is registered WHEN load "
+            + "SHOULD unregister the context and shut its channel down")
+    void given_scgRegistrationFails_when_load_should_unregisterAndShutDownChannel() throws Exception {
+        // Arrange
+        ServiceDefinition svcDef = dynamicServiceDef("orders");
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ScgRouteRegistrar scg = mock(ScgRouteRegistrar.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("scg down"))
+                .when(scg)
+                .register(any());
+        ManagedChannel channel = mock(ManagedChannel.class);
+        DynamicRouteLoader loader = org.mockito.Mockito.spy(
+                buildLoader(propsWith(svcDef), registry, channel, Optional.of(scg), noopMergeResolver()));
+        ServiceEndpointContext ctx = new ServiceEndpointContext(svcDef, channel);
+        org.mockito.Mockito.doReturn(ctx).when(loader).buildContext(svcDef);
+
+        // Act
+        loader.load();
+
+        // Assert
+        assertThat(registry.contextByServiceName("orders")).isEmpty();
+        verify(channel).shutdownNow();
+    }
+
+    @Test
+    @DisplayName("GIVEN a context already registered under the service name WHEN load registers a new one "
+            + "SHOULD shut the previous context's channel down gracefully and keep the new one open")
+    void given_existingContext_when_load_should_shutDownPreviousChannel() throws Exception {
+        // Arrange
+        ServiceDefinition svcDef = dynamicServiceDef("orders");
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ManagedChannel previousChannel = mock(ManagedChannel.class);
+        registry.registerContext(new ServiceEndpointContext(svcDef, previousChannel));
+        ManagedChannel channel = mock(ManagedChannel.class);
+        DynamicRouteLoader loader = org.mockito.Mockito.spy(
+                buildLoader(propsWith(svcDef), registry, channel, Optional.empty(), noopMergeResolver()));
+        ServiceEndpointContext ctx = new ServiceEndpointContext(svcDef, channel);
+        org.mockito.Mockito.doReturn(ctx).when(loader).buildContext(svcDef);
+
+        // Act
+        loader.load();
+
+        // Assert
+        assertThat(registry.contextByServiceName("orders")).containsSame(ctx);
+        verify(previousChannel).shutdown();
+        verify(previousChannel, org.mockito.Mockito.never()).shutdownNow();
+        org.mockito.Mockito.verifyNoInteractions(channel);
+    }
 }

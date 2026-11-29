@@ -127,8 +127,7 @@ public class DynamicRouteLoader implements ServiceLoader {
             if (mode != GatewayMode.DYNAMIC && mode != GatewayMode.PB_FILE) continue;
             try {
                 ServiceEndpointContext ctx = buildContext(svcDef);
-                registry.registerContext(ctx);
-                scgRegistrar.ifPresent(r -> r.register(ctx));
+                ContextChannels.register(registry, ctx, c -> scgRegistrar.ifPresent(r -> r.register(c)));
                 loadStatus.recordLoaded(svcDef.getName());
             } catch (Exception e) {
                 // Typically a self-connection race: the embedded gRPC server isn't listening yet
@@ -151,10 +150,12 @@ public class DynamicRouteLoader implements ServiceLoader {
                 "Retrying route load for {} deferred service(s) now that all servers are started", pendingRetry.size());
         boolean registeredAny = false;
         for (ServiceDefinition svcDef : pendingRetry) {
+            // The pending-load retrier may have loaded it meanwhile; building again would only
+            // open a second channel to throw away.
+            if (registry.contextByServiceName(svcDef.getName()).isPresent()) continue;
             try {
                 ServiceEndpointContext ctx = buildContext(svcDef);
-                registry.registerContext(ctx);
-                scgRegistrar.ifPresent(r -> r.register(ctx));
+                ContextChannels.register(registry, ctx, c -> scgRegistrar.ifPresent(r -> r.register(c)));
                 registeredAny = true;
                 loadStatus.recordLoaded(svcDef.getName());
                 log.info("Deferred route load succeeded for service '{}'", svcDef.getName());

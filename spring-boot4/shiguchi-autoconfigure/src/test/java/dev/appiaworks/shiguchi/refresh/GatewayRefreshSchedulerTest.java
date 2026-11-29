@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import dev.appiaworks.shiguchi.config.GatewayMode;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
@@ -458,5 +459,157 @@ class GatewayRefreshSchedulerTest {
         var inOrder = org.mockito.Mockito.inOrder(scgRegistrar);
         inOrder.verify(scgRegistrar, times(1)).deregister(oldCtx);
         inOrder.verify(scgRegistrar, times(1)).register(newCtx);
+    }
+
+    // -------------------------------------------------------------------------
+    // Channel ownership: a replaced or discarded context must not orphan its channel
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("GIVEN a service whose schema changed WHEN refreshService reloads it "
+            + "SHOULD shut down the old context's channel gracefully and leave the new channel open")
+    void given_schemaChanged_when_refreshService_should_shutDownOldChannelGracefullyAndKeepNewOne() {
+        // Arrange
+        ServiceDefinition svcDef = dynamicServiceDef("orders");
+        GatewayProperties props = propsWith(svcDef);
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ServiceEndpointContext oldCtx = contextWithHash(svcDef, (byte) 1);
+        registry.registerContext(oldCtx);
+        ServiceEndpointContext newCtx = contextWithHash(svcDef, (byte) 2);
+        GatewayRefreshScheduler scheduler = buildScheduler(
+                props,
+                registry,
+                new FakeDynamicRouteLoader(props, registry, java.util.Map.of("orders", newCtx), java.util.Set.of()),
+                new FakeRestDownstreamRouteLoader(props, registry, java.util.Map.of()),
+                mock(ScgRouteRegistrar.class),
+                List.of());
+
+        // Act
+        boolean refreshed = scheduler.refreshService("orders");
+
+        // Assert
+        assertThat(refreshed).isTrue();
+        assertThat(registry.contextByServiceName("orders")).contains(newCtx);
+        verify(oldCtx.getChannel()).shutdown();
+        verify(oldCtx.getChannel(), never()).shutdownNow();
+        verifyNoInteractions(newCtx.getChannel());
+    }
+
+    @Test
+    @DisplayName("GIVEN the reloaded context shares the old context's channel WHEN refreshService reloads it "
+            + "SHOULD not shut the shared channel down")
+    void given_sharedChannel_when_refreshService_should_notShutDownSharedChannel() {
+        // Arrange
+        ServiceDefinition svcDef = dynamicServiceDef("orders");
+        GatewayProperties props = propsWith(svcDef);
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ServiceEndpointContext oldCtx = contextWithHash(svcDef, (byte) 1);
+        registry.registerContext(oldCtx);
+        ServiceEndpointContext newCtx = new ServiceEndpointContext(svcDef, oldCtx.getChannel());
+        newCtx.setDescriptorHash(new byte[] {2});
+        GatewayRefreshScheduler scheduler = buildScheduler(
+                props,
+                registry,
+                new FakeDynamicRouteLoader(props, registry, java.util.Map.of("orders", newCtx), java.util.Set.of()),
+                new FakeRestDownstreamRouteLoader(props, registry, java.util.Map.of()),
+                mock(ScgRouteRegistrar.class),
+                List.of());
+
+        // Act
+        scheduler.refreshService("orders");
+
+        // Assert
+        verifyNoInteractions(oldCtx.getChannel());
+    }
+
+    @Test
+    @DisplayName("GIVEN a service whose schema is unchanged WHEN refreshAll builds a context to compare "
+            + "SHOULD shut down the discarded context's channel and leave the serving one open")
+    void given_schemaUnchanged_when_refreshAll_should_shutDownDiscardedChannel() {
+        // Arrange
+        ServiceDefinition svcDef = dynamicServiceDef("orders");
+        GatewayProperties props = propsWith(svcDef);
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ServiceEndpointContext oldCtx = contextWithHash(svcDef, (byte) 7);
+        registry.registerContext(oldCtx);
+        ServiceEndpointContext sameHashCtx = contextWithHash(svcDef, (byte) 7);
+        GatewayRefreshScheduler scheduler = buildScheduler(
+                props,
+                registry,
+                new FakeDynamicRouteLoader(
+                        props, registry, java.util.Map.of("orders", sameHashCtx), java.util.Set.of()),
+                new FakeRestDownstreamRouteLoader(props, registry, java.util.Map.of()),
+                mock(ScgRouteRegistrar.class),
+                List.of());
+
+        // Act
+        scheduler.refreshAll();
+
+        // Assert
+        verify(sameHashCtx.getChannel()).shutdownNow();
+        verifyNoInteractions(oldCtx.getChannel());
+    }
+
+    @Test
+    @DisplayName("GIVEN registering the reloaded context's routes fails WHEN refreshService reloads "
+            + "SHOULD put the old context and its routes back, keep its channel open and shut the new channel down")
+    void given_routeRegistrationFails_when_refreshService_should_restoreOldContextAndShutDownNewChannel() {
+        // Arrange
+        ServiceDefinition svcDef = dynamicServiceDef("orders");
+        GatewayProperties props = propsWith(svcDef);
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ServiceEndpointContext oldCtx = contextWithHash(svcDef, (byte) 1);
+        registry.registerContext(oldCtx);
+        ServiceEndpointContext newCtx = contextWithHash(svcDef, (byte) 2);
+        ScgRouteRegistrar scg = mock(ScgRouteRegistrar.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("simulated route failure"))
+                .when(scg)
+                .register(newCtx);
+        GatewayRefreshScheduler scheduler = buildScheduler(
+                props,
+                registry,
+                new FakeDynamicRouteLoader(props, registry, java.util.Map.of("orders", newCtx), java.util.Set.of()),
+                new FakeRestDownstreamRouteLoader(props, registry, java.util.Map.of()),
+                scg,
+                List.of());
+
+        // Act
+        boolean refreshed = scheduler.refreshService("orders");
+
+        // Assert
+        assertThat(refreshed).isFalse();
+        assertThat(registry.contextByServiceName("orders")).containsSame(oldCtx);
+        verifyNoInteractions(oldCtx.getChannel());
+        verify(newCtx.getChannel()).shutdownNow();
+        verify(scg).register(oldCtx);
+    }
+
+    @Test
+    @DisplayName("GIVEN an unchanged schema and a compared context sharing the serving channel WHEN refreshAll "
+            + "SHOULD leave the shared channel open")
+    void given_schemaUnchangedAndSharedChannel_when_refreshAll_should_notShutDownSharedChannel() {
+        // Arrange
+        ServiceDefinition svcDef = dynamicServiceDef("orders");
+        GatewayProperties props = propsWith(svcDef);
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ServiceEndpointContext oldCtx = contextWithHash(svcDef, (byte) 7);
+        registry.registerContext(oldCtx);
+        ServiceEndpointContext sameHashCtx = new ServiceEndpointContext(svcDef, oldCtx.getChannel());
+        sameHashCtx.setDescriptorHash(new byte[] {7});
+        GatewayRefreshScheduler scheduler = buildScheduler(
+                props,
+                registry,
+                new FakeDynamicRouteLoader(
+                        props, registry, java.util.Map.of("orders", sameHashCtx), java.util.Set.of()),
+                new FakeRestDownstreamRouteLoader(props, registry, java.util.Map.of()),
+                mock(ScgRouteRegistrar.class),
+                List.of());
+
+        // Act
+        scheduler.refreshAll();
+
+        // Assert
+        verifyNoInteractions(oldCtx.getChannel());
+        assertThat(registry.contextByServiceName("orders")).contains(oldCtx);
     }
 }
