@@ -1164,4 +1164,123 @@ class EnrichmentViewTest {
                 .thenCancel()
                 .verify(Duration.ofSeconds(10));
     }
+
+    /** The old plan (named "orders") has indexed o1, o2, o3; returns its fingerprint. */
+    private String indexUnderTheOldPlan() {
+        EnrichmentView oldView = view(plan()).name("orders").build();
+        StepVerifier.withVirtualTime(() -> oldView.output())
+                .then(() -> emitRoots(order("o1", "c1", 1), order("o2", "c2", 1), order("o3", "c1", 1)))
+                .thenAwait(COALESCE)
+                .expectNextCount(3)
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+        clearCalls();
+        return oldView.fingerprint();
+    }
+
+    /** A plan joining only the customer, so its fingerprint differs from {@link #plan()}. */
+    private EnrichmentPlan customerOnlyPlan(BatchLoader customerLoader) {
+        return EnrichmentPlan.of(ORDER)
+                .include("id", "version")
+                .joinWith("customer", customerLoader, "customerId", c -> c.include("name"))
+                .build();
+    }
+
+    /** A view named "orders" with no root stream: it only migrates and re-enriches. */
+    private EnrichmentView migratingView(EnrichmentPlan plan) {
+        return EnrichmentView.builder(enricher(), plan)
+                .name("orders")
+                .rootLoader(loader(orders, orderCalls))
+                .index(index)
+                .coalesce(COALESCE)
+                .partitions(1)
+                .pageSize(2)
+                .retry(2, Duration.ofMillis(100))
+                .build();
+    }
+
+    @Test
+    @DisplayName("GIVEN a plan migration stopped after its first page WHEN the view starts again SHOULD keep the old"
+            + " index until the resumed migration re-enriched every root, then drop and retire it")
+    void GIVEN_migrationStoppedMidway_WHEN_restarted_SHOULD_resumeAndOnlyThenDropTheOldIndex() {
+        String oldFp = indexUnderTheOldPlan();
+        EnrichmentView first = migratingView(customerOnlyPlan(loader(customers, customerCalls)));
+        String newFp = first.fingerprint();
+
+        StepVerifier.withVirtualTime(() -> first.output())
+                .expectNextCount(2)
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+
+        assertThat(orderCalls).containsExactly(List.of("o1", "o2"));
+        assertThat(index.rootIds(oldFp, null, 10).block().ids()).containsExactly("o1", "o2", "o3");
+        assertThat(index.registerFingerprint("orders", newFp).block()).containsExactly(oldFp);
+
+        clearCalls();
+        EnrichmentView restarted = migratingView(customerOnlyPlan(loader(customers, customerCalls)));
+        List<Enriched> out = new ArrayList<>();
+        StepVerifier.withVirtualTime(() -> restarted.output())
+                .thenAwait(Duration.ofSeconds(10))
+                .recordWith(() -> out)
+                .expectNextCount(3)
+                .thenAwait(Duration.ofSeconds(10))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+
+        assertThat(out).extracting(Enriched::rootId).containsExactly("o1", "o2", "o3");
+        assertThat(index.rootIds(oldFp, null, 10).block().ids()).isEmpty();
+        assertThat(index.rootIds(newFp, null, 10).block().ids()).containsExactly("o1", "o2", "o3");
+        assertThat(index.registerFingerprint("orders", newFp).block()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN roots that keep failing during a plan migration WHEN it runs SHOULD keep the old index and"
+            + " leave the old plan to migrate on the next start")
+    void GIVEN_rootsFailingDuringMigration_WHEN_migrated_SHOULD_keepTheOldIndex() {
+        String oldFp = indexUnderTheOldPlan();
+        EnrichmentView view = migratingView(customerOnlyPlan(flakyCustomers(() -> true, io.grpc.Status.UNAVAILABLE)));
+
+        List<Enriched> out = new ArrayList<>();
+        StepVerifier.withVirtualTime(() -> view.output())
+                .thenAwait(Duration.ofSeconds(10))
+                .recordWith(() -> out)
+                .expectNextCount(2)
+                .thenAwait(Duration.ofSeconds(10))
+                .expectNoEvent(Duration.ofSeconds(10))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+
+        assertThat(out).allMatch(Enriched::failed);
+        assertThat(index.rootIds(oldFp, null, 10).block().ids()).containsExactly("o1", "o2", "o3");
+        assertThat(index.registerFingerprint("orders", view.fingerprint()).block())
+                .containsExactly(oldFp);
+    }
+
+    @Test
+    @DisplayName("GIVEN a newer plan registered and migrated WHEN an instance on the old plan restarts SHOULD not"
+            + " migrate the newer plan's roots back")
+    void GIVEN_newerPlanRegistered_WHEN_anOldPlanInstanceRestarts_SHOULD_notMigrateBack() {
+        String oldFp = indexUnderTheOldPlan();
+        EnrichmentView newView = migratingView(customerOnlyPlan(loader(customers, customerCalls)));
+        StepVerifier.withVirtualTime(() -> newView.output())
+                .thenAwait(Duration.ofSeconds(10))
+                .expectNextCount(3)
+                .thenAwait(Duration.ofSeconds(10))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+        clearCalls();
+
+        EnrichmentView oldAgain = migratingView(plan());
+        assertThat(oldAgain.fingerprint()).isEqualTo(oldFp);
+        StepVerifier.withVirtualTime(() -> oldAgain.output())
+                .expectSubscription()
+                .expectNoEvent(Duration.ofSeconds(10))
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+
+        assertThat(orderCalls).isEmpty();
+        assertThat(index.rootIds(newView.fingerprint(), null, 10).block().ids()).containsExactly("o1", "o2", "o3");
+        assertThat(index.rootIds(oldFp, null, 10).block().ids()).isEmpty();
+        assertThat(index.registerFingerprint("orders", oldFp).block()).isEmpty();
+    }
 }

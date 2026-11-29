@@ -411,16 +411,24 @@ view.overflow().subscribe(o -> log.warn("{} feeds {} roots: rebuild them offline
 - **Changing the plan.** The index is kept per plan fingerprint (`fingerprint()`, a hash of the
   plan's joins; adding a kept field does not change it). With `name("orders")`, the view records its
   fingerprint under that name when `output()` is subscribed, and when the recorded one differs, it
-  re-enriches every root of the previous plan under the new one and drops the old entries.
-  `reenrichFrom(oldFingerprint)` does the same by hand, and `reenrichAll()` re-enriches every root
-  under the current plan. Both pace themselves at `reenrichPerSecond` (default 1 000), send the
-  results to `output()`, and return the number of roots queued.
+  re-enriches every root of the previous plan under the new one, a page at a time, waiting for each
+  page's roots to come out of `output()`. Only when every root came out (enriched, deleted, or with
+  permanent failures) does it drop the old entries and retire the old plan. If a root comes out
+  `failed`, or the instance stops midway, the old entries stay and the next start resumes the
+  migration from the beginning. An instance still on the old plan (a rolling deploy) sees that a
+  newer plan is registered and does not migrate back, but until it stops it keeps writing the roots
+  it ingests to the old plan's index: once the rollout is done, run `reenrichFrom(oldFingerprint)`
+  if old instances ingested after the migration finished. `reenrichFrom(oldFingerprint)` is the
+  same migration by hand (it needs `output()` subscribed, and returns the number of roots
+  re-enriched), and `reenrichAll()` queues every root under the current plan and returns the number
+  queued. Both pace themselves at `reenrichPerSecond` (default 1 000) and send the results to
+  `output()`.
 - **No caller.** The view's loads run with its `metadata(...)`, not a caller's, so like the
   `Enricher` they skip the route authorization and the per-caller upstream credentials. The plan is
   fixed when the view is built.
 
-`RedisDependencyIndex` and `RedisRootStore` let several instances share the index and the stored
-roots. Each replace or remove of one root is one Lua script, atomic and version-conditional, so two
+`RedisDependencyIndex` and `RedisRootStore` (package `dev.appiaworks.shiguchi.graphql.redis`) let
+several instances share the index and the stored roots. Each replace or remove of one root is one Lua script, atomic and version-conditional, so two
 instances, or two views on the same plan, can write the same root without losing the newer result.
 Give each view its own `RedisRootStore` name. On Redis Cluster, all of one plan's index keys share a
 hash tag, so they live in one slot, on one shard.

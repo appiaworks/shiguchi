@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -100,9 +101,12 @@ import reactor.util.retry.Retry;
  *
  * <p><b>Plan changes.</b> The index lives under the plan's {@link #fingerprint()}, which covers the
  * plan's joins and not its kept fields. With a {@link Builder#name}, the view records its fingerprint
- * under that name when {@link #output()} is subscribed, and when the recorded one differs, it
- * re-enriches every root of the previous plan under the new one and drops the old entries, at {@link
- * Builder#reenrichPerSecond} roots a second ({@link #reenrichFrom(String)} does the same by hand).
+ * under that name when {@link #output()} is subscribed, and when an earlier plan is not retired yet,
+ * it re-enriches every root of that plan under the new one, at {@link Builder#reenrichPerSecond}
+ * roots a second, and drops and retires the old entries only once every root came out of the output
+ * without failing ({@link #reenrichFrom(String)} does the same by hand). A migration that fails or
+ * is stopped keeps the old entries and resumes on the next start; a view whose plan is older than
+ * the newest registered one does not migrate.
  *
  * <p>Enrichment loads run with the view's {@link Builder#metadata}, not a caller's: they bypass the
  * route authorization and the per-caller upstream credentials of the GraphQL endpoint. The plan is
@@ -140,8 +144,15 @@ public final class EnrichmentView {
     /** The root is gone. */
     private record Delete(String id, Long version) implements Op {}
 
-    /** A dependency of the root changed: refetch and enrich it again. */
-    private record Reenrich(String id) implements Op {}
+    /**
+     * A dependency of the root changed: refetch and enrich it again. {@code done}, when set, completes
+     * with false when the root comes out {@link Enriched#failed() failed}, true otherwise.
+     */
+    private record Reenrich(String id, CompletableFuture<Boolean> done) implements Op {
+        Reenrich(String id) {
+            this(id, null);
+        }
+    }
 
     /** A root about to be enriched. */
     private record Target(String id, Map<String, Object> root, Long version, boolean revive) {}
@@ -341,33 +352,65 @@ public final class EnrichmentView {
         Flux<Op> fromChanges = Flux.merge(changeStreams)
                 .bufferTimeout(pageSize, coalesce, true)
                 .concatMap(this::propagateSafely);
-        Mono<Void> migrate = name == null
-                ? Mono.empty()
-                : index.registerFingerprint(name, fingerprint)
-                        .doOnNext(previous -> {
-                            for (String from : previous) {
-                                log.info(
-                                        "View {} changed plan {} -> {}; re-enriching the previous plan's roots",
-                                        name,
-                                        from,
-                                        fingerprint);
-                                reenrichFrom(from)
-                                        .then(index.retireFingerprint(name, from))
-                                        .subscribe(
-                                                n -> {},
-                                                e -> log.error("Migrating view {} from {} failed", name, from, e));
-                            }
-                        })
-                        .onErrorResume(e -> {
-                            log.error("Registering the fingerprint of view {} failed", name, e);
-                            return Mono.empty();
-                        })
-                        .then();
         Flux<Op> work = Flux.merge(ingests, fromRootChanges, deletes, fromChanges, requests.asFlux());
-        return migrate.thenMany(work.groupBy(op -> Math.floorMod(op.id().hashCode(), partitions))
+        Flux<Enriched> lanes = work.groupBy(op -> Math.floorMod(op.id().hashCode(), partitions))
                 .flatMap(
-                        lane -> lane.bufferTimeout(pageSize, coalesce, true).concatMap(this::processSafely),
-                        partitions));
+                        lane -> lane.bufferTimeout(pageSize, coalesce, true)
+                                .concatMap(batch -> track(batch, processSafely(batch))),
+                        partitions);
+        return Flux.merge(lanes, migrate().thenMany(Flux.<Enriched>empty()));
+    }
+
+    /**
+     * Registers the plan under the view's name and migrates from every earlier plan not retired yet,
+     * oldest first. A superseded plan (a newer one is registered) migrates nothing. Runs inside {@link
+     * #output()}, so cancelling the output stops it as a crash would: the next start resumes it.
+     */
+    private Mono<Void> migrate() {
+        if (name == null) return Mono.empty();
+        return index.registerFingerprint(name, fingerprint)
+                .onErrorResume(e -> {
+                    log.error("Registering the fingerprint of view {} failed", name, e);
+                    return Mono.empty();
+                })
+                .flatMapMany(Flux::fromIterable)
+                .concatMap(from -> {
+                    log.info(
+                            "View {} changed plan {} -> {}; re-enriching the previous plan's roots",
+                            name,
+                            from,
+                            fingerprint);
+                    return reenrichFrom(from).onErrorResume(e -> {
+                        log.error(
+                                "Migrating view {} from plan {} failed; its index is kept and the next start"
+                                        + " resumes the migration",
+                                name,
+                                from,
+                                e);
+                        return Mono.empty();
+                    });
+                })
+                .then();
+    }
+
+    /**
+     * Completes the waiters of the batch's tracked re-enriches as its roots come out: false for a
+     * failed root, true for any other result and for a root that produced none (a stale write the
+     * index already holds newer).
+     */
+    private static Flux<Enriched> track(List<Op> batch, Flux<Enriched> out) {
+        Map<String, List<CompletableFuture<Boolean>>> waiters = new HashMap<>();
+        for (Op op : batch) {
+            if (op instanceof Reenrich r && r.done() != null) {
+                waiters.computeIfAbsent(r.id(), id -> new ArrayList<>()).add(r.done());
+            }
+        }
+        if (waiters.isEmpty()) return out;
+        return out.doOnNext(e -> {
+                    List<CompletableFuture<Boolean>> done = waiters.remove(e.rootId());
+                    if (done != null) done.forEach(f -> f.complete(!e.failed()));
+                })
+                .doOnComplete(() -> waiters.values().forEach(done -> done.forEach(f -> f.complete(true))));
     }
 
     /** The entities whose change was not propagated for exceeding {@link Builder#maxFanOut}. */
@@ -381,31 +424,62 @@ public final class EnrichmentView {
      * of roots queued.
      */
     public Mono<Long> reenrichAll() {
-        return reenrich(fingerprint, false);
+        return pages(fingerprint)
+                .concatMap(ids -> {
+                    for (String id : ids) request(new Reenrich(id));
+                    return pace(Mono.just((long) ids.size()), ids.size());
+                })
+                .reduce(0L, Long::sum);
     }
 
     /**
-     * Re-enriches every root recorded under {@code previousFingerprint} under this view's plan, then
-     * drops the old fingerprint's entries: the migration after a plan change. The results come out on
-     * {@link #output()}; the result is the number of roots queued.
+     * Re-enriches every root recorded under {@code previousFingerprint} under this view's plan: the
+     * migration after a plan change. It goes a page at a time and waits for each page's roots to come
+     * out of {@link #output()}, which must be subscribed. Only when every root came out (enriched,
+     * deleted, or with permanent failures) does it drop the old fingerprint's entries and, for a
+     * {@link Builder#name named} view, {@link DependencyIndex#retireFingerprint retire} it; when any
+     * root came out {@link Enriched#failed() failed}, it fails and keeps the old entries, so running
+     * it again (or the next start of a named view) resumes the migration. The result is the number of
+     * roots re-enriched.
      */
     public Mono<Long> reenrichFrom(String previousFingerprint) {
         Objects.requireNonNull(previousFingerprint, "previousFingerprint");
-        return reenrich(previousFingerprint, !previousFingerprint.equals(fingerprint));
-    }
-
-    private Mono<Long> reenrich(String source, boolean dropSource) {
-        Mono<Long> queued = index.rootIds(source, null, pageSize)
-                .expand(p -> p.next() == null ? Mono.empty() : index.rootIds(source, p.next(), pageSize))
-                .filter(p -> !p.ids().isEmpty())
-                .concatMap(p -> {
-                    for (String id : p.ids()) request(new Reenrich(id));
-                    long pause = p.ids().size() * 1000L / reenrichPerSecond;
-                    Mono<Long> count = Mono.just((long) p.ids().size());
-                    return pause <= 0 ? count : count.delayElement(Duration.ofMillis(pause));
+        if (previousFingerprint.equals(fingerprint)) return reenrichAll();
+        Mono<Long> migrated = pages(previousFingerprint)
+                .concatMap(ids -> {
+                    List<CompletableFuture<Boolean>> done = new ArrayList<>(ids.size());
+                    for (String id : ids) {
+                        CompletableFuture<Boolean> f = new CompletableFuture<>();
+                        done.add(f);
+                        request(new Reenrich(id, f));
+                    }
+                    Mono<Long> page = Flux.fromIterable(done)
+                            .concatMap(f -> Mono.fromFuture(f, true))
+                            .filter(ok -> !ok)
+                            .count()
+                            .flatMap(failed -> failed == 0
+                                    ? Mono.just((long) ids.size())
+                                    : Mono.error(new IllegalStateException(failed + " roots of plan "
+                                            + previousFingerprint + " failed to re-enrich; its index is kept")));
+                    return pace(page, ids.size());
                 })
                 .reduce(0L, Long::sum);
-        return dropSource ? queued.flatMap(n -> index.drop(source).thenReturn(n)) : queued;
+        Mono<Void> retire = name == null ? Mono.empty() : index.retireFingerprint(name, previousFingerprint);
+        // Drop before retire: a crash in between finds nothing left to migrate on the next start.
+        return migrated.flatMap(
+                n -> index.drop(previousFingerprint).then(retire).thenReturn(n));
+    }
+
+    private Flux<List<String>> pages(String source) {
+        return index.rootIds(source, null, pageSize)
+                .expand(p -> p.next() == null ? Mono.empty() : index.rootIds(source, p.next(), pageSize))
+                .map(DependencyIndex.Page::ids)
+                .filter(ids -> !ids.isEmpty());
+    }
+
+    private Mono<Long> pace(Mono<Long> page, int size) {
+        long pause = size * 1000L / reenrichPerSecond;
+        return pause <= 0 ? page : page.delayElement(Duration.ofMillis(pause));
     }
 
     private void request(Op op) {
