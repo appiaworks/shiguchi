@@ -246,7 +246,9 @@ On every outbound call the gateway puts on the gRPC metadata:
 A GraphQL operation run in-process through `ExecutionGraphQlService` has no inbound request: its
 principal comes from the Reactor security context, and its `authorization` and forwarded headers from
 the `GraphQlCallerContext` keys (see the [enrichment guide](enrichment.md#a-graphql-operation-in-process)).
-An `x-principal` put there is dropped, as an inbound header would be.
+An `x-principal` put there is dropped, as an inbound header would be. A caller with no
+`authorization` of its own gets the `UpstreamCredentialSource`'s, through the method described under
+[Extending the chain](#extending-the-chain).
 
 So a backend can validate the same token, or trust `x-principal` when the hop is one it
 trusts. To forward less, or something else — a service token instead of the caller's, a tenant
@@ -410,6 +412,14 @@ the request has no `Authorization` header and the caller is authenticated and no
 bearer callers never reach it. An error fails the call; two beans fail startup. A
 `GrpcMetadataPopulator` subclass built on the one-argument constructor keeps working, and does not
 consult the source.
+
+A call made without an HTTP request (a GraphQL operation run in-process) asks
+`authorizationWithoutRequest(authentication, route, callerMetadata)` instead, on the same terms: the
+caller supplied no `authorization` of its own and is authenticated and not anonymous. Its default
+refuses with `UnsupportedOperationException`, which fails the call, so a source written for HTTP never
+lets such a caller reach the backend without its credential; the gateway logs one `WARN` naming the
+source. Override it when the source can answer without the request; the BFF's source does, and sends
+the session token as it would for the request.
 
 Requests authenticated by a session cookie carry the exchange attribute
 `GatewayRequestAttributes.AUTHENTICATED_BY` with the value `cookie`; it is absent for bearer and

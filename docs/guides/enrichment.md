@@ -171,6 +171,12 @@ graphQlService.execute(request)
   listed in `shiguchi.client.forward-headers` (and the tracing headers) are forwarded, as for HTTP.
   Fetchers that read request headers see this map.
 
+With neither carrying an `authorization`, an authenticated, non-anonymous caller's credential comes from
+the `UpstreamCredentialSource` bean, if there is one (the BFF, a token exchange), through its
+`authorizationWithoutRequest` method. A source that does not implement it fails the operation's backend
+calls instead of sending them without a credential; see the
+[security guide](security.md#extending-the-chain).
+
 The operation runs as that caller even when the code calling it is itself serving an HTTP request:
 the outer request's headers are not used. Operations that come in over HTTP or a WebSocket are
 passed through unchanged.

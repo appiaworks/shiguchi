@@ -2,6 +2,7 @@ package dev.appiaworks.shiguchi.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.grpc.Metadata;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -48,6 +49,22 @@ public abstract class UpstreamCredentialSourceContract {
 
         assertThat(source.authorization(request(), caller()).block(Duration.ofSeconds(5)))
                 .isEqualTo(source.authorization(request(), caller()).block(Duration.ofSeconds(5)));
+    }
+
+    @Test
+    @DisplayName("GIVEN a caller it knows WHEN asked without a request SHOULD return the request's value or"
+            + " refuse with UnsupportedOperationException, never answer empty")
+    void GIVEN_knownCaller_WHEN_askedWithoutRequest_SHOULD_matchRequestValueOrRefuse() {
+        UpstreamCredentialSource source = source();
+        String withRequest = source.authorization(request(), caller(), null).block(Duration.ofSeconds(5));
+
+        try {
+            String withoutRequest = source.authorizationWithoutRequest(caller(), null, new Metadata())
+                    .block(Duration.ofSeconds(5));
+            assertThat(withoutRequest).isEqualTo(withRequest);
+        } catch (UnsupportedOperationException refused) {
+            assertThat(refused).hasMessageContaining("authorizationWithoutRequest");
+        }
     }
 
     @Test

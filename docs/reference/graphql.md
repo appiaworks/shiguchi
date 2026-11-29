@@ -435,6 +435,11 @@ context (`configureExecutionInput`), the GraphQL context first. A value of anoth
 with a `WARN`. `x-principal` is the security context's principal, or `anonymous`. The class is
 `EXPERIMENTAL` (since 1.0.0).
 
+Without a caller `authorization`, an authenticated, non-anonymous caller's credential comes from
+`UpstreamCredentialSource.authorizationWithoutRequest`. Its default refuses with
+`UnsupportedOperationException` (one `WARN` per source), which fails the field: the backend is never
+called without the credential the source would have sent. The BFF's source implements it.
+
 ### Introspection
 
 `shiguchi.graphql.introspection`: `ENABLED` (default), `AUTHENTICATED` (non-anonymous principal

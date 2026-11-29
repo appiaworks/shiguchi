@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.gateway.GrpcMetadataPopulator;
+import dev.appiaworks.shiguchi.gateway.UpstreamCredentialSource;
+import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import graphql.schema.DataFetcher;
 import io.grpc.Metadata;
 import java.net.URI;
@@ -13,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.io.ByteArrayResource;
@@ -24,7 +27,9 @@ import org.springframework.graphql.execution.GraphQlSource;
 import org.springframework.graphql.server.WebGraphQlRequest;
 import org.springframework.graphql.support.DefaultExecutionGraphQlRequest;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.util.LinkedMultiValueMap;
 import reactor.core.publisher.Mono;
@@ -52,7 +57,10 @@ class InProcessGraphQlCallerContextTest {
      * {@code toFuture()}, with an empty Reactor context, as the gateway's fetchers do.
      */
     private static ExecutionGraphQlService service() {
-        GrpcMetadataPopulator populator = populator();
+        return service(populator());
+    }
+
+    private static ExecutionGraphQlService service(GrpcMetadataPopulator populator) {
         DataFetcher<Object> metadata = env -> GraphQlMetadata.build(env.getGraphQlContext(), populator)
                 .map(md -> String.valueOf(
                         md.get(Metadata.Key.of(env.getArgument("key"), Metadata.ASCII_STRING_MARSHALLER))))
@@ -153,6 +161,56 @@ class InProcessGraphQlCallerContextTest {
         assertThat(field(response, "correlation")).isEqualTo("c-1");
         assertThat(field(response, "other")).isEqualTo("null");
         assertThat(field(response, "authorization")).isEqualTo("Bearer own");
+    }
+
+    private static GrpcMetadataPopulator populator(UpstreamCredentialSource source) {
+        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
+        factory.registerSingleton("source", source);
+        return new GrpcMetadataPopulator(
+                new GatewayProperties(), factory.getBeanProvider(UpstreamCredentialSource.class));
+    }
+
+    @Test
+    @DisplayName("GIVEN a credential source that answers without a request WHEN an authenticated caller runs"
+            + " in-process THEN its credential reaches the backend call")
+    void GIVEN_source_answering_without_request_WHEN_in_process_SHOULD_send_its_credential() {
+        UpstreamCredentialSource source = new UpstreamCredentialSource() {
+            @Override
+            public Mono<String> authorization(ServerHttpRequest request, Authentication authentication) {
+                return Mono.error(new AssertionError("no request in-process"));
+            }
+
+            @Override
+            public Mono<String> authorizationWithoutRequest(
+                    Authentication authentication, RouteDefinition route, Metadata callerMetadata) {
+                return Mono.just("Bearer for-" + authentication.getName());
+            }
+        };
+
+        ExecutionGraphQlResponse response = service(populator(source))
+                .execute(request("{ authorization: metadata(key: \"authorization\") }"))
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        new TestingAuthenticationToken("bob", "x", List.of())))
+                .block(TIMEOUT);
+
+        assertThat(field(response, "authorization")).isEqualTo("Bearer for-bob");
+    }
+
+    @Test
+    @DisplayName("GIVEN a credential source that needs the request WHEN an authenticated caller runs in-process"
+            + " THEN the field fails rather than calling the backend without a credential")
+    void GIVEN_request_only_source_WHEN_in_process_SHOULD_fail_the_field() {
+        UpstreamCredentialSource requestOnly = (request, authentication) -> Mono.just("Bearer from-request");
+
+        ExecutionGraphQlResponse response = service(populator(requestOnly))
+                .execute(request("{ authorization: metadata(key: \"authorization\") }"))
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        new TestingAuthenticationToken("bob", "x", List.of())))
+                .block(TIMEOUT);
+
+        assertThat(response.getErrors()).hasSize(1);
+        Map<String, Object> data = response.getData();
+        assertThat(data.get("authorization")).isNull();
     }
 
     @Test

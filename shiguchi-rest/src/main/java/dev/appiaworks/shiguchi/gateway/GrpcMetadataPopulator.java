@@ -7,6 +7,7 @@ import io.grpc.Metadata;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -74,6 +75,9 @@ public class GrpcMetadataPopulator {
 
     /** Null when no {@link UpstreamCredentialSource} bean exists. */
     private final UpstreamCredentialSource credentialSource;
+
+    /** Whether the source's refusal to answer without a request was logged. */
+    private final AtomicBoolean warnedNoRequest = new AtomicBoolean();
 
     /**
      * Whether a metadata key is one of the tracing headers, which differ on every request and say
@@ -241,6 +245,9 @@ public class GrpcMetadataPopulator {
      *       copied from {@code callerHeaders} unless {@code callerMetadata} already has the key.
      *   <li>An {@code authorization} entry in {@code callerMetadata}, else an {@code Authorization}
      *       header in {@code callerHeaders}, is the caller's own credential and is forwarded.
+     *   <li>Without one, an authenticated, non-anonymous caller's credential comes from
+     *       {@link UpstreamCredentialSource#authorizationWithoutRequest}, when a source exists. An
+     *       error from it fails the call, including the default's refusal, which is logged once.
      * </ul>
      *
      * @param callerMetadata metadata the caller supplied, or {@code null}
@@ -251,11 +258,45 @@ public class GrpcMetadataPopulator {
     public Mono<Metadata> buildWithoutRequest(
             Metadata callerMetadata, Map<String, List<String>> callerHeaders, RouteDefinition route) {
         Map<String, List<String>> headers = callerHeaders == null ? Map.of() : callerHeaders;
+        if (credentialSource == null) {
+            return ReactiveSecurityContextHolder.getContext()
+                    .map(SecurityContext::getAuthentication)
+                    .map(auth -> auth != null ? auth.getName() : "anonymous")
+                    .defaultIfEmpty("anonymous")
+                    .map(principal -> metadata(callerMetadata, headers, principal, null));
+        }
         return ReactiveSecurityContextHolder.getContext()
-                .map(SecurityContext::getAuthentication)
-                .map(auth -> auth != null ? auth.getName() : "anonymous")
-                .defaultIfEmpty("anonymous")
-                .map(principal -> metadata(callerMetadata, headers, principal, null));
+                .mapNotNull(SecurityContext::getAuthentication)
+                .flatMap(auth -> {
+                    if (hasCallerAuthorization(callerMetadata, headers) || !isCaller(auth)) {
+                        return Mono.just(metadata(callerMetadata, headers, auth.getName(), null));
+                    }
+                    Metadata supplied = metadata(callerMetadata, Map.of(), auth.getName(), null);
+                    supplied.removeAll(PRINCIPAL_KEY);
+                    return credentialSource
+                            .authorizationWithoutRequest(auth, route, supplied)
+                            .doOnError(UnsupportedOperationException.class, this::warnOnce)
+                            .map(credential -> metadata(callerMetadata, headers, auth.getName(), credential))
+                            .switchIfEmpty(
+                                    Mono.fromSupplier(() -> metadata(callerMetadata, headers, auth.getName(), null)));
+                })
+                .switchIfEmpty(Mono.fromSupplier(() -> metadata(callerMetadata, headers, "anonymous", null)));
+    }
+
+    /** Whether the caller supplied its own {@code authorization}, in its metadata or headers. */
+    private static boolean hasCallerAuthorization(Metadata callerMetadata, Map<String, List<String>> headers) {
+        return (callerMetadata != null && hasText(callerMetadata.get(AUTHORIZATION_KEY)))
+                || hasText(firstHeader(headers, "authorization"));
+    }
+
+    private void warnOnce(UnsupportedOperationException e) {
+        if (warnedNoRequest.compareAndSet(false, true)) {
+            log.warn(
+                    "{} cannot supply an upstream credential for a call made without an HTTP request (an"
+                            + " in-process GraphQL operation); such calls by an authenticated caller fail until it"
+                            + " overrides UpstreamCredentialSource.authorizationWithoutRequest",
+                    credentialSource.getClass().getName());
+        }
     }
 
     /** As {@link #metadata(ServerHttpRequest, String, String)}, from a caller's own values. */
