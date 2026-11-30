@@ -10,11 +10,18 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.http.HttpStatus;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.security.web.server.SecurityWebFilterChain;
+import org.springframework.security.web.server.WebFilterChainProxy;
 import org.springframework.security.web.server.authentication.logout.LogoutWebFilter;
 import org.springframework.security.web.server.authorization.AuthorizationWebFilter;
+import org.springframework.test.web.reactive.server.WebTestClient;
+import reactor.core.publisher.Mono;
 
 /**
  * Behavioural tests for {@link GatewaySecurityConfig#securityFilterChain}. The chain factory
@@ -365,5 +372,87 @@ class GatewaySecurityConfigTest {
                                 "/actuator/gateway-bff-sessions/idp/alice")
                         .build());
         assertThat(chain.matches(revoke).block()).isFalse();
+    }
+
+    /** Runs requests through the chain; a request it lets through gets 200. */
+    private static WebTestClient client(MockEnvironment environment) {
+        GatewaySecurityConfig withMapping = new GatewaySecurityConfig();
+        withMapping.setEnvironment(environment);
+        ReactiveJwtDecoder decoder = token -> Mono.error(new BadJwtException("bad"));
+        SecurityWebFilterChain chain = withMapping.securityFilterChain(
+                http(), new GatewayProperties(), jwtDecoderProvider(decoder), "", "", "/actuator");
+        return WebTestClient.bindToWebHandler(exchange -> {
+                    exchange.getResponse().setStatusCode(HttpStatus.OK);
+                    return exchange.getResponse().setComplete();
+                })
+                .webFilter(new WebFilterChainProxy(chain))
+                .build();
+    }
+
+    /** The dashed defaults the autoconfigure module adds, at the lowest precedence. */
+    private static MockEnvironment withDashedDefaults(MockEnvironment environment) {
+        environment
+                .getPropertySources()
+                .addLast(new MapPropertySource(
+                        "defaults",
+                        java.util.Map.of(
+                                "management.endpoints.web.path-mapping.gateway-refresh", "gateway-refresh",
+                                "management.endpoints.web.path-mapping.gateway-traffic", "gateway-traffic")));
+        return environment;
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN gateway-refresh remapped under its camelCase id WHEN calling the new path anonymously under PERMIT_ALL SHOULD require authentication")
+    void GIVEN_refreshRemappedByCamelCaseKey_WHEN_calledAnonymously_SHOULD_requireAuthentication() {
+        WebTestClient client = client(withDashedDefaults(new MockEnvironment()
+                .withProperty("management.endpoints.web.path-mapping.gatewayRefresh", "admin/refresh")
+                .withProperty("management.endpoints.web.path-mapping.gatewayTraffic", "admin/traffic")));
+
+        client.post().uri("/actuator/admin/refresh").exchange().expectStatus().isUnauthorized();
+        client.post()
+                .uri("/actuator/admin/traffic/orders")
+                .exchange()
+                .expectStatus()
+                .isUnauthorized();
+        client.get().uri("/actuator/admin/traffic").exchange().expectStatus().isOk();
+        client.get().uri("/actuator/health").exchange().expectStatus().isOk();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN gateway-refresh remapped under its dashed id WHEN calling the new path anonymously under PERMIT_ALL SHOULD require authentication")
+    void GIVEN_refreshRemappedByDashedKey_WHEN_calledAnonymously_SHOULD_requireAuthentication() {
+        WebTestClient client = client(withDashedDefaults(new MockEnvironment()
+                .withProperty("management.endpoints.web.path-mapping.gateway-refresh", "/admin/refresh/")));
+
+        client.post().uri("/actuator/admin/refresh").exchange().expectStatus().isUnauthorized();
+        client.get().uri("/actuator/health").exchange().expectStatus().isOk();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN no path mapping or only the dashed defaults WHEN resolving the endpoint paths SHOULD keep the dashed URLs")
+    void GIVEN_noOrDefaultMapping_WHEN_resolvingPaths_SHOULD_keepDashedUrls() {
+        assertThat(GatewaySecurityConfig.actuatorPath(new MockEnvironment(), "/actuator", "gateway-refresh"))
+                .isEqualTo("/actuator/gateway-refresh");
+        assertThat(GatewaySecurityConfig.actuatorPath(null, "/actuator", "gateway-traffic"))
+                .isEqualTo("/actuator/gateway-traffic");
+        assertThat(GatewaySecurityConfig.actuatorPath(
+                        withDashedDefaults(new MockEnvironment()), "/actuator", "gateway-refresh"))
+                .isEqualTo("/actuator/gateway-refresh");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a camelCase user mapping and the dashed default WHEN resolving the refresh path SHOULD take the user's mapping")
+    void GIVEN_userCamelCaseMappingOverDefault_WHEN_resolvingPath_SHOULD_takeUserMapping() {
+        MockEnvironment environment = withDashedDefaults(new MockEnvironment()
+                .withProperty("management.endpoints.web.path-mapping.gatewayRefresh", "admin/refresh"));
+
+        assertThat(GatewaySecurityConfig.actuatorPath(environment, "/actuator", "gateway-refresh"))
+                .isEqualTo("/actuator/admin/refresh");
+        WebTestClient client = client(environment);
+        client.post().uri("/actuator/admin/refresh").exchange().expectStatus().isUnauthorized();
     }
 }

@@ -57,7 +57,9 @@ public class DataLoaderConfig {
      * Where the {@link #cache} entries live: {@link CacheProvider#SHIGUCHI} (default) keeps each type in
      * an in-memory Caffeine cache sized by its {@code ttl}/{@code max-size}; {@link CacheProvider#SPRING}
      * uses the cache {@code shiguchi-<Type>} of the application's Spring {@code CacheManager} for each
-     * listed type, configured through {@code spring.cache.*}, and ignores the per-type settings.
+     * listed type, configured through {@code spring.cache.*}. The per-type {@code ttl} and
+     * {@code refresh-after} apply to both (each entry carries its own lifetimes); {@code max-size} is
+     * ignored by {@link CacheProvider#SPRING}, whose cache the manager bounds.
      */
     private CacheProvider cacheProvider = CacheProvider.SHIGUCHI;
 
@@ -108,13 +110,13 @@ public class DataLoaderConfig {
     public static class TypeCache {
         /** How long a loaded entity is served before it is fetched again. */
         private Duration ttl = Duration.ofHours(1);
-        /** Most entities of this type kept in memory. */
+        /** Most entities of this type kept in memory. Built-in provider only. */
         private long maxSize = 10_000;
         /**
          * Age after which a cached entity is reloaded in the background on its next read, while that
          * read is still served the cached value. Must be shorter than {@link #ttl}. Unset = no refresh.
-         * The reload runs with the identity of the request that read the stale entity. Built-in
-         * provider only.
+         * The reload runs with the identity of the request that read the stale entity. Applies to
+         * both cache providers.
          */
         private Duration refreshAfter;
     }

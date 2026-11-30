@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.validation;
 
+import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -11,6 +12,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * the call leaves, which saves a round trip but does not replace validation in the backend — the
  * gateway is not the only way in. Violation paths are logged, never field values.
  */
+@ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
 @Data
 @ConfigurationProperties(prefix = "shiguchi.validation")
 public class ValidationProperties {

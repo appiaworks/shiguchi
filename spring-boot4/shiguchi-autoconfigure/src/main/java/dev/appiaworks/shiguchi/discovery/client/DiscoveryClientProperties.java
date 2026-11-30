@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.discovery.client;
 
+import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -7,6 +8,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * and publishes its gRPC port in its own registry registration, so the gateway's
  * {@code discovery:///} name resolver can dial it. Nothing here is read by the gateway.
  */
+@ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
 @ConfigurationProperties("shiguchi.discovery.client")
 public class DiscoveryClientProperties {
 

@@ -309,7 +309,8 @@ These names are the URLs (`/actuator/gateway-routes`). The endpoint ids are came
 `gatewayBffSessions`); the gateway maps each to its dashed path through
 `management.endpoints.web.path-mapping`, at the lowest precedence, so your own mapping wins. The dashed and
 camelCase spellings are interchangeable in `management.endpoints.web.exposure.include` and in
-`management.endpoint.<id>.*` keys.
+`management.endpoint.<id>.*` keys. The always-gated endpoints stay gated at a remapped path, whichever
+spelling the mapping key uses.
 
 ### Startup validation
 

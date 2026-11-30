@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.authz;
 
+import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import java.util.Collections;
 import java.util.List;
@@ -38,6 +39,7 @@ import org.springframework.security.core.Authentication;
  *     and {@code cookie} removed; empty when the surface supplies none
  * @param surface the surface the request arrived on, or null when the caller did not say
  */
+@ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
 public record AuthorizationRequest(
         RouteDefinition route,
         Authentication authentication,
@@ -47,6 +49,7 @@ public record AuthorizationRequest(
         Surface surface) {
 
     /** The surface a request arrived on. */
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public enum Surface {
         REST,
         GRPC_WEB,

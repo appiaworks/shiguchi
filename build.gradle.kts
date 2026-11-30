@@ -388,8 +388,8 @@ configure(subprojects.filter { it.name in redisTestModules || it.name in postgre
 // consumer's compiled code fails the build, so an accidental signature change is caught in the
 // PR rather than by whoever upgrades.
 //
-// The gate is deliberately narrow: it only fails on types marked
-// @ApiStatus(STABLE) — the extension points applications implement — and on the
+// The gate is deliberately narrow: it only fails on types carrying any @ApiStatus marker
+// (STABLE and EXPERIMENTAL alike: the extension points applications implement) and on the
 // configuration model they bind YAML to. Everything else is internal by default (see
 // dev.appiaworks.protobuf.extras.api.ApiStatus) and free to change, which is what keeps the gate useful
 // rather than noise to be suppressed.
@@ -433,8 +433,9 @@ val apiBaselineRepo: RepositoryHandler.() -> Unit = {
 // dependency-only POMs with no classes of their own, as is the BOM.
 //
 // protobuf-java-extras joined with the 0.8.0 baseline, the first release that publishes it, and
-// protobuf-java-extras-classfile with 0.9.0. Their types are EXPERIMENTAL or INTERNAL, which the
-// gate ignores, so listing them only starts the comparison.
+// protobuf-java-extras-classfile with 0.9.0. shiguchi-cursus, shiguchi-bff and
+// shiguchi-spring-boot4-autoconfigure joined with the 0.29.0 baseline, ahead of 1.0.0. Only their
+// @ApiStatus types (and the config package) are compared; unmarked types stay free to change.
 val apiCheckedModules = setOf(
     "protobuf-java-extras",
     "protobuf-java-extras-classfile",
@@ -446,6 +447,9 @@ val apiCheckedModules = setOf(
     "shiguchi-validation",
     "shiguchi-grpc-proxy",
     "shiguchi-ui",
+    "shiguchi-cursus",
+    "shiguchi-bff",
+    "shiguchi-spring-boot4-autoconfigure",
 )
 
 val apiCompatibility = tasks.register("apiCompatibility") {
@@ -533,7 +537,8 @@ configure(subprojects.filter { it.name in apiCheckedModules }) {
         ),
     )
 
-    // japicmp reads the marker off the class file, which is why ApiStatus is @Retention(CLASS).
+    // japicmp reads the marker off the class file, so ApiStatus must be retained there; it is
+    // @Retention(RUNTIME), which also keeps it readable by reflection.
     val checkStableApi = registerCheck("checkStableApi", "@ApiStatus types") {
         annotationIncludes.set(listOf("@dev.appiaworks.protobuf.extras.api.ApiStatus"))
         classExcludes.set(acceptedBreaks[baseline]?.get(project.name).orEmpty())

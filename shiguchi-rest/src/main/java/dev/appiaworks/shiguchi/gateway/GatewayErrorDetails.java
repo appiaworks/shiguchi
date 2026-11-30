@@ -8,6 +8,7 @@ import com.google.rpc.BadRequest;
 import com.google.rpc.ErrorDetailsProto;
 import com.google.rpc.ErrorInfo;
 import com.google.rpc.RetryInfo;
+import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import dev.appiaworks.protobuf.extras.serde.JsonFactories;
 import io.grpc.Metadata;
 import io.grpc.Status;
@@ -40,6 +41,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Immutable. {@link #none()} is the empty instance used when a failure carries no trailers
  * (gateway-side rejections, access denied, HTTP backends).
  */
+@ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
 public final class GatewayErrorDetails {
 
     // Jackson 3 sorts properties alphabetically and rejects trailing tokens by default; Jackson 2 did
@@ -141,6 +143,7 @@ public final class GatewayErrorDetails {
     }
 
     /** One entry of a {@code google.rpc.BadRequest}: a proto field path, why it failed, and a machine reason. */
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public record FieldViolation(String field, String description, String reason) {}
 
     /** The {@code BadRequest} field violations of every such detail, in order; empty when there are none. */
