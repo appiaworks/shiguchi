@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-30
+
 ### Changed
 
 - **Actuator endpoint ids** are camelCase: `gatewayRoutes`, `gatewayTraffic`, `gatewayRefresh`, `gatewayRelationships`, `gatewayDiscovery`, `gatewayCache`, `gatewayPush`, `gatewayBffSessions`, so Spring Boot no longer warns at startup that the dashed ids contain invalid characters. The URLs do not change (`/actuator/gateway-routes` and so on): the gateway adds a `management.endpoints.web.path-mapping` default per endpoint, at the lowest precedence, so your own mapping wins. Existing configuration needs no change either: Spring Boot ignores dashes and case when it matches ids, so `gateway-routes` in `management.endpoints.web.exposure.include` or a `management.endpoint.gateway-traffic.*` key still applies. See docs/guides/security.md#actuator-endpoints.
