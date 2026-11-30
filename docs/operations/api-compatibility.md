@@ -48,6 +48,18 @@ it.
 | `PushProperties` | `shiguchi-cursus` | The `shiguchi.cursus.*` configuration model (`PushStore` takes its `Ordering`) *(since 1.0.0)* |
 | `BffSessionStore`, `BffSessionAuthenticator` | `shiguchi-bff` | A session store of your own; how a session cookie becomes an authentication *(since 1.0.0)* |
 | `BffSession`, `BffLogin`, `BffSessionClaims`, `BffSessionKeys`, `BffSessionUnavailableException` | `shiguchi-bff` | The values those SPIs take and return *(since 1.0.0)* |
+| `AuthorizationRequest` (with `Surface`) | `shiguchi-rest` | What a `GatewayAuthorizer` is asked to decide on *(since 1.0.0)* |
+| `GatewayErrorDetails` (with `FieldViolation`) | `shiguchi-rest` | The error a `GatewayErrorRenderer` renders *(since 1.0.0)* |
+| `RouteDefinition` (with `IdempotencyLevel`, `GraphQlOperationType`, `Transport`) | `shiguchi-core` | The route the SPIs are handed; you read it (its `Builder` is not covered) *(since 1.0.0)* |
+| `BffProperties` (and its nested classes) | `shiguchi-bff` | The `shiguchi.bff.*` configuration model *(since 1.0.0)* |
+| `ValidationProperties` | `shiguchi-validation` | The `shiguchi.validation.*` configuration model *(since 1.0.0)* |
+| `DiscoveryClientProperties` | `shiguchi-spring-boot4-autoconfigure` | The `shiguchi.discovery.client.*` configuration model *(since 1.0.0)* |
+
+The gate checks these modules: `protobuf-java-extras`, `protobuf-java-extras-classfile`,
+`shiguchi-core`, `shiguchi-rest`, `shiguchi-graphql`, `shiguchi-openapi`, `shiguchi-avro`,
+`shiguchi-validation`, `shiguchi-grpc-proxy`, `shiguchi-ui`, `shiguchi-cursus`, `shiguchi-bff` and
+`shiguchi-spring-boot4-autoconfigure` (the last three since 1.0.0). The starters and the BOM carry no
+classes of their own.
 
 Still experimental, and the candidates for promotion during 1.x: the Cursus facades and built-in
 engines (`PushSender`, `PushSessions`, `PushGroups`, `PushRegistry`, the JDBC, Redis and Kafka
@@ -123,5 +135,9 @@ It happens. When it does:
    (root `build.gradle.kts`), with a comment naming the release and the change. The entry only
    applies while `apiBaseline` is that version, so it lapses with the next minor's baseline bump;
    remove it in that PR.
+
+The gate covers every `@ApiStatus` type, `EXPERIMENTAL` included, so from 1.0 on an `EXPERIMENTAL`
+change in a minor release, allowed by the promise above, still needs its `acceptedBreaks` entry and its
+changelog note, just as a deliberate `STABLE` break does.
 
 Suppressing the gate to land a change is the one thing that makes it worthless.

@@ -204,7 +204,7 @@ To test unreleased code in downstream projects without publishing to Maven Centr
 snapshot to your own Maven repository. It is off unless `nexusUrl` is set, and it never touches Central.
 
 ```bash
-./gradlew publishAllPublicationsToNexusRepository   -PnexusUrl=https://nexus.example.org/repository/maven-snapshots/   -PnexusVersion=0.29.0-SNAPSHOT
+./gradlew publishAllPublicationsToNexusRepository   -PnexusUrl=https://nexus.example.org/repository/maven-snapshots/   -PnexusVersion=<next-version>-SNAPSHOT
 ```
 
 Instead of `nexusUrl` you can set `nexusBaseUrl` (`https://nexus.example.org/repository`) and
@@ -214,4 +214,5 @@ Credentials come from `nexusUsername` and `nexusPassword` (put them in `~/.gradl
 or `ORG_GRADLE_PROJECT_nexusUsername` / `ORG_GRADLE_PROJECT_nexusPassword`), never from the repository.
 A version without `-SNAPSHOT` is refused unless `-PnexusAllowRelease=true`, so a release number
 cannot reach a repository by accident. Signing is skipped when no signing key is set. Consumers add
-the repository and depend on `0.29.0-SNAPSHOT`. Releases still go through the tag pipeline.
+the repository and depend on the same `<next-version>-SNAPSHOT`, where `<next-version>` is the
+release you are testing ahead of. Releases still go through the tag pipeline.

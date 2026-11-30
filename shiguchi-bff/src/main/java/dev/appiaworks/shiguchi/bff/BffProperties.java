@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.bff;
 
+import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -33,6 +34,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *         return-to: [https://eve.example.com/]
  * </pre>
  */
+@ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
 @Data
 @ConfigurationProperties(prefix = "shiguchi.bff")
 public class BffProperties {
@@ -94,6 +96,7 @@ public class BffProperties {
     /** Browser applications served by this gateway, keyed by application id. */
     private Map<String, Application> applications = new LinkedHashMap<>();
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class LoginRateLimit {
 
@@ -112,6 +115,7 @@ public class BffProperties {
         }
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Session {
 
@@ -146,6 +150,7 @@ public class BffProperties {
      * {@code JDBC}, unless {@code disabled} is {@code true}; the {@code MEMORY} store is never
      * encrypted. Writes use the {@code active} key, reads accept any key listed in {@code keys}.
      */
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Encryption {
 
@@ -165,6 +170,7 @@ public class BffProperties {
         }
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Redis {
 
@@ -172,6 +178,7 @@ public class BffProperties {
         private String keyPrefix = "gw:bff:";
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Jdbc {
 
@@ -191,12 +198,14 @@ public class BffProperties {
         private Duration sweepInterval = Duration.ofMinutes(1);
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public enum SessionStore {
         MEMORY,
         REDIS,
         JDBC
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class CsrfHeader {
 
@@ -207,6 +216,7 @@ public class BffProperties {
         private String value = "1";
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Cookie {
 
@@ -223,6 +233,7 @@ public class BffProperties {
         private boolean persistent = false;
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Admin {
 
@@ -234,12 +245,14 @@ public class BffProperties {
         private String role = "";
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public enum SameSite {
         STRICT,
         LAX,
         NONE
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Provider {
 
@@ -318,6 +331,7 @@ public class BffProperties {
     }
 
     /** What the gateway asks the provider for when {@code upstream-token-mode} is {@code EXCHANGE}. */
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Exchange {
 
@@ -338,6 +352,7 @@ public class BffProperties {
     }
 
     /** The token a backend is to receive: who it is for and what it may do. */
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class ExchangeTarget {
 
@@ -348,6 +363,7 @@ public class BffProperties {
         private String scope;
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public enum ClientAuthenticationMethod {
         /** {@code client_secret_basic}: HTTP Basic header. */
         BASIC,
@@ -355,6 +371,7 @@ public class BffProperties {
         POST
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public enum UpstreamTokenMode {
         /** The provider's access token goes upstream as it is. */
         RELAY,
@@ -362,6 +379,7 @@ public class BffProperties {
         EXCHANGE
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     @Data
     public static class Application {
 

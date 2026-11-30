@@ -66,7 +66,7 @@ LEFTOVER_EXCLUDED = [
     ":!buildSrc/",
 ]
 LEFTOVER_EXCLUDED_LINE = re.compile(
-    r"since\s*=|@since|first ships|ships from|not on v|older than"
+    r"since\s*=|@since|STABLE` since|first ships|ships from|not on v|older than"
     # A lockfile peer range on another package (esbuild ^0.27.0 || ^0.28.0) shares our number by chance.
     r'|"esbuild": "\^'
 )

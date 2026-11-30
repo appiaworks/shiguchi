@@ -524,6 +524,9 @@ The table names each endpoint by its URL, `/actuator/<name>`. Since 1.0 the endp
 (`gatewayRoutes`, `gatewayTraffic`, ...), the form Spring Boot accepts without a startup warning; the URLs keep
 their dashes. Spring Boot ignores dashes and case when it matches ids, so `gateway-routes` and `gatewayRoutes`
 both work in `management.endpoints.web.exposure.include` and in `management.endpoint.<id>.*` keys.
+An endpoint moved with `management.endpoints.web.path-mapping` (under either spelling of its id:
+`gatewayRefresh: admin/refresh` or `gateway-refresh: admin/refresh`) stays gated at its new path,
+`/actuator/admin/refresh` here.
 
 Reads of every endpoint follow the mode. Under the default `PERMIT_ALL`, an exposed read is therefore open to
 anyone who can reach the port, and so is the `DELETE` of `gateway-cache`. The routes, relationships and

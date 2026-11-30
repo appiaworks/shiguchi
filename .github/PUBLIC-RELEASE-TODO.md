@@ -7,7 +7,7 @@ runners. What is left needs an account or a secret only the owner can create.
 
 - [x] The `@appiaworks` scope is the npmjs.com user account `appiaworks` (no organization).
 - [x] First publish (0.14.0) used a granular token in the `NPM_TOKEN` secret.
-- [ ] Publishing is now token-free (trusted publishing). On npmjs.com, package
+- [x] Publishing is now token-free (trusted publishing). On npmjs.com, package
       `@appiaworks/shiguchi-cursus-client` → Settings → Trusted publishing, add two GitHub Actions
       publishers: owner `appiaworks`, repository `shiguchi`, workflow `ci.yml`, and the same with
       workflow `publish-npm.yml` (no environment).
@@ -27,7 +27,7 @@ The `publish-central` job in `release-pipeline.yml` fails a tag run while these 
 
 ## GitHub
 
-- [ ] After the first tag pushes the image and Helm chart to GHCR, make both packages public.
+- [x] After the first tag pushes the image and Helm chart to GHCR, make both packages public.
 - [ ] Install the Renovate GitHub app on the repository.
 - [x] Create the release bot GitHub App in the org: repository permissions Contents and Pull requests set to
       read and write, webhook off, installable only on this account. Install it on this repository only.

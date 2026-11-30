@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.routing;
 
+import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import io.grpc.MethodDescriptor;
 import java.util.List;
 
@@ -9,6 +10,7 @@ import java.util.List;
  *
  * Use {@link Builder} to construct instances — the old positional constructor is gone.
  */
+@ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
 public class RouteDefinition {
 
     /** Logical service name as declared in the proto package. */
@@ -152,6 +154,7 @@ public class RouteDefinition {
      * What a proto method declares about repeating it, mirroring
      * {@code google.protobuf.MethodOptions.IdempotencyLevel}.
      */
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public enum IdempotencyLevel {
         /** Nothing declared: assume repeating the call may have a second effect. */
         IDEMPOTENCY_UNKNOWN,
@@ -402,6 +405,7 @@ public class RouteDefinition {
         return graphQlName != null;
     }
 
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public enum GraphQlOperationType {
         QUERY,
         MUTATION,
@@ -410,6 +414,7 @@ public class RouteDefinition {
     }
 
     /** Backend protocol behind a route. */
+    @ApiStatus(value = ApiStatus.Status.STABLE, since = "1.0.0")
     public enum Transport {
         /** Transcoded to a gRPC call over the service's {@code ManagedChannel}. */
         GRPC,

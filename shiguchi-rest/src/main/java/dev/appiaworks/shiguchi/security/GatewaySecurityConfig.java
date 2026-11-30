@@ -39,7 +39,8 @@ import reactor.core.publisher.Mono;
  *       {@code surfaces.graphql} / {@code surfaces.openapi} / {@code surfaces.rest}
  *       protect their paths. The {@code gateway-refresh} actuator endpoint, and the writes of
  *       {@code gateway-traffic} (which move calls between backend versions), always require
- *       authentication.</li>
+ *       authentication, at whatever path {@code management.endpoints.web.path-mapping} moves
+ *       them to.</li>
  *   <li>{@code AUTHENTICATED} — every exchange requires an authenticated principal via an
  *       OAuth2 JWT resource server. Surfaces can be carved back open with
  *       {@code surfaces.<surface>.require-auth=false} (e.g. keep machine-facing REST open
@@ -165,16 +166,18 @@ public class GatewaySecurityConfig implements org.springframework.context.Enviro
         }
 
         String uiBase = properties.getUi().getPath();
-        String refreshPattern = actuatorBasePath + "/gateway-refresh";
-        String[] trafficPaths = {actuatorBasePath + "/gateway-traffic", actuatorBasePath + "/gateway-traffic/**"};
+        // Each endpoint where it is actually served: a path mapping moves it, and the rules must follow.
+        String refreshPattern = actuatorPath(environment, actuatorBasePath, "gateway-refresh");
+        String trafficPath = actuatorPath(environment, actuatorBasePath, "gateway-traffic");
+        String[] trafficPaths = {trafficPath, trafficPath + "/**"};
         // The push surface's admin endpoint: reads like any actuator read, writes like gateway-traffic's.
-        String[] pushAdminPaths = {actuatorBasePath + "/gateway-push", actuatorBasePath + "/gateway-push/**"};
+        String pushAdminPath = actuatorPath(environment, actuatorBasePath, "gateway-push");
+        String[] pushAdminPaths = {pushAdminPath, pushAdminPath + "/**"};
         boolean pushOn =
                 environment != null && environment.getProperty("shiguchi.cursus.enabled", Boolean.class, false);
         // The BFF's session admin endpoint: it shows and ends other users' sessions, so every method needs a caller.
-        String[] bffAdminPaths = {
-            actuatorBasePath + "/gateway-bff-sessions", actuatorBasePath + "/gateway-bff-sessions/**"
-        };
+        String bffAdminPath = actuatorPath(environment, actuatorBasePath, "gateway-bff-sessions");
+        String[] bffAdminPaths = {bffAdminPath, bffAdminPath + "/**"};
         boolean bffOn = environment != null && environment.getProperty("shiguchi.bff.enabled", Boolean.class, false);
         String[] uiPaths = {uiBase + "/**", "/graphiql"};
         String[] graphqlPaths = {"/graphql"};
@@ -307,6 +310,64 @@ public class GatewaySecurityConfig implements org.springframework.context.Enviro
                     : org.springframework.security.web.server.util.matcher.ServerWebExchangeMatcher.MatchResult
                             .notMatch();
         });
+    }
+
+    /** The key prefix Spring Boot reads an endpoint's own URL path from. */
+    static final String PATH_MAPPING = "management.endpoints.web.path-mapping";
+
+    /**
+     * Where an actuator endpoint is served: {@code management.endpoints.web.path-mapping.<id>} when
+     * set, otherwise its id, under the actuator base path. The key matches as Boot compares
+     * endpoint ids, ignoring case and anything but letters and digits, so {@code gatewayRefresh}
+     * and {@code gateway-refresh} both map {@code gateway-refresh}. When both are set, the one
+     * from the higher-precedence property source wins.
+     */
+    static String actuatorPath(org.springframework.core.env.Environment env, String basePath, String dashedId) {
+        String base = basePath == null ? "" : basePath.trim();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        String mapped = mappedPath(env, dashedId);
+        if (mapped != null) {
+            mapped = mapped.trim();
+            while (mapped.startsWith("/")) mapped = mapped.substring(1);
+            while (mapped.endsWith("/")) mapped = mapped.substring(0, mapped.length() - 1);
+        }
+        if (mapped == null) return base + "/" + dashedId;
+        // Mapped to "/": served at the base path itself, so gate that.
+        if (mapped.isEmpty()) return base.isEmpty() ? "/" : base;
+        return base + "/" + mapped;
+    }
+
+    private static String mappedPath(org.springframework.core.env.Environment env, String dashedId) {
+        if (env == null) return null;
+        String wanted = endpointKey(dashedId);
+        if (env instanceof org.springframework.core.env.ConfigurableEnvironment configurable) {
+            // Bound as Boot binds it; the map lists keys from the highest-precedence source first.
+            java.util.Map<String, String> mapping = org.springframework.boot.context.properties.bind.Binder.get(
+                            configurable)
+                    .bind(
+                            PATH_MAPPING,
+                            org.springframework.boot.context.properties.bind.Bindable.mapOf(String.class, String.class))
+                    .orElse(java.util.Map.of());
+            for (java.util.Map.Entry<String, String> entry : mapping.entrySet()) {
+                if (endpointKey(entry.getKey()).equals(wanted)
+                        && entry.getValue() != null
+                        && !entry.getValue().isBlank()) {
+                    return entry.getValue();
+                }
+            }
+            return null;
+        }
+        String dashed = env.getProperty(PATH_MAPPING + "." + dashedId);
+        if (dashed != null && !dashed.isBlank()) return dashed;
+        String camel = java.util.regex.Pattern.compile("-([a-z])")
+                .matcher(dashedId)
+                .replaceAll(m -> m.group(1).toUpperCase(java.util.Locale.ROOT));
+        return env.getProperty(PATH_MAPPING + "." + camel);
+    }
+
+    /** An endpoint id as Boot compares it: lower case, letters and digits only. */
+    private static String endpointKey(String id) {
+        return id.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
     }
 
     private static void rule(ServerHttpSecurity.AuthorizeExchangeSpec authz, boolean requireAuth, String... patterns) {
