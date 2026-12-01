@@ -408,7 +408,7 @@ configure(subprojects.filter { it.name in redisTestModules || it.name in postgre
 // in the release commit. `./gradlew build` runs this gate, the release workflow runs that build
 // to produce the artefacts, and a baseline that cannot be resolved fails rather than passing
 // quietly — so naming a version before it exists on Maven Central fails the build meant to create it.
-val apiBaselineVersion = providers.gradleProperty("apiBaseline").orElse("0.29.0")
+val apiBaselineVersion = providers.gradleProperty("apiBaseline").orElse("1.0.0")
 
 // The published baselines live on Maven Central.
 // Kept as its own repository with a content filter so it is consulted only for this group's
@@ -530,12 +530,7 @@ configure(subprojects.filter { it.name in apiCheckedModules }) {
     // Deliberate breaks, announced in CHANGELOG.md, accepted against one baseline only: an entry
     // stops applying as soon as apiBaseline moves past it, so nothing stays excluded for good.
     // Keyed baseline -> project -> classes. See docs/operations/api-compatibility.md.
-    val acceptedBreaks: Map<String, Map<String, List<String>>> = mapOf(
-        // 1.0.0: ResponseCache becomes final before it is promoted to STABLE (CHANGELOG).
-        "0.29.0" to mapOf(
-            "shiguchi-rest" to listOf("dev.appiaworks.shiguchi.gateway.ResponseCache"),
-        ),
-    )
+    val acceptedBreaks: Map<String, Map<String, List<String>>> = mapOf()
 
     // japicmp reads the marker off the class file, so ApiStatus must be retained there; it is
     // @Retention(RUNTIME), which also keeps it readable by reflection.
