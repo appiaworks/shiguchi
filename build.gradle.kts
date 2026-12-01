@@ -530,12 +530,7 @@ configure(subprojects.filter { it.name in apiCheckedModules }) {
     // Deliberate breaks, announced in CHANGELOG.md, accepted against one baseline only: an entry
     // stops applying as soon as apiBaseline moves past it, so nothing stays excluded for good.
     // Keyed baseline -> project -> classes. See docs/operations/api-compatibility.md.
-    val acceptedBreaks: Map<String, Map<String, List<String>>> = mapOf(
-        // 1.0.0: ResponseCache becomes final before it is promoted to STABLE (CHANGELOG).
-        "0.29.0" to mapOf(
-            "shiguchi-rest" to listOf("dev.appiaworks.shiguchi.gateway.ResponseCache"),
-        ),
-    )
+    val acceptedBreaks: Map<String, Map<String, List<String>>> = mapOf()
 
     // japicmp reads the marker off the class file, so ApiStatus must be retained there; it is
     // @Retention(RUNTIME), which also keeps it readable by reflection.
