@@ -41,7 +41,7 @@ val securityFloors = listOf(
     "io.opentelemetry:opentelemetry-bom:1.67.0",
 )
 val securityFloorModules = listOf(
-    "org.bouncycastle:bcprov-jdk18on:1.86",
+    "org.bouncycastle:bcprov-jdk18on:1.87",
     "com.google.guava:guava:33.7.2-jre",
     "at.yawk.lz4:lz4-java:1.11.4",
     "org.xerial.snappy:snappy-java:1.1.10.12",
