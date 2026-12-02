@@ -106,7 +106,7 @@ message FieldRule {
   reserved "resolver";
 
   // Declares this field is a reference to one or more GraphQL types by ID.
-  // Each value is a GraphQL type name the ID resolves to.
+  // Each value is the GraphQL type name or the proto full name (`beta.v1.Item`, to tell apart messages that share a name) the ID resolves to.
   // The gateway registers a DGS DataLoader-backed resolver per type.
   // For a single type the resolver GraphQL field name is derived from the proto field name
   // (strip trailing _id, camelCase). For multiple types the name is additionally derived
