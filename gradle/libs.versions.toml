@@ -64,7 +64,7 @@ avro                 = { module = "org.apache.avro:avro", version.ref = "avro" }
 # Protobuf
 protobuf-java        = { module = "com.google.protobuf:protobuf-java",      version.ref = "protobuf" }
 protobuf-java-util   = { module = "com.google.protobuf:protobuf-java-util", version.ref = "protobuf" }
-proto-common-protos  = { module = "com.google.api.grpc:proto-google-common-protos", version = "2.79.0" }
+proto-common-protos  = { module = "com.google.api.grpc:proto-google-common-protos", version = "2.82.0" }
 
 # DGS
 dgs-spring-graphql         = { module = "com.netflix.graphql.dgs:graphql-dgs-spring-graphql-starter" }
