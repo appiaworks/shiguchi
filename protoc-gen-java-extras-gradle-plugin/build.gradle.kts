@@ -9,7 +9,7 @@ plugins {
 dependencies {
     // A real dependency, not compileOnly: this plugin applies com.google.protobuf itself, and its
     // classes must share a class loader with the extension types they configure.
-    implementation("com.google.protobuf:protobuf-gradle-plugin:0.10.0")
+    implementation("com.google.protobuf:protobuf-gradle-plugin:0.10.1")
 
     testImplementation(gradleTestKit())
     testImplementation(platform(libs.spring.boot4.bom))
