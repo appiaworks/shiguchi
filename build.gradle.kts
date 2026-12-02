@@ -47,7 +47,7 @@ val securityFloorModules = listOf(
     "org.xerial.snappy:snappy-java:1.1.10.12",
     "com.ongres.scram:scram-client:3.3",
     "com.ongres.scram:scram-common:3.3",
-    "org.postgresql:postgresql:42.7.14",
+    "org.postgresql:postgresql:42.7.15",
     "org.json:json:20260814",
 )
 subprojects {
