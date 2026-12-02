@@ -10,10 +10,10 @@ buildscript {
 
 plugins {
     base
-    id("com.google.protobuf") version "0.10.0" apply false
+    id("com.google.protobuf") version "0.10.1" apply false
     id("com.github.node-gradle.node") version "7.1.0" apply false
     id("com.vanniktech.maven.publish") version "0.37.0" apply false
-    id("com.diffplug.spotless") version "8.11.0" apply false
+    id("com.diffplug.spotless") version "8.12.0" apply false
     id("me.champeau.gradle.japicmp") version "0.4.6" apply false
     id("org.gradle.test-retry") version "1.6.6" apply false
 }
@@ -41,13 +41,13 @@ val securityFloors = listOf(
     "io.opentelemetry:opentelemetry-bom:1.67.0",
 )
 val securityFloorModules = listOf(
-    "org.bouncycastle:bcprov-jdk18on:1.86",
+    "org.bouncycastle:bcprov-jdk18on:1.87",
     "com.google.guava:guava:33.7.2-jre",
-    "at.yawk.lz4:lz4-java:1.11.4",
+    "at.yawk.lz4:lz4-java:1.15.0",
     "org.xerial.snappy:snappy-java:1.1.10.12",
-    "com.ongres.scram:scram-client:3.3",
-    "com.ongres.scram:scram-common:3.3",
-    "org.postgresql:postgresql:42.7.14",
+    "com.ongres.scram:scram-client:3.4",
+    "com.ongres.scram:scram-common:3.4",
+    "org.postgresql:postgresql:42.7.15",
     "org.json:json:20260814",
 )
 subprojects {
@@ -374,8 +374,8 @@ configure(subprojects.filter { it.name in redisTestModules || it.name in postgre
         sourceSets.named("test") { java.srcDir(rootProject.layout.projectDirectory.dir("test-support/postgres/java")) }
         dependencies {
             "testImplementation"("org.postgresql:postgresql")
-            "testImplementation"("io.zonky.test:embedded-postgres:2.2.2")
-            "testImplementation"(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0"))
+            "testImplementation"("io.zonky.test:embedded-postgres:2.2.3")
+            "testImplementation"(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.7.0"))
         }
         containerTests("postgresIntegrationTest", "postgres", postgresImage)
     }

@@ -1,7 +1,7 @@
 plugins {
     id("org.springframework.boot") version "4.1.2"
     id("io.spring.dependency-management") version "1.1.7"
-    id("com.google.protobuf") version "0.10.0"
+    id("com.google.protobuf") version "0.10.1"
     java
 }
 
@@ -20,8 +20,8 @@ dependencies {
     // shiguchi/graphql.proto for protoc, and the GraphQlProto classes the generated code refers to.
     implementation("io.github.appiaworks:shiguchi-proto:$gatewayVersion")
 
-    implementation("com.amazonaws:aws-lambda-java-core:1.2.3")
-    implementation("com.amazonaws:aws-lambda-java-events:3.14.0")
+    implementation("com.amazonaws:aws-lambda-java-core:1.4.1")
+    implementation("com.amazonaws:aws-lambda-java-events:3.16.1")
     // SnapStart runtime hooks. On a JVM without CRaC the calls are no-ops.
     implementation("io.github.crac:org-crac:0.1.3")
     implementation("tools.jackson.core:jackson-databind")

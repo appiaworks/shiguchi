@@ -1,7 +1,7 @@
 plugins {
     id("org.springframework.boot") version "4.1.2"
     id("io.spring.dependency-management") version "1.1.7"
-    id("com.google.protobuf") version "0.10.0"
+    id("com.google.protobuf") version "0.10.1"
     java
 }
 
@@ -21,7 +21,7 @@ dependencies {
     // Unlike the other samples, this one compiles real protos: STATIC mode reads its schema out
     // of the generated *Grpc classes, so they have to exist.
     implementation("com.google.protobuf:protobuf-java:4.36.2")
-    implementation("com.google.api.grpc:proto-google-common-protos:2.79.0")
+    implementation("com.google.api.grpc:proto-google-common-protos:2.82.0")
     implementation("io.grpc:grpc-protobuf:1.85.1")
     implementation("io.grpc:grpc-stub:1.85.1")
     implementation("io.grpc:grpc-netty:1.85.1")
