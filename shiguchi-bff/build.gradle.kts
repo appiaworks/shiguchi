@@ -43,7 +43,7 @@ dependencies {
     testImplementation("com.h2database:h2")
     testImplementation("org.postgresql:postgresql")
     testImplementation("io.zonky.test:embedded-postgres:2.2.3")
-    testImplementation(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0"))
+    testImplementation(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.7.0"))
     testRuntimeOnly("io.zonky.test.postgres:embedded-postgres-binaries-linux-arm64v8")
     testImplementation(libs.spring.boot.starter.webflux)
     testImplementation(libs.spring.boot.starter.actuator)

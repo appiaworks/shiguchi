@@ -46,7 +46,7 @@ val securityFloorModules = listOf(
     "at.yawk.lz4:lz4-java:1.15.0",
     "org.xerial.snappy:snappy-java:1.1.10.12",
     "com.ongres.scram:scram-client:3.4",
-    "com.ongres.scram:scram-common:3.3",
+    "com.ongres.scram:scram-common:3.4",
     "org.postgresql:postgresql:42.7.15",
     "org.json:json:20260814",
 )
@@ -375,7 +375,7 @@ configure(subprojects.filter { it.name in redisTestModules || it.name in postgre
         dependencies {
             "testImplementation"("org.postgresql:postgresql")
             "testImplementation"("io.zonky.test:embedded-postgres:2.2.3")
-            "testImplementation"(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0"))
+            "testImplementation"(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.7.0"))
         }
         containerTests("postgresIntegrationTest", "postgres", postgresImage)
     }
