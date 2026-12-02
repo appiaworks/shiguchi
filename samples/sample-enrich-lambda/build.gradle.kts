@@ -20,7 +20,7 @@ dependencies {
     // shiguchi/graphql.proto for protoc, and the GraphQlProto classes the generated code refers to.
     implementation("io.github.appiaworks:shiguchi-proto:$gatewayVersion")
 
-    implementation("com.amazonaws:aws-lambda-java-core:1.2.3")
+    implementation("com.amazonaws:aws-lambda-java-core:1.4.1")
     implementation("com.amazonaws:aws-lambda-java-events:3.14.0")
     // SnapStart runtime hooks. On a JVM without CRaC the calls are no-ops.
     implementation("io.github.crac:org-crac:0.1.3")
