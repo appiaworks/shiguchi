@@ -43,7 +43,7 @@ val securityFloors = listOf(
 val securityFloorModules = listOf(
     "org.bouncycastle:bcprov-jdk18on:1.86",
     "com.google.guava:guava:33.7.2-jre",
-    "at.yawk.lz4:lz4-java:1.11.4",
+    "at.yawk.lz4:lz4-java:1.15.0",
     "org.xerial.snappy:snappy-java:1.1.10.12",
     "com.ongres.scram:scram-client:3.3",
     "com.ongres.scram:scram-common:3.3",
