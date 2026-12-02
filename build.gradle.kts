@@ -10,7 +10,7 @@ buildscript {
 
 plugins {
     base
-    id("com.google.protobuf") version "0.10.0" apply false
+    id("com.google.protobuf") version "0.10.1" apply false
     id("com.github.node-gradle.node") version "7.1.0" apply false
     id("com.vanniktech.maven.publish") version "0.37.0" apply false
     id("com.diffplug.spotless") version "8.11.0" apply false
