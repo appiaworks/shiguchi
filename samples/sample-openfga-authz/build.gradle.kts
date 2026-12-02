@@ -19,7 +19,7 @@ dependencies {
     // The official openfga/spring-boot-starter is deliberately NOT used — it is servlet-only
     // (@PreAuthorize/@fga) and this gateway is reactive WebFlux end to end. The raw SDK
     // returns CompletableFuture, which bridges to Mono without blocking.
-    implementation("dev.openfga:openfga-sdk:0.11.0")
+    implementation("dev.openfga:openfga-sdk:0.11.2")
 
     // Decision cache. Caffeine is already on the classpath transitively via the gateway,
     // but declare it explicitly since this sample uses it directly.
