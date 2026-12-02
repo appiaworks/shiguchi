@@ -46,7 +46,7 @@ val securityFloorModules = listOf(
     "at.yawk.lz4:lz4-java:1.11.4",
     "org.xerial.snappy:snappy-java:1.1.10.12",
     "com.ongres.scram:scram-client:3.3",
-    "com.ongres.scram:scram-common:3.3",
+    "com.ongres.scram:scram-common:3.4",
     "org.postgresql:postgresql:42.7.14",
     "org.json:json:20260814",
 )
