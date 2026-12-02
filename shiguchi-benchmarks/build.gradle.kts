@@ -58,7 +58,7 @@ dependencies {
     jmhImplementation("com.github.codemonstur:embedded-redis:1.4.4")
     jmhImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc")
     jmhImplementation("org.postgresql:r2dbc-postgresql")
-    jmhImplementation("io.zonky.test:embedded-postgres:2.2.2")
+    jmhImplementation("io.zonky.test:embedded-postgres:2.2.3")
     jmhImplementation(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0"))
     jmhRuntimeOnly("io.zonky.test.postgres:embedded-postgres-binaries-linux-arm64v8")
     // The JDBC engine's trial: Spring's JdbcTemplate over an in-memory H2.
