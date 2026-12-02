@@ -27,7 +27,7 @@ dependencies {
 
     // Only to generate throwaway certificates at startup, so no private key is committed to the
     // repository. A real deployment mounts its PEM files and needs none of this.
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.86")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.87")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.boot:spring-boot-starter-webflux")
