@@ -26,6 +26,7 @@ import dev.appiaworks.shiguchi.config.RelationshipConfig;
 import dev.appiaworks.shiguchi.config.ServiceDefinition;
 import dev.appiaworks.shiguchi.graphql.SdlFixture.Route;
 import dev.appiaworks.shiguchi.proto.EnumTypeRule;
+import dev.appiaworks.shiguchi.proto.FieldRule;
 import dev.appiaworks.shiguchi.proto.GraphQlProto;
 import dev.appiaworks.shiguchi.proto.TypeRule;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
@@ -379,6 +380,45 @@ class GraphQlTypeNamingTest {
         assertThat(names.canonical("beta.v1.Item")).isEqualTo("BetaItem");
         assertThat(names.canonical("alpha.v1.Item")).isEqualTo("Item");
         assertThat(names.canonical("Item")).isEqualTo("Item");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN two packages that each define Item WHEN resolves_type names each by its full name SHOULD point each companion at its own type")
+    void GIVEN_sameMessageNameInTwoPackages_WHEN_resolvesTypeUsesFullNames_SHOULD_resolveEachToItsOwnType() {
+        GatewayProperties properties = new GatewayProperties();
+        GrpcRouteRegistry registry = twoInventories(properties, "BetaItem", "BetaKind");
+        FileDescriptorProto orders = FileDescriptorProto.newBuilder()
+                .setName("orders/v1/orders.proto")
+                .setSyntax("proto3")
+                .setPackage("orders.v1")
+                .addDependency("shiguchi/graphql.proto")
+                .addMessageType(messageType(
+                        "Order",
+                        string("id", 1),
+                        SdlFixture.withRule(
+                                string("alpha_owner_id", 2),
+                                FieldRule.newBuilder()
+                                        .addResolvesType("alpha.v1.Item")
+                                        .build()),
+                        SdlFixture.withRule(
+                                string("beta_owner_id", 3),
+                                FieldRule.newBuilder()
+                                        .addResolvesType(".beta.v1.Item")
+                                        .build())))
+                .addMessageType(messageType("GetOrderRequest", string("id", 1)))
+                .addService(serviceProto(
+                        "OrderService", method("GetOrder", ".orders.v1.GetOrderRequest", ".orders.v1.Order")))
+                .build();
+        SdlFixture.register(
+                registry,
+                SdlFixture.service("orders"),
+                SdlFixture.build(orders, GraphQlProto.getDescriptor()),
+                List.of(Route.query("GetOrder", "order")));
+
+        String sdl = SdlFixture.builder(registry, properties).getGeneratedSdl();
+
+        assertThat(sdl).contains("  alphaOwner: Item\n").contains("  betaOwner: BetaItem\n");
     }
 
     // ------------------------------------------------------------------ fixtures
