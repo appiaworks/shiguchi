@@ -21,7 +21,7 @@ dependencies {
     // Two gateway instances over one embedded Postgres: the POSTGRES engine.
     testImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc")
     testImplementation("org.postgresql:r2dbc-postgresql")
-    testImplementation("io.zonky.test:embedded-postgres:2.2.2")
+    testImplementation("io.zonky.test:embedded-postgres:2.2.3")
     testImplementation(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0"))
     testRuntimeOnly("io.zonky.test.postgres:embedded-postgres-binaries-linux-arm64v8")
     // Two gateway instances over one in-memory H2: the JDBC engine, no server and no Docker.

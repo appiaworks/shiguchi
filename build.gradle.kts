@@ -374,7 +374,7 @@ configure(subprojects.filter { it.name in redisTestModules || it.name in postgre
         sourceSets.named("test") { java.srcDir(rootProject.layout.projectDirectory.dir("test-support/postgres/java")) }
         dependencies {
             "testImplementation"("org.postgresql:postgresql")
-            "testImplementation"("io.zonky.test:embedded-postgres:2.2.2")
+            "testImplementation"("io.zonky.test:embedded-postgres:2.2.3")
             "testImplementation"(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0"))
         }
         containerTests("postgresIntegrationTest", "postgres", postgresImage)
