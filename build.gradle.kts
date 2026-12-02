@@ -375,7 +375,7 @@ configure(subprojects.filter { it.name in redisTestModules || it.name in postgre
         dependencies {
             "testImplementation"("org.postgresql:postgresql")
             "testImplementation"("io.zonky.test:embedded-postgres:2.2.2")
-            "testImplementation"(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0"))
+            "testImplementation"(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:18.7.0"))
         }
         containerTests("postgresIntegrationTest", "postgres", postgresImage)
     }
