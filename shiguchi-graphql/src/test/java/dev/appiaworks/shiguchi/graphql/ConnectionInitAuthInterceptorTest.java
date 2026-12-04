@@ -76,6 +76,7 @@ class ConnectionInitAuthInterceptorTest {
                 URI.create("ws://gw/graphql/ws"),
                 new HttpHeaders(),
                 new LinkedMultiValueMap<>(),
+                (java.net.InetSocketAddress) null,
                 Map.of(),
                 Map.of("query", "subscription { x }"),
                 "1",

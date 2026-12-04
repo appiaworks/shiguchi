@@ -1,16 +1,16 @@
 [versions]
-# Boot 4.1.x with the SCG 5.0.x train, the pair every end-to-end test runs on.
+# Boot 4.2.x with the SCG 5.1.x train, the pair every end-to-end test runs on.
 # (Spring Cloud's compatibility verifier is off by default in Commons 5.0.x, so it does not check
 # this pairing.) Bump the two together.
-springBoot4       = "4.1.2"
-springCloudGateway4 = "5.0.4"
+springBoot4       = "4.2.0"
+springCloudGateway4 = "5.1.0"
 # Release train for the optional Eureka client (GrpcPortRegistrationAutoConfiguration); the samples
 # import the same train.
-springCloudTrain  = "2025.1.1"
-grpc              = "1.85.1"
-grpcOpenTelemetry = "1.85.1"
+springCloudTrain  = "2026.0.0"
+grpc              = "1.86.0"
+grpcOpenTelemetry = "1.86.0"
 protobuf          = "4.36.2"
-dgs               = "12.1.0"
+dgs               = "12.2.0"
 springdoc         = "3.2.0"
 caffeine          = "3.3.1"
 classgraph        = "5.0.1"

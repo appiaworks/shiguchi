@@ -147,7 +147,8 @@ class ServletUiEndToEndTest {
         assertThat(body).contains("event:done").contains("durationMs");
         assertThat(body.lastIndexOf("event:done")).isGreaterThan(body.lastIndexOf("s-2"));
         // The console JSON.parses each data line: it must be the raw JSON, not a JSON-encoded string.
-        assertThat(body).contains("data:{\"text\":\"s-0\"}").contains("data:{\"durationMs\":");
+        String compact = body.replace("data: ", "data:"); // Spring 7.1 writes a space after the colon
+        assertThat(compact).contains("data:{\"text\":\"s-0\"}").contains("data:{\"durationMs\":");
     }
 
     @Test

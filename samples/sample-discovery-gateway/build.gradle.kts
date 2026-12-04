@@ -1,5 +1,5 @@
 plugins {
-    id("org.springframework.boot") version "4.1.2"
+    id("org.springframework.boot") version "4.2.0"
     id("io.spring.dependency-management") version "1.1.7"
     java
 }
@@ -15,7 +15,7 @@ dependencyManagement {
     // The Boot 4 train (2025.1, matching Spring Cloud Gateway 5.0). spring-cloud-commons is all this sample needs (the DiscoveryClient
     // interface); a real deployment adds the Eureka/Consul/Kubernetes client from the same BOM,
     // which is why it is a BOM and not a pinned dependency.
-    imports { mavenBom("org.springframework.cloud:spring-cloud-dependencies:2025.1.1") }
+    imports { mavenBom("org.springframework.cloud:spring-cloud-dependencies:2026.0.0") }
 }
 
 dependencies {

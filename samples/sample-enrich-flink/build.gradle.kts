@@ -16,7 +16,7 @@ val gatewayVersion = providers.gradleProperty("gatewayVersion").get()
 val flinkVersion = "2.3.0"
 
 dependencyManagement {
-    imports { mavenBom("org.springframework.boot:spring-boot-dependencies:4.1.2") }
+    imports { mavenBom("org.springframework.boot:spring-boot-dependencies:4.2.0") }
 }
 
 // Flink and Spring Boot both bring a logging backend. Spring Boot's (Logback, with log4j-to-slf4j
@@ -49,10 +49,10 @@ dependencies {
 
     // The demo customer backend (generated stubs, server reflection for DYNAMIC mode).
     implementation("com.google.protobuf:protobuf-java:4.36.2")
-    implementation("io.grpc:grpc-protobuf:1.85.1")
-    implementation("io.grpc:grpc-stub:1.85.1")
-    implementation("io.grpc:grpc-services:1.85.1")
-    implementation("io.grpc:grpc-netty:1.85.1")
+    implementation("io.grpc:grpc-protobuf:1.86.0")
+    implementation("io.grpc:grpc-stub:1.86.0")
+    implementation("io.grpc:grpc-services:1.86.0")
+    implementation("io.grpc:grpc-netty:1.86.0")
     compileOnly("org.apache.tomcat:annotations-api:6.0.53")
 
     testImplementation("org.apache.flink:flink-test-utils:$flinkVersion")
@@ -63,7 +63,7 @@ dependencies {
 protobuf {
     protoc { artifact = "com.google.protobuf:protoc:4.36.2" }
     plugins {
-        create("grpc") { artifact = "io.grpc:protoc-gen-grpc-java:1.85.1" }
+        create("grpc") { artifact = "io.grpc:protoc-gen-grpc-java:1.86.0" }
     }
     generateProtoTasks {
         all().forEach { task -> task.plugins { maybeCreate("grpc") } }

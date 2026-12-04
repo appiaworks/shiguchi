@@ -5,7 +5,7 @@ dependencies {
     // compileOnly against DGS: the graphql starter supplies the runtime version, so this shared
     // module's POM does not pin one.
     compileOnly(platform(libs.dgs.platform))
-    // DGS 12.1.0's platform pins the Boot 4.0.0 generation (spring-boot, tools.jackson 3.0.2,
+    // DGS's platform pins an older Boot generation (spring-boot, tools.jackson 3.0.2,
     // spring-graphql 2.0.0), several with CVEs. The Boot BOM raises them to the release the
     // starters ship with. compileOnly and test only: the published POM is unchanged.
     compileOnly(platform(libs.spring.boot4.bom))
