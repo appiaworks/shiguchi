@@ -260,7 +260,7 @@ public class GatewayOpenApiBuilder {
                     collectRefs(io.swagger.v3.core.util.Json31.mapper().writeValueAsString(schema), reached, pending);
             }
             all.keySet().retainAll(reached);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             // Keep every schema: a larger document beats a broken one.
             log.warn("Could not prune schemas for a backend document", e);
         }

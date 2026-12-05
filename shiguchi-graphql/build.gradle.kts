@@ -40,7 +40,6 @@ dependencies {
     // A real Redis for the cross-instance live-invalidation test (same as the Cursus REDIS engine tests).
     testImplementation("org.springframework.boot:spring-boot-starter-data-redis-reactive")
     testImplementation("com.github.codemonstur:embedded-redis:1.4.4")
-    testImplementation("io.lettuce:lettuce-core:7.9.0.RELEASE")
     // CaffeineCacheManager for the SPRING data-loader cache provider tests.
     testImplementation("org.springframework:spring-context-support")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

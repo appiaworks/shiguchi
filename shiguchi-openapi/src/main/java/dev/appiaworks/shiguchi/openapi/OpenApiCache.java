@@ -62,7 +62,7 @@ public class OpenApiCache implements dev.appiaworks.shiguchi.routing.SchemaReloa
             String json = toJson(decorate.apply(spec));
             backendJson.put(backend, json);
             return json;
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+        } catch (tools.jackson.core.JacksonException e) {
             log.error("Failed to serialize OpenAPI spec for backend {}", backend, e);
             return "{}";
         }
@@ -99,11 +99,11 @@ public class OpenApiCache implements dev.appiaworks.shiguchi.routing.SchemaReloa
      * 3.1 downstream document keeps its {@code types}, one built for 3.0 keeps {@code type}. The 3.0 mapper
      * drops {@code types}, which left every 3.1 downstream schema without a type.
      */
-    static String toJson(OpenAPI spec) throws com.fasterxml.jackson.core.JsonProcessingException {
+    static String toJson(OpenAPI spec) {
         return Json31.pretty(spec);
     }
 
-    static String toYaml(OpenAPI spec) throws com.fasterxml.jackson.core.JsonProcessingException {
+    static String toYaml(OpenAPI spec) {
         return Yaml31.pretty(spec);
     }
 }

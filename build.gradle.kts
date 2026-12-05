@@ -4,7 +4,7 @@ import org.gradle.authentication.http.HttpHeaderAuthentication
 // Security floor for the build's own classpath: gradle-node-plugin 7.1.0 asks for Jackson 2.14.2.
 buildscript {
     dependencies {
-        classpath(platform("com.fasterxml.jackson:jackson-bom:2.22.4"))
+        classpath(platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
     }
 }
 
@@ -36,13 +36,13 @@ allprojects {
 // one once the Boot BOM passes it (check with dependencyInsight). The configuration is not
 // published, so consumers' own Boot BOM still decides.
 val securityFloors = listOf(
-    "com.fasterxml.jackson:jackson-bom:2.22.4",
+    "com.fasterxml.jackson:jackson-bom:2.23.0",
     "org.apache.logging.log4j:log4j-bom:2.25.5",
-    "io.opentelemetry:opentelemetry-bom:1.67.0",
+    "io.opentelemetry:opentelemetry-bom:1.68.0",
 )
 val securityFloorModules = listOf(
     "org.bouncycastle:bcprov-jdk18on:1.87",
-    "com.google.guava:guava:33.7.2-jre",
+    "com.google.guava:guava:33.8.0-jre",
     "at.yawk.lz4:lz4-java:1.15.0",
     "org.xerial.snappy:snappy-java:1.1.10.12",
     "com.ongres.scram:scram-client:3.4",

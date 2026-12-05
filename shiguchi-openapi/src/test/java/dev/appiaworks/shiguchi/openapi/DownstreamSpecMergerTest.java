@@ -404,7 +404,7 @@ class DownstreamSpecMergerTest {
         // Act
         DownstreamSpecMerger.merge(ctx, paths, components);
         var out = new io.swagger.v3.oas.models.OpenAPI().paths(paths).components(components);
-        var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(OpenApiCache.toJson(out));
+        var json = tools.jackson.databind.json.JsonMapper.builder().build().readTree(OpenApiCache.toJson(out));
 
         // Assert
         var thing = json.at("/components/schemas/t31.Thing");
