@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **springdoc 3.2.1 and Jackson 3 in `shiguchi-openapi`:** springdoc 3.2.1 uses swagger-core 3.0.0, whose `Json`/`Yaml` mappers are Jackson 3 (`tools.jackson`) mappers, so the module now binds and serves downstream specs through Jackson 3. The openapi starter brings a matching springdoc, so nothing changes for a starter user. An application that pins its own springdoc must use 3.2.1 or later (an older one still hands out Jackson 2 mappers and fails at run time). `OpenApiCache.toJson` and `toYaml` no longer declare a checked exception.
+- Dependencies: Spring Boot 4.2.0, Spring Cloud 2026.0.0, gRPC 1.86.0, Jackson 3.1.8, DGS 12.2.0, springdoc 3.2.1; the log4j and Lettuce test pins are gone because Boot 4.2 manages newer versions.
+
 ## [1.0.0] - 2026-11-30
 
 ### Changed
