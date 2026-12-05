@@ -62,7 +62,7 @@ const shot = (name, clip) => consolePage.screenshot({ path: `${out}${name}.png`,
 
 await open(`${base}/grpc-ui/`, 'ListBooks');
 await shot('grpc-ui-home');
-await shot('grpc-ui-tree', { x: 0, y: 40, width: 258, height: 760 });
+await shot('grpc-ui-tree', { x: 0, y: 40, width: 258, height: 230 });
 await pick('ListBooks');
 await shot('grpc-ui-request');
 await send();

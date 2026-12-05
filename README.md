@@ -199,7 +199,7 @@ Full steps (Maven, annotating protos, samples, building from source):
 
 ## See it
 
-| Console | GraphiQL | Swagger UI |
+| gRPC UI | GraphiQL | Swagger UI |
 | --- | --- | --- |
 | ![Invoking a method from the gRPC console](docs/images/grpc-ui-invoke.png) | ![GraphiQL running a query against the sample schema](docs/images/graphiql.png) | ![Swagger UI listing the generated operations](docs/images/swagger-ui.png) |
 
