@@ -166,8 +166,8 @@ public class OpenApiConfig {
     static final class SwaggerClientIds {
         private static final String PLUGIN_NAME = "shiguchiOAuthClientIds";
         private static final String PLUGINS_MARKER = "plugins: [";
-        private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
-                new com.fasterxml.jackson.databind.ObjectMapper();
+        private static final tools.jackson.databind.ObjectMapper JSON =
+                tools.jackson.databind.json.JsonMapper.builder().build();
 
         private SwaggerClientIds() {}
 
@@ -191,7 +191,7 @@ public class OpenApiConfig {
             String json;
             try {
                 json = JSON.writeValueAsString(ids);
-            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            } catch (tools.jackson.core.JacksonException e) {
                 throw new IllegalStateException("cannot serialise the client id map", e);
             }
             // Jackson escapes quotes and backslashes; neutralise what could end a script or a string literal.

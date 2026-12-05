@@ -7,9 +7,9 @@ dependencies {
     // POM does not pin one.
     compileOnly(libs.springdoc.webflux)
     // DownstreamSpecMerger binds downstream specs through swagger-core's Json/Yaml mappers, which
-    // are Jackson 2 ObjectMappers (swagger-core 2.2.x has no Jackson 3 API; 2.2.55 is the latest release, checked 2026-11-12), so this one module
-    // stays on Jackson 2 at that seam. springdoc supplies it at runtime; the version is the BOM's.
-    compileOnly("com.fasterxml.jackson.core:jackson-databind")
+    // are Jackson 3 ObjectMappers since swagger-core 3.0.0 (springdoc 3.2.1+), so this one module
+    // compiles against Jackson 3 at that seam. springdoc supplies it at runtime; the version is the BOM's.
+    compileOnly("tools.jackson.core:jackson-databind")
     implementation("jakarta.annotation:jakarta.annotation-api")
 
 

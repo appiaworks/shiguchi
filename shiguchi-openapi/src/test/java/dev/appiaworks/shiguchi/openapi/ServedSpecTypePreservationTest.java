@@ -2,9 +2,6 @@ package dev.appiaworks.shiguchi.openapi;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import dev.appiaworks.shiguchi.config.ServiceDefinition;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
@@ -21,6 +18,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 /**
  * Guards the document the gateway actually serves at {@code /v3/api-docs} and {@code /v3/api-docs.yaml}.
@@ -33,8 +33,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 @DisplayName("Served OpenAPI spec keeps downstream schema types")
 class ServedSpecTypePreservationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper YAML = new YAMLMapper();
+    private static final ObjectMapper JSON =
+            tools.jackson.databind.json.JsonMapper.builder().build();
+    private static final ObjectMapper YAML = YAMLMapper.builder().build();
 
     static Stream<Arguments> fixtures() {
         return Stream.of("inventory.json", "inventory.yaml", "v31-typed.json", "v31.json")

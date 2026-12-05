@@ -1,10 +1,5 @@
 package dev.appiaworks.shiguchi.openapi;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import io.swagger.v3.core.util.Json;
@@ -26,6 +21,11 @@ import java.util.Set;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 /**
  * Merges a {@code REST_DOWNSTREAM} service's own OpenAPI document into the gateway's consolidated
@@ -174,7 +174,7 @@ public final class DownstreamSpecMerger {
                 if (slash > 0 && slash < rest.length() - 1) {
                     String kind = rest.substring(0, slash);
                     String name = rest.substring(slash + 1);
-                    obj.set("$ref", new TextNode(COMPONENTS_REF + kind + "/" + service + "." + name));
+                    obj.set("$ref", StringNode.valueOf(COMPONENTS_REF + kind + "/" + service + "." + name));
                 }
             }
             for (Map.Entry<String, JsonNode> e : obj.properties()) rewriteRefs(e.getValue(), service);
