@@ -37,7 +37,6 @@ allprojects {
 // published, so consumers' own Boot BOM still decides.
 val securityFloors = listOf(
     "com.fasterxml.jackson:jackson-bom:2.23.0",
-    "org.apache.logging.log4j:log4j-bom:2.25.5",
     "io.opentelemetry:opentelemetry-bom:1.68.0",
 )
 val securityFloorModules = listOf(
