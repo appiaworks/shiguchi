@@ -39,7 +39,7 @@ fails with a plain message when `REDIS` is set without it.
 - `broker` and `store` are chosen separately; `broker: REDIS, store: MEMORY` is legal but gives
   each instance its own history, which is rarely what you want.
 
-> **RESP2 needs Lettuce 7.7.0 or later.** Lettuce 7.1.0–7.6.x (Spring Boot 4.1.2 manages 7.5.2)
+> **RESP2 needs Lettuce 7.7.0 or later.** Lettuce 7.1.0–7.6.x (Spring Boot 4.1.x manages 7.5.2; 4.2 manages 7.8.0)
 > merges the entries of a multi-entry stream read into one malformed message when the connection
 > speaks RESP2 ([redis/lettuce#3800](https://github.com/redis/lettuce/issues/3800)). That is Redis
 > older than 6, or a proxy or client setting that forces RESP2. A consumer-group claim then returns
