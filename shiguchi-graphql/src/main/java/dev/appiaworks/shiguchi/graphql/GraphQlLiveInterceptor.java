@@ -108,6 +108,12 @@ class GraphQlLiveInterceptor implements WebGraphQlInterceptor, Ordered {
         if (shape == null || !shape.live() || shape.type() != graphql.language.OperationDefinition.Operation.QUERY) {
             return chain.next(request);
         }
+        // Spring GraphQL 2.1 routes Accept: text/event-stream to its subscription-only SSE handler;
+        // a live query is a query, so let it through (the handler's mutation guard on GET is untouched).
+        java.util.Set<graphql.language.OperationDefinition.Operation> allowed =
+                java.util.EnumSet.of(graphql.language.OperationDefinition.Operation.QUERY);
+        allowed.addAll(request.getAllowedOperations());
+        request.allowedOperations(allowed);
         return principal().flatMap(principal -> {
             GraphQlLiveStreams.Lease lease = streams.acquire(principal);
             if (lease == null) return Mono.just(refused(request));

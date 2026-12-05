@@ -1,5 +1,5 @@
 plugins {
-    id("org.springframework.boot") version "4.1.2"
+    id("org.springframework.boot") version "4.2.0"
     id("io.spring.dependency-management") version "1.1.7"
     id("com.google.protobuf") version "0.10.1"
     java
@@ -30,9 +30,9 @@ dependencies {
     // service is implemented against them.
     implementation("com.google.protobuf:protobuf-java:4.36.2")
     implementation("com.google.api.grpc:proto-google-common-protos:2.82.0")
-    implementation("io.grpc:grpc-protobuf:1.85.1")
-    implementation("io.grpc:grpc-stub:1.85.1")
-    implementation("io.grpc:grpc-netty:1.85.1")
+    implementation("io.grpc:grpc-protobuf:1.86.0")
+    implementation("io.grpc:grpc-stub:1.86.0")
+    implementation("io.grpc:grpc-netty:1.86.0")
     // The gRPC server: a BindableService bean is served on spring.grpc.server.port.
     implementation("org.springframework.boot:spring-boot-starter-grpc-server")
     compileOnly("org.apache.tomcat:annotations-api:6.0.53") // javax.annotation.Generated on JDK 9+
@@ -46,7 +46,7 @@ dependencies {
 protobuf {
     protoc { artifact = "com.google.protobuf:protoc:4.36.2" }
     plugins {
-        create("grpc") { artifact = "io.grpc:protoc-gen-grpc-java:1.85.1" }
+        create("grpc") { artifact = "io.grpc:protoc-gen-grpc-java:1.86.0" }
     }
     generateProtoTasks {
         all().forEach { task -> task.plugins { maybeCreate("grpc") } }
