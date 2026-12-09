@@ -77,6 +77,19 @@ the application's `ProtoJson` bean:
 Define your own `ProtoJson` bean to change the dialect for both, or your own `ProtobufModule` bean to
 replace the module. The starter has no properties of its own, and it does not require the gateway.
 
+## Cost
+
+The module delegates to `ProtoJson`, so what it adds is the adapter. `JacksonProtoBenchmark`
+measures an 8-item order (6 scalars, 8 nested messages, a map and a Timestamp) on JDK 25:
+
+| Leg | `ProtoJson` direct | Through the Jackson mapper |
+|---|---|---|
+| write to `String` | 1.70 µs | 1.82 µs |
+| read from `String` | 3.93 µs | 4.03 µs |
+
+That is about 3 to 7 % over calling `ProtoJson`, so use the mapper when you need Jackson for the rest
+of the object graph. Run it with `./gradlew :shiguchi-benchmarks:jmh -Pjmh.includes=JacksonProto`.
+
 ## Parity
 
 The module's tests run randomly generated kitchen-sink messages (the `protobuf-java-extras` test

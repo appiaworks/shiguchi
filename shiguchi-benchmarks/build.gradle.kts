@@ -66,6 +66,8 @@ dependencies {
     jmhImplementation("com.h2database:h2")
     // Version managed by the Spring Boot BOM above — do not pin here.
     jmhImplementation("tools.jackson.core:jackson-databind")
+    // Jackson 3 module for protobuf messages (JacksonProtoBenchmark).
+    jmhImplementation(project(":protobuf-java-extras-jackson"))
     jmhImplementation(libs.grpc.inprocess)
     // The merge benchmark measures the streaming path, which is Flux-based.
     jmhImplementation("io.projectreactor:reactor-core")
@@ -142,6 +144,8 @@ fun isMergedMeta(path: String): Boolean =
 
 tasks.named<Jar>("jmhJar") {
     dependsOn(mergeSpringMeta)
+    // The flattened jar passes 65 535 entries.
+    isZip64 = true
     from(springMetaDir)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     val mergedRoot = springMetaDir.get().asFile.absolutePath
