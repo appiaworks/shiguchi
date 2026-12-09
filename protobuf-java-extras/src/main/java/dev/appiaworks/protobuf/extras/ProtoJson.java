@@ -394,6 +394,41 @@ public final class ProtoJson {
         return ProtoTypes.as(parse(json, descriptor), prototype);
     }
 
+    /**
+     * Reads one JSON value from a parser you own, for embedding in a larger document: the parser
+     * starts on the value's first token (or before it, when it has not yet advanced) and is left
+     * on its last, as {@code ObjectMapper.readValue(parser, type)} leaves it. Same rules as
+     * {@link #parse(String, Message)}.
+     *
+     * @throws ProtoJsonException when the value does not fit the message
+     */
+    @SuppressWarnings("unchecked")
+    public <M extends Message> M parse(JsonParser parser, M prototype) {
+        Objects.requireNonNull(parser, "parser");
+        Descriptor descriptor = prototype.getDescriptorForType();
+        try {
+            JsonToken first = parser.currentToken() != null ? parser.currentToken() : parser.nextToken();
+            if (first == null) {
+                throw new ProtoJsonException(descriptor.getFullName(), "", "expected a JSON value, got nothing", null);
+            }
+            Message.Builder builder =
+                    dialect.call(() -> ProtoWkt.isWkt(descriptor) ? null : prototype.newBuilderForType());
+            if (first == JsonToken.START_OBJECT && builder instanceof JsonReadable readable) {
+                return (M) dialect.<Message, RuntimeException>call(
+                        () -> readable.mergeJson(parser).build());
+            }
+            return ProtoTypes.as(fromTree(JsonTrees.read(parser), descriptor, ""), prototype);
+        } catch (JacksonException e) {
+            throw new ProtoJsonException(descriptor.getFullName(), "", "malformed JSON: " + e.getMessage(), e);
+        } catch (ProtoJsonException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            String reason =
+                    e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            throw new ProtoJsonException(descriptor.getFullName(), "", reason, e);
+        }
+    }
+
     /** {@link #parse(String, Message)} for code that works from descriptors. */
     public DynamicMessage parse(String json, Descriptor descriptor) {
         Objects.requireNonNull(json, "json");
@@ -440,7 +475,11 @@ public final class ProtoJson {
 
     /** {@link #parse(String, Descriptor)} through a tree and the reflective converter. */
     private DynamicMessage parseTree(String json, Descriptor descriptor) {
-        Object value = readDocument(json, descriptor);
+        return fromTree(readDocument(json, descriptor), descriptor, abbreviate(json));
+    }
+
+    /** A parsed tree as a message; {@code text} names the document in errors. */
+    private DynamicMessage fromTree(Object value, Descriptor descriptor, String text) {
         return dialect.call(() -> {
             if (ProtoWkt.isWkt(descriptor)) {
                 // One JSON value, as written: "2026-09-22T14:03:11Z" for a Timestamp.
@@ -448,8 +487,7 @@ public final class ProtoJson {
                 return message != null ? message : DynamicMessage.getDefaultInstance(descriptor);
             }
             if (!(value instanceof Map<?, ?> map)) {
-                throw new ProtoJsonException(
-                        descriptor.getFullName(), abbreviate(json), "expected a JSON object", null);
+                throw new ProtoJsonException(descriptor.getFullName(), text, "expected a JSON object", null);
             }
             return objectFromMap(map, descriptor);
         });

@@ -5,6 +5,7 @@ include(
     "shiguchi-proto",
     "protobuf-java-extras",
     "protobuf-java-extras-classfile",
+    "protobuf-java-extras-jackson",
     "protoc-gen-java-extras",
     "protoc-gen-java-extras-gradle-plugin",
     "shiguchi-core",
@@ -29,7 +30,8 @@ include(
     "shiguchi-openapi-spring-boot4-starter",
     "shiguchi-avro-spring-boot4-starter",
     "shiguchi-cursus-spring-boot4-starter",
-    "shiguchi-bff-spring-boot4-starter"
+    "shiguchi-bff-spring-boot4-starter",
+    "shiguchi-protobuf-jackson-spring-boot4-starter"
 )
 
 // Remap modules to their grouped subdirectory.
@@ -47,3 +49,4 @@ project(":shiguchi-openapi-spring-boot4-starter").projectDir          = file("sp
 project(":shiguchi-avro-spring-boot4-starter").projectDir             = file("spring-boot4/shiguchi-avro-starter")
 project(":shiguchi-cursus-spring-boot4-starter").projectDir             = file("spring-boot4/shiguchi-cursus-starter")
 project(":shiguchi-bff-spring-boot4-starter").projectDir              = file("spring-boot4/shiguchi-bff-starter")
+project(":shiguchi-protobuf-jackson-spring-boot4-starter").projectDir = file("spring-boot4/shiguchi-protobuf-jackson-starter")
