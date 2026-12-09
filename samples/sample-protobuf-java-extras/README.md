@@ -24,6 +24,10 @@ It shows, one numbered step each in [`Main`](src/main/java/com/acme/shop/Main.ja
     `protobuf-java-extras-classfile` on the classpath) or through the reflective converter.
     The JSON is the same either way.
 
+11. **Jackson 3.** `protobuf-java-extras-jackson`'s `ProtobufModule` takes the shop's `ProtoJson`,
+    so a `JsonMapper` writes an `Order` (also as a record field) and reads it back in the same
+    dialect as step 3. See [the Jackson guide](../../docs/libraries/protobuf-jackson.md).
+
 ## Run it
 
 ```bash

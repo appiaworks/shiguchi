@@ -110,4 +110,10 @@ class MainTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("expected a SKU like AB-1, got ab1");
     }
+
+    @Test
+    @DisplayName("Given an order in a record, when Jackson writes and reads it, should match the shop dialect")
+    void given_orderInRecord_when_jacksonWritesAndReads_should_matchShopDialect() {
+        assertThat(Main.jackson(Main.order())).startsWith("same JSON as step 3, read back equal: ");
+    }
 }

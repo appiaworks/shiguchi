@@ -12,6 +12,7 @@ import dev.appiaworks.protobuf.extras.MoneyValue;
 import dev.appiaworks.protobuf.extras.ProtoJson;
 import dev.appiaworks.protobuf.extras.ProtoJsonException;
 import dev.appiaworks.protobuf.extras.ProtoTypes;
+import dev.appiaworks.protobuf.extras.jackson.ProtobufModule;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -19,6 +20,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.TemporalAccessor;
 import org.apache.kafka.common.header.internals.RecordHeaders;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * protobuf-java-extras in a plain Java program, one step at a time. Run it with
@@ -133,6 +135,24 @@ public final class Main {
         return "Order's own writer and reader " + carried + "; DynamicMessage serializers " + dynamic;
     }
 
+    /**
+     * 11. The same dialect through Jackson 3: the shop's {@link ProtoJson} goes into a
+     * {@code ProtobufModule}, and a mapper reads and writes the order, also as a field of a record.
+     */
+    static String jackson(Order order) {
+        JsonMapper mapper =
+                JsonMapper.builder().addModule(new ProtobufModule(SHOP)).build();
+        String json = mapper.writeValueAsString(new Receipt(order, "web"));
+        Receipt back = mapper.readValue(json, Receipt.class);
+        return json.equals("{\"order\":" + printShop(order) + ",\"channel\":\"web\"}")
+                        && back.order().equals(order)
+                ? "same JSON as step 3, read back equal: " + json
+                : "MISMATCH: " + json;
+    }
+
+    /** A POJO with a message field: Jackson handles the record, the module handles the message. */
+    record Receipt(Order order, String channel) {}
+
     public static void main(String[] args) {
         Order order = order();
         System.out.println("1. Built with Java types:  placed on " + order.getPlacedOnAsLocalDate()
@@ -155,5 +175,6 @@ public final class Main {
         System.out.println("                           " + kafkaRoundTrip(order, WireFormat.JSON));
         System.out.println("9. Binary topic as JSON:   " + bridge(order.toByteArray()));
         System.out.println("10. Serializers:           " + serializers());
+        System.out.println("11. Jackson:               " + jackson(order));
     }
 }
