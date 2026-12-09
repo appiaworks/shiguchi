@@ -40,6 +40,26 @@ public class RestConfig {
     /** How server-streaming routes frame their messages. */
     private StreamingConfig streaming = new StreamingConfig();
 
+    /** {@code Accept: text/csv} responses. */
+    private CsvConfig csv = new CsvConfig();
+
+    /**
+     * Flattened CSV answers for callers that send {@code Accept: text/csv}, on unary and
+     * server-streaming routes. Off by default: turning it on makes the REST filter negotiate
+     * {@code Accept} against the registered codecs, so an unsupported media type is answered 406.
+     */
+    @Data
+    @NoArgsConstructor
+    public static class CsvConfig {
+        private boolean enabled = false;
+
+        /**
+         * Prefix text cells that begin with {@code = + - @}, tab or CR with an apostrophe, so a
+         * spreadsheet does not run them as a formula. Numbers and timestamps are never touched.
+         */
+        private boolean formulaGuard = true;
+    }
+
     /**
      * Framing of a server-streaming route's response. The caller's {@code Accept} header picks
      * per request — {@code text/event-stream} for Server-Sent Events, {@code application/x-ndjson}
