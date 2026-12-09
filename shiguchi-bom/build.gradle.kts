@@ -11,6 +11,7 @@ dependencies {
         api("io.github.appiaworks:shiguchi-proto:${project.version}")
         api("io.github.appiaworks:protobuf-java-extras:${project.version}")
         api("io.github.appiaworks:protobuf-java-extras-classfile:${project.version}")
+        api("io.github.appiaworks:protobuf-java-extras-jackson:${project.version}")
         api("io.github.appiaworks:protoc-gen-java-extras:${project.version}")
         api("io.github.appiaworks:shiguchi-core:${project.version}")
         api("io.github.appiaworks:shiguchi-rest:${project.version}")
@@ -31,6 +32,7 @@ dependencies {
         api("io.github.appiaworks:shiguchi-cursus-spring-boot4-starter:${project.version}")
         api("io.github.appiaworks:shiguchi-bff:${project.version}")
         api("io.github.appiaworks:shiguchi-bff-spring-boot4-starter:${project.version}")
+        api("io.github.appiaworks:shiguchi-protobuf-jackson-spring-boot4-starter:${project.version}")
         api("io.github.appiaworks:shiguchi-validation:${project.version}")
     }
 }

@@ -79,6 +79,7 @@ plugins:
         projections-paging-sorting.md: guides/projections/index.md
         guides/projections-paging-sorting.md: guides/projections/index.md
         proto-serde-standalone.md: libraries/proto-serde-standalone.md
+        protobuf-jackson.md: libraries/protobuf-jackson.md
         protoc-java-extras.md: libraries/protoc-java-extras.md
         push-cli.md: reference/push-cli.md
         push.md: guides/cursus/index.md
@@ -160,6 +161,7 @@ nav:
       - Performance: concepts/performance.md
   - Libraries without the gateway:
       - protobuf-java-extras: libraries/proto-serde-standalone.md
+      - protobuf-java-extras-jackson: libraries/protobuf-jackson.md
       - protoc-java-extras: libraries/protoc-java-extras.md
       - API compatibility: operations/api-compatibility.md
   - About:

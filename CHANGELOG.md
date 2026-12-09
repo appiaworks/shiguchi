@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Jackson 3 module for protobuf messages:** `protobuf-java-extras-jackson` (`ProtobufModule`, `EXPERIMENTAL`) lets a `tools.jackson` `ObjectMapper` read and write protos through `ProtoJson`, so a mapper produces what the gateway emits and accepts what it accepts, with your `ProtoJson` dialect and scalar codecs. `shiguchi-protobuf-jackson-spring-boot4-starter` registers it as a bean and uses the gateway's `ProtoJson` bean when there is one. `ProtoJson.parse(JsonParser, M)` reads a message from a parser, streaming where the tiers allow. See docs/libraries/protobuf-jackson.md.
+
 ### Changed
 
 - **springdoc 3.2.1 and Jackson 3 in `shiguchi-openapi`:** springdoc 3.2.1 uses swagger-core 3.0.0, whose `Json`/`Yaml` mappers are Jackson 3 (`tools.jackson`) mappers, so the module now binds and serves downstream specs through Jackson 3. The openapi starter brings a matching springdoc, so nothing changes for a starter user. An application that pins its own springdoc must use 3.2.1 or later (an older one still hands out Jackson 2 mappers and fails at run time). `OpenApiCache.toJson` and `toYaml` no longer declare a checked exception.
