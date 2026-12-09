@@ -20,6 +20,8 @@ dependencies {
     implementation("com.google.protobuf:protobuf-java:4.36.2")
     // google/type/*.proto and their Java classes.
     implementation("com.google.api.grpc:proto-google-common-protos:2.82.0")
+    // Step 11: the same dialect through a Jackson 3 ObjectMapper.
+    implementation("io.github.appiaworks:protobuf-java-extras-jackson:$gatewayVersion")
     // Only for the Serializer / Deserializer interfaces in com.acme.shop.kafka; no broker is needed.
     implementation("org.apache.kafka:kafka-clients:4.4.0")
 
