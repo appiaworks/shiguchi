@@ -764,6 +764,9 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     && route.getMethodType() == io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING) {
                 return writeCodecStream(exchange, route, ctx, pathVars, queryParams, negotiated);
             }
+            if (streaming != null && route.isMerge() && negotiated.requestCodec() == null) {
+                return writeCodecMerge(exchange, route, ctx, pathVars, queryParams, negotiated);
+            }
             if (negotiated.responseCodec() != null) {
                 return writeRenderedError(
                         exchange,
@@ -2080,6 +2083,103 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                                                 negotiated.responseCodec().mediaType()));
                                 return exchange.getResponse().writeWith(frames);
                             }))
+                            .onErrorResume(StatusRuntimeException.class, ex -> writeErrorResponse(exchange, ctx, ex))
+                            .onErrorResume(AccessDeniedException.class, ex -> writeAccessDeniedResponse(exchange, ex))
+                            .onErrorResume(ThrottledException.class, ex -> writeThrottledResponse(exchange, ex));
+                })
+                .onErrorResume(PayloadTooLargeException.class, ex -> writePayloadTooLarge(exchange, ex));
+    }
+
+    /**
+     * A merge route answered by a codec that can encode rows (CSV): one row per merged record, the
+     * header taken from the first source's row type, the cursor and total on the usual headers.
+     * A merge is a page, not an open stream, so the whole page is built first and an error is a
+     * plain HTTP error.
+     */
+    private Mono<Void> writeCodecMerge(
+            ServerWebExchange exchange,
+            RouteDefinition route,
+            ServiceEndpointContext ctx,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams,
+            Negotiated negotiated) {
+        RestBodyCodec.StreamEncoder encoder;
+        try {
+            encoder = negotiated
+                    .responseCodec()
+                    .streamEncoder(mergeDispatcher.rowType(route), codecOptions(negotiated, queryParams));
+        } catch (IllegalArgumentException e) {
+            return writeRenderedError(
+                    exchange, HttpStatus.BAD_REQUEST, io.grpc.Status.INVALID_ARGUMENT.withDescription(e.getMessage()));
+        } catch (Exception e) {
+            return Mono.error(e);
+        }
+        if (encoder == null) {
+            return writeRenderedError(
+                    exchange,
+                    HttpStatus.NOT_ACCEPTABLE,
+                    io.grpc.Status.INVALID_ARGUMENT.withDescription(
+                            negotiated.responseCodec().mediaType() + " cannot encode a merged page"));
+        }
+        return readBody(exchange)
+                .flatMap(bodyBytes -> {
+                    String body = new String(bodyBytes, StandardCharsets.UTF_8);
+                    return authEnforcer
+                            .enforce(
+                                    route,
+                                    authArguments(pathVars, queryParams),
+                                    body,
+                                    exchange.getRequest().getHeaders().asMultiValueMap(),
+                                    dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
+                            .then(metadataPopulator.build(exchange.getRequest(), route))
+                            .flatMap(metadata -> {
+                                Map<String, Object> args;
+                                try {
+                                    args = mergeRequestArgs(route, ctx, pathVars, queryParams, body);
+                                } catch (Exception e) {
+                                    return Mono.error(e);
+                                }
+                                return mergeDispatcher
+                                        .dispatch(route, args, metadata)
+                                        .flatMap(page -> {
+                                            var out = new java.io.ByteArrayOutputStream();
+                                            try {
+                                                out.write(encoder.preamble());
+                                                for (Map<String, Object> row :
+                                                        mergeDispatcher.toMaps(route, page, null)) {
+                                                    out.write(encoder.item(row));
+                                                }
+                                            } catch (Exception e) {
+                                                return Mono.error(e);
+                                            }
+                                            byte[] csv = out.toByteArray();
+                                            if (csv.length > maxResponseBody) {
+                                                return writeErrorResponse(exchange, ctx, responseTooLarge(csv.length));
+                                            }
+                                            HttpHeaders headers =
+                                                    exchange.getResponse().getHeaders();
+                                            headers.setContentType(MediaType.parseMediaType(
+                                                    negotiated.responseCodec().mediaType()));
+                                            if (page.nextPageToken() != null) {
+                                                headers.set(mergeNextPageTokenHeader, page.nextPageToken());
+                                            }
+                                            if (page.totalCount() >= 0) {
+                                                headers.set(mergeTotalCountHeader, String.valueOf(page.totalCount()));
+                                            }
+                                            exchange.getResponse().setStatusCode(HttpStatus.OK);
+                                            exchange.getAttributes().put(GatewayAccessLogFilter.GRPC_STATUS_ATTR, "OK");
+                                            return exchange.getResponse()
+                                                    .writeWith(Mono.just(exchange.getResponse()
+                                                            .bufferFactory()
+                                                            .wrap(csv)));
+                                        });
+                            })
+                            .onErrorResume(
+                                    dev.appiaworks.shiguchi.merge.MergeCursorCodec.InvalidCursorException.class,
+                                    ex -> writeRenderedError(
+                                            exchange,
+                                            HttpStatus.BAD_REQUEST,
+                                            io.grpc.Status.INVALID_ARGUMENT.withDescription(ex.getMessage())))
                             .onErrorResume(StatusRuntimeException.class, ex -> writeErrorResponse(exchange, ctx, ex))
                             .onErrorResume(AccessDeniedException.class, ex -> writeAccessDeniedResponse(exchange, ex))
                             .onErrorResume(ThrottledException.class, ex -> writeThrottledResponse(exchange, ex));

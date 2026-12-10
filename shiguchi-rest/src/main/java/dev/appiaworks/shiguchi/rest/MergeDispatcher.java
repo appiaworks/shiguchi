@@ -311,28 +311,40 @@ public class MergeDispatcher {
             Metadata metadata,
             dev.appiaworks.protobuf.extras.serde.ProjectionNode projection) {
 
-        return dispatch(route, requestArgs, metadata).map(page -> {
-            var ctx = contextForFirstSource(route);
-            List<Map<String, Object>> out = new ArrayList<>(page.records().size());
-            for (Message record : page.records()) {
-                try {
-                    // Merge records are DynamicMessage on the dynamic path and a generated type on
-                    // Tier 1; only the former can be projected, so the latter converts wholesale.
-                    out.add(
-                            record instanceof com.google.protobuf.DynamicMessage dynamic
-                                    ? serdeSelector.serializeToMapProjected(
-                                            dynamic, record.getDescriptorForType(), ctx, projection)
-                                    : serdeSelector.serializeToMap(
-                                            com.google.protobuf.DynamicMessage.parseFrom(
-                                                    record.getDescriptorForType(), record.toByteString()),
-                                            record.getDescriptorForType(),
-                                            ctx));
-                } catch (Exception e) {
-                    throw new IllegalStateException("failed to convert a merged record", e);
-                }
+        return dispatch(route, requestArgs, metadata).map(page -> toMaps(route, page, projection));
+    }
+
+    /**
+     * A merged page's records as Maps, the form a body codec (CSV) encodes. Same conversion as
+     * {@link #dispatchToMaps}.
+     */
+    public List<Map<String, Object>> toMaps(
+            RouteDefinition route, MergePage page, dev.appiaworks.protobuf.extras.serde.ProjectionNode projection) {
+        var ctx = contextForFirstSource(route);
+        List<Map<String, Object>> out = new ArrayList<>(page.records().size());
+        for (Message record : page.records()) {
+            try {
+                // Merge records are DynamicMessage on the dynamic path and a generated type on
+                // Tier 1; only the former can be projected, so the latter converts wholesale.
+                out.add(
+                        record instanceof com.google.protobuf.DynamicMessage dynamic
+                                ? serdeSelector.serializeToMapProjected(
+                                        dynamic, record.getDescriptorForType(), ctx, projection)
+                                : serdeSelector.serializeToMap(
+                                        com.google.protobuf.DynamicMessage.parseFrom(
+                                                record.getDescriptorForType(), record.toByteString()),
+                                        record.getDescriptorForType(),
+                                        ctx));
+            } catch (Exception e) {
+                throw new IllegalStateException("failed to convert a merged record", e);
             }
-            return out;
-        });
+        }
+        return out;
+    }
+
+    /** The type one merged row has (the first source's), for a codec that needs it up front. */
+    public Descriptor rowType(RouteDefinition route) {
+        return responseTypeOf(route, route.getMergeSpec());
     }
 
     private dev.appiaworks.shiguchi.routing.ServiceEndpointContext contextForFirstSource(RouteDefinition route) {

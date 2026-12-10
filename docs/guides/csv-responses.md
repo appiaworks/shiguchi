@@ -20,6 +20,34 @@ shiguchi:
 curl -H 'Accept: text/csv' 'http://localhost:8080/v1/orders'
 ```
 
+### Sample response
+
+For a `ListOrdersResponse` whose `orders` field holds `Order` messages with a nested `customer` and a repeated `tags` field:
+
+```http
+GET /v1/orders HTTP/1.1
+Accept: text/csv
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/csv
+
+id,status,customer.name,customer.address.city,tags,createTime
+1001,SHIPPED,Ada Lovelace,London,gift|priority,2026-12-01T09:30:00Z
+1002,PENDING,"Hopper, Grace",New York,,2026-12-02T14:05:12Z
+1003,CANCELLED,Alan Turing,Wilmslow,express,2026-12-03T08:00:00Z
+```
+
+Each order is one row, the nested `customer` is flattened into dotted columns, the repeated `tags` are joined with <code>&#124;</code>, and the cell with a comma is quoted. With `?fields=id,customer.name` the same call returns only those two columns, in that order:
+
+```csv
+id,customer.name
+1001,Ada Lovelace
+1002,"Hopper, Grace"
+1003,Alan Turing
+```
+
 ## How a message becomes rows
 
 | Proto shape | CSV |
@@ -78,7 +106,7 @@ In a stream, each message is a row, so `rows=` is ignored and the header comes f
 ## Limits
 
 - Responses only. A `text/csv` request body is refused (`400`).
-- Merge routes do not serve CSV (`406`).
+- On a merge route, CSV is one page: one row per merged record, the header taken from the first source's row type. The next-page token and total count travel on the usual pagination headers. The page is built whole before it is written, so a failure is an ordinary HTTP error, never an aborted transfer.
 - A response with two repeated message fields expands only one; the mask cannot name the second.
 - `maxResponseBody` applies, per row on a stream.
 
