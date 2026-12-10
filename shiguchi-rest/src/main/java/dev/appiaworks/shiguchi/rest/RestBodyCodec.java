@@ -13,8 +13,9 @@ import java.util.Map;
  * codec from {@code Accept} (highest quality first; JSON and wildcards mean JSON). A codec works
  * on the same plain {@code Map} the JSON path uses: the decoded request Map is merged with path
  * variables and query parameters and bound to the proto request exactly like parsed JSON, and the
- * response Map is what the serde tiers produce from the proto response. Only unary routes take
- * part; server-streaming and merge routes stay NDJSON / JSON.
+ * response Map is what the serde tiers produce from the proto response. Unary routes take part;
+ * a server-streaming route answers a codec only if it supplies a {@link #streamEncoder}, and merge
+ * routes stay JSON / NDJSON.
  *
  * <p>Schemas are derived from the proto descriptors. A codec may publish them: {@link
  * #openApiSchemaExtensions} adds vendor extensions next to its media type in the generated
@@ -40,6 +41,37 @@ public interface RestBodyCodec {
 
     /** Encodes a response Map (from {@code SerdeSelector.serializeToMap}) as {@code responseType}. */
     byte[] encode(Map<String, Object> response, Descriptor responseType);
+
+    /**
+     * Like {@link #encode(Map, Descriptor)} with the caller's choices: the parameters of the
+     * matching {@code Accept} entry ({@code text/csv; rows=items}, keys lower-case) plus {@code
+     * fields}, the {@code ?fields=} / {@code X-Fields} mask, when sent. A codec that takes no
+     * options keeps this default. Throw {@link IllegalArgumentException} for an option it rejects;
+     * the filter answers 400.
+     */
+    default byte[] encode(Map<String, Object> response, Descriptor responseType, Map<String, String> options) {
+        return encode(response, responseType);
+    }
+
+    /**
+     * Encoder for a server-streaming response whose items are {@code itemType}, or {@code null}
+     * (the default) when this codec cannot stream: the route then answers 406 as before. Options
+     * as for {@link #encode(Map, Descriptor, Map)}.
+     *
+     * @throws IllegalArgumentException for an option it rejects
+     */
+    default StreamEncoder streamEncoder(Descriptor itemType, Map<String, String> options) {
+        return null;
+    }
+
+    /** Writes a stream item by item: {@link #preamble()} once, then {@link #item} per message. */
+    interface StreamEncoder {
+        /** Bytes sent before the first item (a CSV header line); may be empty. */
+        byte[] preamble();
+
+        /** One streamed message as bytes. */
+        byte[] item(Map<String, Object> item);
+    }
 
     /** Extra response headers for a body of {@code responseType}, e.g. a schema fingerprint. */
     default Map<String, String> responseHeaders(Descriptor responseType) {

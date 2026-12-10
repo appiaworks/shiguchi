@@ -615,8 +615,13 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
     // ---------------------------------------------------------------- codec negotiation
 
     /** Outcome of content negotiation: null means JSON on that side. */
-    record Negotiated(RestBodyCodec requestCodec, RestBodyCodec responseCodec) {
-        static final Negotiated JSON = new Negotiated(null, null);
+    /** {@code responseOptions}: the parameters of the {@code Accept} entry the response codec matched. */
+    record Negotiated(RestBodyCodec requestCodec, RestBodyCodec responseCodec, Map<String, String> responseOptions) {
+        static final Negotiated JSON = new Negotiated(null, null, Map.of());
+
+        Negotiated(RestBodyCodec requestCodec, RestBodyCodec responseCodec) {
+            this(requestCodec, responseCodec, Map.of());
+        }
     }
 
     static final class UnsupportedMediaType extends RuntimeException {
@@ -656,6 +661,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         }
 
         RestBodyCodec responseCodec = null;
+        Map<String, String> responseOptions = Map.of();
         List<MediaType> accept = new java.util.ArrayList<>(headers.getAccept());
         if (!accept.isEmpty()) {
             // Spring 7 dropped MediaType.sortByQualityValue; a stable sort keeps declaration order for ties.
@@ -676,6 +682,10 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 RestBodyCodec c = codecFor(bare(mt));
                 if (c != null) {
                     responseCodec = c;
+                    Map<String, String> params = new java.util.LinkedHashMap<>(mt.getParameters());
+                    params.remove("q");
+                    params.remove("charset");
+                    responseOptions = Map.copyOf(params);
                     matched = true;
                     break;
                 }
@@ -684,7 +694,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 throw new NotAcceptable(
                         "None of the requested media types is supported: " + headers.getFirst(HttpHeaders.ACCEPT));
         }
-        return new Negotiated(requestCodec, responseCodec);
+        return new Negotiated(requestCodec, responseCodec, responseOptions);
     }
 
     private RestBodyCodec codecFor(String bareMediaType) {
@@ -747,6 +757,16 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         boolean unary =
                 !route.isMerge() && route.getMethodType() != io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING;
         if (!unary) {
+            RestBodyCodec streaming = negotiated.responseCodec();
+            if (streaming != null
+                    && !route.isMerge()
+                    && negotiated.requestCodec() == null
+                    && route.getMethodType() == io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING) {
+                return writeCodecStream(exchange, route, ctx, pathVars, queryParams, negotiated);
+            }
+            if (streaming != null && route.isMerge() && negotiated.requestCodec() == null) {
+                return writeCodecMerge(exchange, route, ctx, pathVars, queryParams, negotiated);
+            }
             if (negotiated.responseCodec() != null) {
                 return writeRenderedError(
                         exchange,
@@ -829,7 +849,13 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                                             .dispatchMessage(route, ctx, requestMap, metadata)
                                             .handle((message, sink) -> {
                                                 try {
-                                                    sink.next(renderCodec(route, ctx, md, message, responseCodec));
+                                                    sink.next(renderCodec(
+                                                            route,
+                                                            ctx,
+                                                            md,
+                                                            message,
+                                                            responseCodec,
+                                                            codecOptions(negotiated, queryParams)));
                                                 } catch (StatusRuntimeException e) {
                                                     sink.error(e);
                                                 }
@@ -927,7 +953,8 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                                                     sink.next(
                                                             rawOut
                                                                     ? renderHttpBody(route, message)
-                                                                    : renderCodec(route, ctx, md, message, null));
+                                                                    : renderCodec(
+                                                                            route, ctx, md, message, null, Map.of()));
                                                 } catch (StatusRuntimeException e) {
                                                     sink.error(e);
                                                 }
@@ -1103,7 +1130,9 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .flatMap(message -> {
                     RenderedResponse rendered;
                     try {
-                        rendered = rawOut ? renderHttpBody(route, message) : renderCodec(route, ctx, md, message, null);
+                        rendered = rawOut
+                                ? renderHttpBody(route, message)
+                                : renderCodec(route, ctx, md, message, null, Map.of());
                     } catch (StatusRuntimeException e) {
                         return Mono.error(e);
                     }
@@ -1151,7 +1180,8 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             ServiceEndpointContext ctx,
             com.google.protobuf.Descriptors.MethodDescriptor md,
             com.google.protobuf.DynamicMessage message,
-            RestBodyCodec responseCodec) {
+            RestBodyCodec responseCodec,
+            Map<String, String> codecOptions) {
         byte[] body;
         MediaType contentType;
         HttpHeaders headers = new HttpHeaders();
@@ -1172,7 +1202,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 contentType = MediaType.APPLICATION_JSON;
             } else if (responseCodec != null) {
                 Map<String, Object> map = serdeSelector.serializeToMap(message, md.getOutputType(), ctx);
-                body = responseCodec.encode(map, md.getOutputType());
+                body = responseCodec.encode(map, md.getOutputType(), codecOptions);
                 contentType = MediaType.parseMediaType(responseCodec.mediaType());
                 responseCodec.responseHeaders(md.getOutputType()).forEach(headers::set);
             } else {
@@ -1180,6 +1210,11 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                         ctx, serdeSelector.serializeToBytes(message, md.getOutputType(), ctx, ctx.getTypeRegistry()));
                 contentType = MediaType.APPLICATION_JSON;
             }
+        } catch (IllegalArgumentException e) {
+            // a codec option the caller got wrong (an unknown column in the mask, ...)
+            throw io.grpc.Status.INVALID_ARGUMENT
+                    .withDescription(e.getMessage())
+                    .asRuntimeException();
         } catch (Exception e) {
             throw io.grpc.Status.INTERNAL
                     .withDescription("Response could not be encoded: " + e.getMessage())
@@ -1938,6 +1973,218 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                                 StatusRuntimeException.class, ex -> Mono.just(streamErrorFrame(exchange, ctx, ex, sse)))
                         : all))
                 .onErrorResume(StatusRuntimeException.class, ex -> writeErrorResponse(exchange, ctx, ex));
+    }
+
+    /** The codec's options: the matched {@code Accept} parameters plus the {@code fields} mask. */
+    private static Map<String, String> codecOptions(Negotiated negotiated, Map<String, String> queryParams) {
+        String fields = queryParams.get("fields");
+        if (fields == null || fields.isBlank()) return negotiated.responseOptions();
+        Map<String, String> all = new java.util.HashMap<>(negotiated.responseOptions());
+        all.put("fields", fields);
+        return all;
+    }
+
+    /**
+     * A server-streaming route answered by a codec that can stream (CSV): the codec's preamble,
+     * then each message encoded as it arrives. The 200 commits with the first bytes, so a failure
+     * after that cannot be reported in-band as it is for NDJSON: the transfer is aborted, and a
+     * stream that ended cleanly is a complete one. A failure before the first message is a plain
+     * HTTP error.
+     */
+    private Mono<Void> writeCodecStream(
+            ServerWebExchange exchange,
+            RouteDefinition route,
+            ServiceEndpointContext ctx,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams,
+            Negotiated negotiated) {
+        com.google.protobuf.Descriptors.MethodDescriptor md = ctx.lookupMethod(
+                        route.getFullServiceName(), route.getMethodName())
+                .orElse(null);
+        if (md == null) {
+            return Mono.error(new IllegalStateException(
+                    "Method not found: " + route.getFullServiceName() + "/" + route.getMethodName()));
+        }
+        RestBodyCodec.StreamEncoder encoder;
+        try {
+            encoder =
+                    negotiated.responseCodec().streamEncoder(md.getOutputType(), codecOptions(negotiated, queryParams));
+        } catch (IllegalArgumentException e) {
+            return writeRenderedError(
+                    exchange, HttpStatus.BAD_REQUEST, io.grpc.Status.INVALID_ARGUMENT.withDescription(e.getMessage()));
+        }
+        if (encoder == null) {
+            return writeRenderedError(
+                    exchange,
+                    HttpStatus.NOT_ACCEPTABLE,
+                    io.grpc.Status.INVALID_ARGUMENT.withDescription(
+                            negotiated.responseCodec().mediaType() + " cannot stream; use application/x-ndjson"));
+        }
+        return readBody(exchange)
+                .flatMap(bodyBytes -> {
+                    String body = new String(bodyBytes, StandardCharsets.UTF_8);
+                    return authEnforcer
+                            .enforce(
+                                    route,
+                                    authArguments(pathVars, queryParams),
+                                    body,
+                                    exchange.getRequest().getHeaders().asMultiValueMap(),
+                                    dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
+                            .then(metadataPopulator.build(exchange.getRequest(), route))
+                            .flatMap(metadata -> endSignal().flatMap(end -> {
+                                Map<String, Object> args;
+                                try {
+                                    args = requestBuilder.buildRequestMap(
+                                            md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
+                                } catch (StatusRuntimeException e) {
+                                    return writeErrorResponse(exchange, ctx, e);
+                                } catch (Exception e) {
+                                    return writeRenderedError(
+                                            exchange,
+                                            HttpStatus.BAD_REQUEST,
+                                            io.grpc.Status.INVALID_ARGUMENT.withDescription(
+                                                    "Request body: " + e.getMessage()));
+                                }
+                                var bufferFactory = exchange.getResponse().bufferFactory();
+                                byte[] preamble = encoder.preamble();
+                                Flux<DataBuffer> items = dispatcher
+                                        .dispatchStreamingMessages(route, ctx, args, metadata)
+                                        .transform(source -> sessionBound(source, end))
+                                        .handle(
+                                                (com.google.protobuf.Message message,
+                                                        reactor.core.publisher.SynchronousSink<DataBuffer> sink) -> {
+                                                    try {
+                                                        byte[] row = encoder.item(serdeSelector.serializeToMap(
+                                                                (com.google.protobuf.DynamicMessage) message,
+                                                                md.getOutputType(),
+                                                                ctx));
+                                                        if (row.length > maxResponseBody) {
+                                                            sink.error(responseTooLarge(row.length));
+                                                        } else if (row.length > 0) {
+                                                            sink.next(bufferFactory.wrap(row));
+                                                        }
+                                                    } catch (Exception e) {
+                                                        sink.error(e);
+                                                    }
+                                                });
+                                // The preamble goes out with the first item, so a failure before it is still a plain
+                                // error.
+                                Flux<DataBuffer> frames = preamble.length == 0
+                                        ? items
+                                        : items.switchOnFirst((signal, all) -> signal.hasValue()
+                                                ? Flux.concat(Mono.just(bufferFactory.wrap(preamble)), all)
+                                                        .onErrorMap(e -> new IllegalStateException(
+                                                                "CSV stream aborted: " + e.getMessage(), e))
+                                                : signal.isOnError() ? all : Flux.just(bufferFactory.wrap(preamble)));
+                                exchange.getResponse().setStatusCode(HttpStatus.OK);
+                                exchange.getResponse()
+                                        .getHeaders()
+                                        .setContentType(MediaType.parseMediaType(
+                                                negotiated.responseCodec().mediaType()));
+                                return exchange.getResponse().writeWith(frames);
+                            }))
+                            .onErrorResume(StatusRuntimeException.class, ex -> writeErrorResponse(exchange, ctx, ex))
+                            .onErrorResume(AccessDeniedException.class, ex -> writeAccessDeniedResponse(exchange, ex))
+                            .onErrorResume(ThrottledException.class, ex -> writeThrottledResponse(exchange, ex));
+                })
+                .onErrorResume(PayloadTooLargeException.class, ex -> writePayloadTooLarge(exchange, ex));
+    }
+
+    /**
+     * A merge route answered by a codec that can encode rows (CSV): one row per merged record, the
+     * header taken from the first source's row type, the cursor and total on the usual headers.
+     * A merge is a page, not an open stream, so the whole page is built first and an error is a
+     * plain HTTP error.
+     */
+    private Mono<Void> writeCodecMerge(
+            ServerWebExchange exchange,
+            RouteDefinition route,
+            ServiceEndpointContext ctx,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams,
+            Negotiated negotiated) {
+        RestBodyCodec.StreamEncoder encoder;
+        try {
+            encoder = negotiated
+                    .responseCodec()
+                    .streamEncoder(mergeDispatcher.rowType(route), codecOptions(negotiated, queryParams));
+        } catch (IllegalArgumentException e) {
+            return writeRenderedError(
+                    exchange, HttpStatus.BAD_REQUEST, io.grpc.Status.INVALID_ARGUMENT.withDescription(e.getMessage()));
+        } catch (Exception e) {
+            return Mono.error(e);
+        }
+        if (encoder == null) {
+            return writeRenderedError(
+                    exchange,
+                    HttpStatus.NOT_ACCEPTABLE,
+                    io.grpc.Status.INVALID_ARGUMENT.withDescription(
+                            negotiated.responseCodec().mediaType() + " cannot encode a merged page"));
+        }
+        return readBody(exchange)
+                .flatMap(bodyBytes -> {
+                    String body = new String(bodyBytes, StandardCharsets.UTF_8);
+                    return authEnforcer
+                            .enforce(
+                                    route,
+                                    authArguments(pathVars, queryParams),
+                                    body,
+                                    exchange.getRequest().getHeaders().asMultiValueMap(),
+                                    dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
+                            .then(metadataPopulator.build(exchange.getRequest(), route))
+                            .flatMap(metadata -> {
+                                Map<String, Object> args;
+                                try {
+                                    args = mergeRequestArgs(route, ctx, pathVars, queryParams, body);
+                                } catch (Exception e) {
+                                    return Mono.error(e);
+                                }
+                                return mergeDispatcher
+                                        .dispatch(route, args, metadata)
+                                        .flatMap(page -> {
+                                            var out = new java.io.ByteArrayOutputStream();
+                                            try {
+                                                out.write(encoder.preamble());
+                                                for (Map<String, Object> row :
+                                                        mergeDispatcher.toMaps(route, page, null)) {
+                                                    out.write(encoder.item(row));
+                                                }
+                                            } catch (Exception e) {
+                                                return Mono.error(e);
+                                            }
+                                            byte[] csv = out.toByteArray();
+                                            if (csv.length > maxResponseBody) {
+                                                return writeErrorResponse(exchange, ctx, responseTooLarge(csv.length));
+                                            }
+                                            HttpHeaders headers =
+                                                    exchange.getResponse().getHeaders();
+                                            headers.setContentType(MediaType.parseMediaType(
+                                                    negotiated.responseCodec().mediaType()));
+                                            if (page.nextPageToken() != null) {
+                                                headers.set(mergeNextPageTokenHeader, page.nextPageToken());
+                                            }
+                                            if (page.totalCount() >= 0) {
+                                                headers.set(mergeTotalCountHeader, String.valueOf(page.totalCount()));
+                                            }
+                                            exchange.getResponse().setStatusCode(HttpStatus.OK);
+                                            exchange.getAttributes().put(GatewayAccessLogFilter.GRPC_STATUS_ATTR, "OK");
+                                            return exchange.getResponse()
+                                                    .writeWith(Mono.just(exchange.getResponse()
+                                                            .bufferFactory()
+                                                            .wrap(csv)));
+                                        });
+                            })
+                            .onErrorResume(
+                                    dev.appiaworks.shiguchi.merge.MergeCursorCodec.InvalidCursorException.class,
+                                    ex -> writeRenderedError(
+                                            exchange,
+                                            HttpStatus.BAD_REQUEST,
+                                            io.grpc.Status.INVALID_ARGUMENT.withDescription(ex.getMessage())))
+                            .onErrorResume(StatusRuntimeException.class, ex -> writeErrorResponse(exchange, ctx, ex))
+                            .onErrorResume(AccessDeniedException.class, ex -> writeAccessDeniedResponse(exchange, ex))
+                            .onErrorResume(ThrottledException.class, ex -> writeThrottledResponse(exchange, ex));
+                })
+                .onErrorResume(PayloadTooLargeException.class, ex -> writePayloadTooLarge(exchange, ex));
     }
 
     /** What ends a server stream of the caller (session end, token expiry); empty for none. */

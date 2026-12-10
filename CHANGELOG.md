@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **CSV responses (experimental):** with `shiguchi.rest.csv.enabled=true`, `Accept: text/csv` flattens a REST response to RFC 4180 CSV: nested messages become dotted columns, one repeated message field expands to rows, a `List*Response` yields one row per element. `?fields=` / `X-Fields` picks and orders the columns, `Accept` parameters `rows=` and `header=absent` tune the shape, and server-streaming routes stream header then one row per message (a failure after the first row aborts the transfer), and merge routes answer one CSV page, one row per merged record. A formula guard is on by default. `RestBodyCodec` gained default `encode(map, type, options)` and `streamEncoder(...)` methods; `ProtoCsv` is in `protobuf-java-extras`. See docs/guides/csv-responses.md.
 - **Jackson 3 module for protobuf messages:** `protobuf-java-extras-jackson` (`ProtobufModule`, `EXPERIMENTAL`) lets a `tools.jackson` `ObjectMapper` read and write protos through `ProtoJson`, so a mapper produces what the gateway emits and accepts what it accepts, with your `ProtoJson` dialect and scalar codecs. `shiguchi-protobuf-jackson-spring-boot4-starter` registers it as a bean and uses the gateway's `ProtoJson` bean when there is one. `ProtoJson.parse(JsonParser, M)` reads a message from a parser, streaming where the tiers allow. See docs/libraries/protobuf-jackson.md.
 
 ### Changed

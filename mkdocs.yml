@@ -117,6 +117,7 @@ nav:
       - Architecture: concepts/architecture.md
       - Transcoding: concepts/transcoding.md
       - JSON types: guides/json-types.md
+      - CSV responses: guides/csv-responses.md
       - Projections, paging, sorting:
           - Overview: guides/projections/index.md
           - Paging: guides/projections/paging.md
