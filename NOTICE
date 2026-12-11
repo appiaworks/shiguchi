@@ -54,8 +54,23 @@ License, Version 2.0, and carry their own NOTICE terms:
   - ClassGraph (https://github.com/classgraph/classgraph)
     Copyright Luke Hutchison
 
-  - protobuf-jackson (https://github.com/curioswitch/protobuf-jackson)
-    Copyright Choko and the CurioSwitch authors
+  - Apache Avro, Apache Commons Compress (https://www.apache.org)
+    Copyright The Apache Software Foundation
+
+  - Jackson (https://github.com/FasterXML/jackson)
+    Copyright the FasterXML and Jackson authors
+
+  - Netty (https://netty.io)
+    Copyright The Netty Project
+
+  - Nimbus JOSE + JWT (https://connect2id.com/products/nimbus-jose-jwt)
+    Copyright Connect2id Ltd.
+
+  - CEL-Java (https://github.com/google/cel-java)
+    Copyright Google LLC
+
+  - picocli (https://github.com/remkop/picocli)
+    Copyright Remko Popma
 
 Protocol Buffers (https://github.com/protocolbuffers/protobuf), Copyright Google
 LLC, is licensed under the BSD 3-Clause License.
@@ -65,8 +80,13 @@ and include React (MIT, Copyright Meta Platforms, Inc. and affiliates), Monaco
 Editor (MIT, Copyright Microsoft Corporation), Zustand (MIT), react-resizable-
 panels (MIT), and Tailwind CSS (MIT).
 
-GraphiQL (https://github.com/graphql/graphiql, MIT, Copyright GraphQL Contributors) is not
-bundled: the GraphQL page served by Spring GraphQL loads it from https://esm.sh in the browser
-at run time.
+GraphiQL (https://github.com/graphql/graphiql, MIT, Copyright GraphQL Contributors) and
+graphql-js (MIT, Copyright GraphQL Contributors) are part of the web console's production
+dependencies. The GraphQL page served by Spring GraphQL loads GraphiQL from https://esm.sh in
+the browser at run time instead.
+
+The following are used under their permissive or dual-license option: Bouncy Castle (Bouncy
+Castle Licence, MIT-style), RE2/J (BSD-3-Clause), HdrHistogram (CC0-1.0 OR BSD-2-Clause) and
+DOMPurify (Apache-2.0 option of MPL-2.0 OR Apache-2.0).
 
 See THIRD-PARTY.md for the full list with versions and license identifiers.
