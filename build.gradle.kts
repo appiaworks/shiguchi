@@ -20,7 +20,7 @@ plugins {
 
 allprojects {
     group = "io.github.appiaworks"
-    version = "1.0.0"
+    version = "1.1.0"
     // Only for a snapshot published to an internal Nexus (see docs/operations/deployment.md).
     findProperty("nexusVersion")?.let { version = it.toString() }
     repositories {
