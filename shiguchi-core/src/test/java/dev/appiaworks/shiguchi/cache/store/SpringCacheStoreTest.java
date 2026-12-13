@@ -22,6 +22,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.Cache;
 import org.springframework.cache.concurrent.ConcurrentMapCache;
+import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 import reactor.test.scheduler.VirtualTimeScheduler;
@@ -31,10 +32,12 @@ class SpringCacheStoreTest {
 
     private final AtomicLong now = new AtomicLong(1_700_000_000_000L);
     private final ExecutorService io = Executors.newSingleThreadExecutor(r -> new Thread(r, "fake-io"));
+    private final Scheduler blocking = Schedulers.newSingle("lane");
 
     @AfterEach
     void stopIo() {
         io.shutdownNow();
+        blocking.dispose();
     }
 
     private SpringCacheStore<Object> store(Cache cache) {
@@ -366,6 +369,10 @@ class SpringCacheStoreTest {
     }
 
     private SpringCacheStore<Object> lazyStore(Cache cache, Scheduler timer) {
+        return lazyStore(cache, timer, Schedulers.boundedElastic());
+    }
+
+    private SpringCacheStore<Object> lazyStore(Cache cache, Scheduler timer, Scheduler writes) {
         return new SpringCacheStore<>(
                 cache,
                 "app",
@@ -374,7 +381,7 @@ class SpringCacheStoreTest {
                 now::get,
                 Duration.ofSeconds(5),
                 WriteLane.CAPACITY,
-                Schedulers.boundedElastic(),
+                writes,
                 timer,
                 "global",
                 name -> name.startsWith("path:"));
@@ -386,7 +393,7 @@ class SpringCacheStoreTest {
     void GIVEN_the_store_down_WHEN_many_paths_bumped_SHOULD_bound_pending_and_collapse_into_global() {
         FlakyCache cache = new FlakyCache("c");
         VirtualTimeScheduler timer = VirtualTimeScheduler.create();
-        SpringCacheStore<Object> store = lazyStore(cache, timer);
+        SpringCacheStore<Object> store = lazyStore(cache, timer, blocking); // one lane thread: see awaitIdle
         List<String> before = store.epochs(List.of("global")).block(Duration.ofSeconds(5));
         assertThat(store.putAsync("k", envelope("v", before)).block(Duration.ofSeconds(5)))
                 .isTrue();
@@ -394,7 +401,7 @@ class SpringCacheStoreTest {
         AtomicBoolean down = new AtomicBoolean(true);
         cache.failPuts = key -> down.get() && key.toString().contains(":epoch:");
         for (int i = 0; i < SpringCacheStore.MAX_PENDING_BUMPS * 3; i++) store.bump("path:" + i);
-        awaitLane(store);
+        awaitIdle();
 
         assertThat(store.pendingBumps()).isLessThanOrEqualTo(SpringCacheStore.MAX_PENDING_BUMPS);
         assertThat(store.errors().count("collapse")).isPositive();
@@ -402,7 +409,7 @@ class SpringCacheStoreTest {
         int puts = cache.puts.get();
         for (int i = 0; i < 100; i++)
             store.epochs(List.of("global", "path:x" + i)).block(Duration.ofSeconds(5));
-        awaitLane(store);
+        awaitIdle();
         assertThat(cache.puts)
                 .as("a read neither resends bumps nor writes lazy epochs")
                 .hasValue(puts);
@@ -411,7 +418,7 @@ class SpringCacheStoreTest {
         now.addAndGet(Breaker.OPEN_MILLIS);
         for (int round = 0; round < 10 && store.pendingBumps() > 0; round++) {
             timer.advanceTimeBy(Duration.ofMillis(SpringCacheStore.RESEND_MILLIS));
-            awaitLane(store);
+            awaitIdle();
         }
         assertThat(store.pendingBumps())
                 .as("the timer landed every pending bump")
@@ -558,6 +565,15 @@ class SpringCacheStoreTest {
                 .isFalse();
         assertThat(store.errors().count("drop")).isEqualTo(1);
         assertThat(cache.getNativeCache()).doesNotContainKey("k");
+    }
+
+    /**
+     * Waits for the lane of a store whose blocking scheduler has one thread: a task queued there runs
+     * after the drain has emptied the lane. Unlike {@link #awaitLane}, it holds with the breaker open,
+     * which refuses the evict before it reaches the lane.
+     */
+    private void awaitIdle() {
+        Mono.fromRunnable(() -> {}).subscribeOn(blocking).block(Duration.ofSeconds(5));
     }
 
     private static void awaitLane(SpringCacheStore<?> store) {
