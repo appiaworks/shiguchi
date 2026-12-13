@@ -145,8 +145,11 @@ configure(subprojects.filter { it.name != "shiguchi-bom" }) {
     // Generics like Map<String,Object> in doc comments trip the stricter doclint HTML check
     // (notably on newer JDKs), which would fail the javadoc jar built for publishing. Disable
     // doclint so releases generate reproducibly regardless of the local/CI JDK.
+    // --no-fonts: the JDK's web fonts add 4 MB to every javadoc jar, most of a release's size against
+    // Maven Central's monthly limit. Pages fall back to the reader's own fonts.
     tasks.withType<Javadoc> {
         (options as StandardJavadocDocletOptions).addStringOption("Xdoclint:none", "-quiet")
+        (options as StandardJavadocDocletOptions).addBooleanOption("-no-fonts", true)
     }
 
     apply(plugin = "com.diffplug.spotless")

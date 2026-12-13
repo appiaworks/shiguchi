@@ -42,8 +42,10 @@ tasks.named("processResources") {
     dependsOn(npmBuild)
 }
 
+// The built console is not source, and it would double its 5 MB in every release.
 tasks.matching { it.name == "sourcesJar" }.configureEach {
     dependsOn(npmBuild)
+    (this as Jar).exclude("static/**")
 }
 
 // ── Java dependencies ──────────────────────────────────────────────────────
