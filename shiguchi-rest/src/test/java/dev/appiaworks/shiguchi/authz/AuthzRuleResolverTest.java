@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.appiaworks.shiguchi.routing.AuthzRuleDefinition;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import io.grpc.MethodDescriptor;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
@@ -215,5 +216,18 @@ class AuthzRuleResolverTest {
         assertThat(resolved.checks().get(0).rule()).isEqualTo(resolvable);
         assertThat(resolved.unresolved()).hasSize(1);
         assertThat(resolved.unresolved().get(0)).isEqualTo(unresolvable);
+    }
+
+    @Test
+    @DisplayName("GIVEN a rule whose argument is null WHEN resolved SHOULD leave the rule unresolved")
+    void given_nullIdArgument_when_resolved_should_beUnresolved() {
+        AuthzRuleDefinition rule = new AuthzRuleDefinition("order", "viewer", "order_id");
+        AuthorizationRequest request = AuthorizationRequest.of(
+                routeWithAuthzRules(List.of(rule)), unauthenticated(), Collections.singletonMap("order_id", null));
+
+        AuthzRuleResolver.Resolved resolved = AuthzRuleResolver.resolve(request);
+
+        assertThat(resolved.checks()).isEmpty();
+        assertThat(resolved.unresolved()).containsExactly(rule);
     }
 }

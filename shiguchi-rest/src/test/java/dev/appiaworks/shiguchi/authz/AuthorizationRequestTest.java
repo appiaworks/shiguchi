@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import io.grpc.MethodDescriptor;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
@@ -56,5 +58,22 @@ class AuthorizationRequestTest {
         assertThat(new ThrottledException(Duration.ofMillis(2001)).retryAfterSeconds())
                 .isEqualTo(3);
         assertThat(new ThrottledException(null).retryAfterSeconds()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("GIVEN null-valued arguments WHEN built SHOULD omit them and keep nested nulls, read-only")
+    void given_nullArguments_when_built_should_omitThem() {
+        Map<String, Object> arguments = new HashMap<>();
+        arguments.put("flag", null);
+        arguments.put("tag", "a");
+        arguments.put("ids", Arrays.asList("1", null));
+        arguments.put(null, "no key");
+
+        var request = AuthorizationRequest.of(ROUTE, AUTH, arguments);
+
+        assertThat(request.arguments()).containsOnlyKeys("tag", "ids");
+        assertThat(request.arguments().get("ids")).isEqualTo(Arrays.asList("1", null));
+        assertThat(arguments).hasSize(4);
+        assertThatThrownBy(() -> request.arguments().put("a", "b")).isInstanceOf(UnsupportedOperationException.class);
     }
 }

@@ -3,9 +3,11 @@ package dev.appiaworks.shiguchi.authz;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import org.springframework.security.core.Authentication;
@@ -24,7 +26,9 @@ import org.springframework.security.core.Authentication;
  *   <li>REST — path variables merged with query parameters (values are {@code String}).</li>
  *   <li>GraphQL — the resolved field arguments (values may be nested maps/lists).</li>
  * </ul>
- * Keys are the names as they appear on that surface; no proto field mapping is applied.
+ * Keys are the names as they appear on that surface; no proto field mapping is applied. An argument
+ * whose value is {@code null} (a GraphQL client may send one explicitly) is left out, so it looks the
+ * same as one the client did not send. Nulls nested inside a list or map value are kept.
  *
  * <p>{@code body} is the raw request payload and is only populated for REST. It is
  * {@code null} on the GraphQL surface, where the equivalent data is already in
@@ -33,7 +37,8 @@ import org.springframework.security.core.Authentication;
  * @param route the matched route being authorized
  * @param authentication the caller, never null — an unauthenticated caller is represented
  *     by a token whose {@code isAuthenticated()} returns false rather than by null
- * @param arguments normalised request inputs, never null (empty when there are none)
+ * @param arguments normalised request inputs, never null (empty when there are none), with
+ *     null-valued entries omitted
  * @param body raw REST request body, or null on non-REST surfaces
  * @param headers the request headers, case-insensitive and read-only, with {@code authorization}
  *     and {@code cookie} removed; empty when the surface supplies none
@@ -61,7 +66,7 @@ public record AuthorizationRequest(
     private static final Set<String> REDACTED = Set.of("authorization", "cookie");
 
     public AuthorizationRequest {
-        arguments = arguments != null ? Map.copyOf(arguments) : Map.of();
+        arguments = withoutNulls(arguments);
         headers = redact(headers);
     }
 
@@ -69,6 +74,15 @@ public record AuthorizationRequest(
     public AuthorizationRequest(
             RouteDefinition route, Authentication authentication, Map<String, Object> arguments, String body) {
         this(route, authentication, arguments, body, Map.of(), null);
+    }
+
+    /** A read-only copy of {@code arguments} without the entries {@link Map#copyOf} rejects. */
+    private static Map<String, Object> withoutNulls(Map<String, Object> arguments) {
+        if (arguments == null || arguments.isEmpty()) return Map.of();
+        Map<String, Object> copy = new HashMap<>(arguments);
+        copy.keySet().removeIf(Objects::isNull);
+        copy.values().removeIf(Objects::isNull);
+        return Map.copyOf(copy);
     }
 
     /**
