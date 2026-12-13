@@ -538,7 +538,8 @@ inputs, which is what the SPI hands you.
 
 `AuthorizationRequest` carries the matched `route`, the `authentication`, the request
 `arguments` (REST: path variables merged with query parameters, path variables winning on
-collision; GraphQL: the resolved field arguments) and, on REST only, the raw `body`.
+collision; GraphQL: the resolved field arguments) and, on REST only, the raw `body`. An argument
+sent as `null` is left out of `arguments`, the same as one the client did not send.
 
 The route also carries any `authz` rules declared on the proto annotation (see
 [graphql-annotations.md](../guides/graphql-annotations.md#authz--object-level-authorization)), which is the
