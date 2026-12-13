@@ -64,11 +64,18 @@ LEFTOVER_EXCLUDED = [
     ":!shiguchi-ui-frontend/package-lock.json",
     ":!.github/",
     ":!buildSrc/",
+    # The info.version of an OpenAPI document describes that API, not this project.
+    ":!shiguchi-openapi/src/test/resources/openapi/",
+    ":!shiguchi-rest/src/test/resources/openapi/",
+    ":!samples/*-openapi.json",
 ]
 LEFTOVER_EXCLUDED_LINE = re.compile(
-    r"since\s*=|@since|STABLE` since|first ships|ships from|not on v|older than"
-    # A lockfile peer range on another package (esbuild ^0.27.0 || ^0.28.0) shares our number by chance.
-    r'|"esbuild": "\^'
+    r"since\s*=|@since|\b[Ss]ince \d+\.\d+\.\d+|first ships|ships from|not on v|older than"
+    # An npm range on another package shares our number by chance. One on ours is a pin.
+    r'|"(?![^"]*shiguchi)[^"]+": "[\^~]'
+    # A licence name, the toolchain resolver plugin, and the Maven sample's own project version.
+    r"|BlueOak-1\.0\.0|foojay-resolver-convention"
+    r"|sample-protoc-java-extras-maven/pom\.xml:\d+:  <version>"
 )
 
 
