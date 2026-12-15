@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-13
+
 ### Added
 
 - **CSV responses (experimental):** with `shiguchi.rest.csv.enabled=true`, `Accept: text/csv` flattens a REST response to RFC 4180 CSV: nested messages become dotted columns, one repeated message field expands to rows, a `List*Response` yields one row per element. `?fields=` / `X-Fields` picks and orders the columns, `Accept` parameters `rows=` and `header=absent` tune the shape, and server-streaming routes stream header then one row per message (a failure after the first row aborts the transfer), and merge routes answer one CSV page, one row per merged record. A formula guard is on by default. `RestBodyCodec` gained default `encode(map, type, options)` and `streamEncoder(...)` methods; `ProtoCsv` is in `protobuf-java-extras`. See docs/guides/csv-responses.md.
