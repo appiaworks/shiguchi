@@ -68,7 +68,9 @@ public final class PushDeliveries implements DisposableBean {
             }
         }
         this.writer = pending.asFlux()
-                .bufferTimeout(BATCH, BATCH_WAIT)
+                // Fair backpressure: the plain overload fails, ending the writer, when the wait elapses
+                // while a slow store has not asked for another batch.
+                .bufferTimeout(BATCH, BATCH_WAIT, true)
                 .concatMap(batch -> store.recordDeliveries(batch).onErrorResume(err -> {
                     log.warn("Push: {} delivery record(s) not written: {}", batch.size(), err.toString());
                     return Mono.empty();

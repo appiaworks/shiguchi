@@ -147,8 +147,9 @@ shiguchi:
   table, swept with the event; `REDIS` keeps none, so the setting is refused at startup), and the
   call answers from the store across the cluster. One row per subscriber per event: turn it on for
   the namespaces where "did alice get order 42?" is a question operators ask, not for a ticker.
-  When the store cannot keep up, at most 10 000 records wait for it; further ones are dropped,
-  logged and counted by `shiguchi.cursus.delivery.log.dropped`, so the log has holes then.
+  When the store cannot keep up, up to 10 000 records queue, besides up to 32 batches of 500
+  already handed to the writer; further ones are dropped, logged and counted by
+  `shiguchi.cursus.delivery.log.dropped`, so the log has holes then.
 - **Export.** `GET <cursus.path>/export` streams a query's worth of archived events as NDJSON for
   a replay elsewhere, an incident file or a spreadsheet; `admin.payload-visibility` applies to
   the lines exactly as to the message views. The console's **export NDJSON** button downloads the

@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Cursus WebSocket: control frames (`pong`, `published`, `subscribed`, errors) queued without limit for a client that wrote but did not read. A connection with more than 1024 plus `connection.max-subscriptions` of them unread is now closed with 1008.
 - Cursus `store: MEMORY`: topic histories were never removed and lapsed session cursors never swept, so memory grew with the number of topics seen. A sweep now runs once a minute, applies the history ttl to idle topics, forgets the emptied ones and drops lapsed cursors. A client resuming on a forgotten topic is still told of the gap (exactly for the last 10 000 forgotten topics, conservatively beyond). If you declare `MemoryPushStore` as your own bean, add `initMethod = "start"` to get the sweep.
-- Cursus delivery log: records waiting for a store slower than the deliveries queued without limit. At most 10 000 now wait; the excess is dropped, logged and counted (`shiguchi.cursus.delivery.log.dropped`, `PushDeliveries.droppedRecords()`).
+- Cursus delivery log: records waiting for a store slower than the deliveries queued without limit. The queue now holds at most 10 000, besides up to 32 batches of 500 handed to the writer; the excess is dropped, logged and counted (`shiguchi.cursus.delivery.log.dropped`, `PushDeliveries.droppedRecords()`).
+- Cursus delivery log: a store that stalled while deliveries trickled in ended the batch writer (`Could not emit buffer due to lack of requests`), after which nothing more was logged until restart.
 
 ## [1.1.0] - 2026-12-13
 

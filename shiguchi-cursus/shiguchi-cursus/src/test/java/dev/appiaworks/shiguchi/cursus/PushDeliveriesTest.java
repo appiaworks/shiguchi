@@ -264,6 +264,33 @@ class PushDeliveriesTest {
         return (long) deliveries.report(Topic.parse(topic), id, 1).block().get("delivered");
     }
 
+    @Test
+    @DisplayName(
+            "GIVEN a store that stalls WHEN deliveries trickle in for more batch timeouts than the writer prefetches SHOULD keep writing afterwards")
+    void given_stalled_store_when_deliveries_trickle_should_keep_writing() throws InterruptedException {
+        StalledStore stalled = new StalledStore();
+        PushDeliveries slow = new PushDeliveries(properties, stalled);
+        PushConnections registry = new PushConnections();
+        registry.setDeliveries(slow);
+        PushConnections.Live live = registry.open("sse", null);
+        try {
+            // One partial batch per timeout: more of them than the 32 the writer asks for.
+            for (int i = 0; i < 36; i++) {
+                live.delivered(event(ORDERS, "t" + i));
+                Thread.sleep(PushDeliveries.BATCH_WAIT.toMillis() + 50);
+            }
+
+            stalled.release();
+            live.delivered(event(ORDERS, "after"));
+
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (!stalled.written.contains("after") && System.nanoTime() < deadline) Thread.sleep(20);
+            assertThat(stalled.written).contains("t0", "t35", "after");
+        } finally {
+            slow.destroy();
+        }
+    }
+
     /** A store whose writes do not complete until {@link #release}. */
     private static final class StalledStore extends NoDeliveryLogStore {
         private final reactor.core.publisher.Sinks.One<Void> gate = reactor.core.publisher.Sinks.one();
