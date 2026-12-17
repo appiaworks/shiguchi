@@ -142,23 +142,63 @@ public final class PushSessions {
             String after,
             String origin,
             PushMetrics suppressedMetrics) {
+        return position(ns, session, topic, after)
+                .flatMap(at -> backlog(ns, session, topic, at.cursor(), origin, suppressedMetrics)
+                        .map(backlog -> new Start(backlog.afterId(), backlog.dropped()).withGap(at.gap())));
+    }
+
+    /** The session's cursor, and whether the history no longer reaches back to it. */
+    record Position(String cursor, boolean gap) {}
+
+    /**
+     * Where a subscription starts and the pending events after it, as read; {@code events} is null
+     * when the one read did not reach the end of them and they must be read again.
+     */
+    record Backlog(String afterId, long dropped, List<PushEvent> events) {}
+
+    /** The first half of {@link #start}: {@code after} acknowledged, a new session placed at the head. */
+    Mono<Position> position(PushProperties.Namespace ns, String session, Topic topic, String after) {
         Duration expiry = ns.getSessionExpiry();
         Mono<Void> implicit = after == null ? Mono.empty() : store.ack(session, topic, after, expiry);
         // A stored cursor (after the implicit ack) older than what the history dropped has missed
         // events; a fresh session starts at the head and cannot have.
         return implicit.then(store.cursor(session, topic))
-                .flatMap(cursor -> gapOf(topic, cursor).map(gap -> new Cursor(cursor, gap)))
+                .flatMap(cursor -> gapOf(topic, cursor).map(gap -> new Position(cursor, gap)))
                 .switchIfEmpty(Mono.defer(() -> store.headId(topic)
                         .defaultIfEmpty(store.firstId())
-                        .flatMap(head -> store.ack(session, topic, head, expiry).thenReturn(new Cursor(head, false)))))
-                .flatMap(c -> (origin == null
-                                ? Mono.just(c.id())
-                                : skipOwn(ns, session, topic, c.id(), origin, expiry, suppressedMetrics))
-                        .flatMap(cursor -> bound(ns, session, topic, cursor, expiry))
-                        .map(start -> start.withGap(c.gap())));
+                        .flatMap(head ->
+                                store.ack(session, topic, head, expiry).thenReturn(new Position(head, false)))));
     }
 
-    private record Cursor(String id, boolean gap) {}
+    /**
+     * The second half of {@link #start}: one read of the pending events after {@code cursor}, from
+     * which the own-origin run is skipped and the events over {@code max-queued} are dropped.
+     */
+    Mono<Backlog> backlog(
+            PushProperties.Namespace ns,
+            String session,
+            Topic topic,
+            String cursor,
+            String origin,
+            PushMetrics suppressedMetrics) {
+        Duration expiry = ns.getSessionExpiry();
+        return pending(ns, topic, cursor).flatMap(read -> {
+            int own = 0;
+            if (origin != null) {
+                int scan = Math.min(read.size(), Math.max(1, ns.getHistorySize()));
+                while (own < scan && PushOrigin.matches(read.get(own), origin)) own++;
+            }
+            if (own == 0) return bound(ns, session, topic, cursor, read, expiry);
+            String last = read.get(own - 1).id();
+            if (suppressedMetrics != null) suppressedMetrics.suppressed(topic.namespace(), own);
+            Mono<List<PushEvent>> rest = complete(ns, read)
+                    ? Mono.just(read.subList(own, read.size()))
+                    : Mono.defer(() -> pending(ns, topic, last));
+            return store.ack(session, topic, last, expiry)
+                    .then(rest)
+                    .flatMap(left -> bound(ns, session, topic, last, left, expiry));
+        });
+    }
 
     private Mono<Boolean> gapOf(Topic topic, String cursor) {
         return store.trimmedThrough(topic)
@@ -166,47 +206,43 @@ public final class PushSessions {
                 .defaultIfEmpty(false);
     }
 
-    private Mono<String> skipOwn(
+    /** How many pending events count towards an overflow. */
+    private static int window(PushProperties.Namespace ns) {
+        return Math.max(ns.getHistorySize(), maxQueued(ns) + 1);
+    }
+
+    /** One more than {@link #window}, so a read that stopped short of the end shows. */
+    private Mono<List<PushEvent>> pending(PushProperties.Namespace ns, Topic topic, String cursor) {
+        return store.range(topic, cursor, window(ns) + 1).collectList();
+    }
+
+    private static boolean complete(PushProperties.Namespace ns, List<PushEvent> read) {
+        return read.size() <= window(ns);
+    }
+
+    private Mono<Backlog> bound(
             PushProperties.Namespace ns,
             String session,
             Topic topic,
             String cursor,
-            String origin,
-            Duration expiry,
-            PushMetrics suppressedMetrics) {
-        return store.range(topic, cursor, Math.max(1, ns.getHistorySize()))
-                .takeWhile(e -> PushOrigin.matches(e, origin))
-                .collectList()
-                .flatMap(own -> {
-                    if (own.isEmpty()) return Mono.just(cursor);
-                    String last = own.get(own.size() - 1).id();
-                    if (suppressedMetrics != null) suppressedMetrics.suppressed(topic.namespace(), own.size());
-                    return store.ack(session, topic, last, expiry).thenReturn(last);
-                });
-    }
-
-    private Mono<Start> bound(
-            PushProperties.Namespace ns, String session, Topic topic, String cursor, Duration expiry) {
+            List<PushEvent> read,
+            Duration expiry) {
         int max = maxQueued(ns);
-        return store.range(topic, cursor, max + 1).count().flatMap(pending -> {
-            if (pending <= max) return Mono.just(new Start(cursor, 0));
-            return store.range(topic, cursor, Math.max(ns.getHistorySize(), max + 1))
-                    .collectList()
-                    .flatMap(all -> {
-                        int drop = all.size() - max;
-                        if (drop <= 0) return Mono.just(new Start(cursor, 0));
-                        String newCursor = all.get(drop - 1).id();
-                        metrics.droppedSessionOverflow(drop);
-                        log.info(
-                                "Push: session {} on {} had {} events pending, {} oldest dropped (max-queued {})",
-                                session,
-                                topic,
-                                all.size(),
-                                drop,
-                                max);
-                        return store.ack(session, topic, newCursor, expiry).thenReturn(new Start(newCursor, drop));
-                    });
-        });
+        if (read.size() <= max) return Mono.just(new Backlog(cursor, 0, read));
+        boolean complete = complete(ns, read);
+        int pending = complete ? read.size() : window(ns);
+        int drop = pending - max;
+        String newCursor = read.get(drop - 1).id();
+        metrics.droppedSessionOverflow(drop);
+        log.info(
+                "Push: session {} on {} had {} events pending, {} oldest dropped (max-queued {})",
+                session,
+                topic,
+                pending,
+                drop,
+                max);
+        List<PushEvent> kept = complete ? read.subList(drop, read.size()) : null;
+        return store.ack(session, topic, newCursor, expiry).thenReturn(new Backlog(newCursor, drop, kept));
     }
 
     /** {@code max-queued}, bounded by the history. */
