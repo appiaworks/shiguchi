@@ -5,6 +5,8 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
@@ -50,12 +52,28 @@ public final class PushEventCodec {
     }
 
     public static PushEvent decode(String json) {
-        try {
-            JsonNode node = JSON.readTree(json);
+        try (JsonParser parser = JSON.createParser(json)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                throw new IllegalArgumentException("not a push event: not a JSON object");
+            }
+            ObjectNode node = JSON.createObjectNode();
+            String data = "null";
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+                String name = parser.currentName();
+                parser.nextToken();
+                if ("data".equals(name)) {
+                    data = sourceText(json, parser);
+                } else {
+                    node.set(name, parser.readValueAsTree());
+                }
+            }
+            if (parser.currentToken() != JsonToken.END_OBJECT) {
+                throw new IllegalArgumentException("not a push event: truncated");
+            }
             return fromFields(
                     node.path("id").asString(null),
                     node.path("topic").asString(),
-                    JSON.writeValueAsBytes(node.get("data")),
+                    data.getBytes(StandardCharsets.UTF_8),
                     attributes(node.get("attributes")),
                     node.hasNonNull("key") ? node.get("key").asString() : null,
                     node.path("time").asLong(0),
@@ -64,6 +82,25 @@ public final class PushEventCodec {
         } catch (tools.jackson.core.JacksonException ex) {
             throw new IllegalArgumentException("not a push event: " + ex.getMessage(), ex);
         }
+    }
+
+    /**
+     * The current value as it stands in {@code json}, with the whitespace around it: everything
+     * between its colon and the delimiter that follows. Parsing it and writing it again would change
+     * number text, escapes and spacing.
+     */
+    private static String sourceText(String json, JsonParser parser) {
+        int start = Math.toIntExact(parser.currentTokenLocation().getCharOffset());
+        parser.skipChildren();
+        parser.finishToken();
+        int end = Math.toIntExact(parser.currentLocation().getCharOffset());
+        while (start > 0 && isJsonSpace(json.charAt(start - 1))) start--;
+        while (end < json.length() && isJsonSpace(json.charAt(end))) end++;
+        return json.substring(start, end);
+    }
+
+    private static boolean isJsonSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
     }
 
     /** The Stream entry's fields; the id is the entry's own. */
