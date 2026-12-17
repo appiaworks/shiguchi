@@ -9,14 +9,22 @@ import ch.qos.logback.core.read.ListAppender;
 import dev.appiaworks.shiguchi.config.AccessLogConfig;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.security.Principal;
+import java.util.List;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.logging.logback.StructuredLogEncoder;
 import org.springframework.cloud.gateway.support.ServerWebExchangeUtils;
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
@@ -261,5 +269,70 @@ class GatewayAccessLogFilterTest {
                 .block();
 
         assertThat(onlyLine()).doesNotContain("\r", "\n").contains("principal=bob\\u000d\\u000aforged line ");
+    }
+
+    private static GatewayAccessLogFilter filter(Consumer<AccessLogConfig> settings) {
+        GatewayProperties properties = new GatewayProperties();
+        properties.getAccessLog().setEnabled(true);
+        settings.accept(properties.getAccessLog());
+        return new GatewayAccessLogFilter(properties);
+    }
+
+    @Test
+    @DisplayName("GIVEN redacted query parameters WHEN logged SHOULD mask their values and keep the rest")
+    void given_redactedParams_when_logged_should_maskValues() {
+        MockServerWebExchange exchange = exchange(MockServerHttpRequest.method(
+                HttpMethod.GET, URI.create("/v1/items?q=a&Access_Token=s3cret&flag&access%5Ftoken=other")));
+
+        filter(config -> config.setRedactQueryParams(List.of("access_token")))
+                .filter(exchange, chain(HttpStatus.OK, GatewayAccessLogFilter.ROUTE_ATTR, "demo.Svc/Get"))
+                .block();
+
+        assertThat(onlyLine())
+                .contains("/v1/items?q=a&Access_Token=***&flag&access%5Ftoken=*** ")
+                .doesNotContain("s3cret", "other");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN connection details on WHEN the caller leaves early behind a proxy SHOULD log the peer and aborted")
+    void given_connectionDetails_when_cancelled_should_logPeerAndAborted() {
+        MockServerWebExchange exchange =
+                exchange(MockServerHttpRequest.get("/v1/items").header("X-Forwarded-For", "203.0.113.7"));
+        WebFilterChain hanging = e -> {
+            e.getAttributes().put(GatewayAccessLogFilter.ROUTE_ATTR, "demo.Svc/Get");
+            return Mono.never();
+        };
+
+        filter(config -> config.setConnectionDetails(true))
+                .filter(exchange, hanging)
+                .subscribe()
+                .dispose();
+
+        assertThat(onlyLine()).startsWith("203.0.113.7 ").endsWith(" proto=rest peer=127.0.0.1 aborted=true");
+    }
+
+    @Test
+    @DisplayName("GIVEN structured fields on WHEN written in Boot's ECS format SHOULD emit each field on its own")
+    void given_structuredFields_when_ecsEncoded_should_emitFields() {
+        filter(config -> config.setStructuredFields(true))
+                .filter(
+                        exchange(MockServerHttpRequest.get("/v1/items")),
+                        chain(HttpStatus.OK, GatewayAccessLogFilter.ROUTE_ATTR, "demo.Svc/Get"))
+                .block();
+
+        LoggerContext context = accessLog.getLoggerContext();
+        context.putObject(Environment.class.getName(), new MockEnvironment());
+        StructuredLogEncoder encoder = new StructuredLogEncoder();
+        encoder.setContext(context);
+        encoder.setFormat("ecs");
+        encoder.start();
+        try {
+            assertThat(new String(encoder.encode(appender.list.get(0)), StandardCharsets.UTF_8))
+                    .contains("\"route\":\"demo.Svc/Get\"", "\"status\":200", "\"path\":\"/v1/items\"");
+        } finally {
+            encoder.stop();
+            context.removeObject(Environment.class.getName());
+        }
     }
 }

@@ -271,6 +271,23 @@ ingestion:
  "protocol":"rest"}
 ```
 
+Three settings are off by default:
+
+```yaml
+shiguchi:
+  access-log:
+    redact-query-params: [access_token, ticket]   # values are written as ***
+    structured-fields: true                       # one field each under a structured format
+    connection-details: true                      # peerAddress and aborted
+```
+
+The query string is logged as sent. If callers put credentials in it, list those parameter names.
+The remote IP comes from `X-Forwarded-For` whoever sent the header, so trust it only behind a proxy
+that overwrites it; `connection-details` also records the socket peer (`peerAddress`, `peer=` in
+`COMMON`) and marks requests cancelled before the response completed (`aborted`). A cancelled
+request with no response status logs `status` `0`. The access log has no trace id, byte counts or
+upstream address, and durations are whole milliseconds.
+
 The log wraps the whole pipeline — it runs before Spring Security, rate limiting and gRPC-Web
 — so the duration covers all of it. Logged:
 
@@ -330,7 +347,53 @@ logging.level.dev.appiaworks.shiguchi.gateway.GrpcLoggingInterceptor: TRACE  # +
 `DEBUG` on `dev.appiaworks.shiguchi.rest.ReactiveGrpcDispatcher` additionally logs each dispatch
 with the request map (useful when diagnosing transcoding issues).
 
-> TRACE logs full message bodies — never enable it in production with sensitive payloads.
+> `DEBUG` is not safe for sensitive payloads either. On the dispatcher and on
+> `dev.appiaworks.shiguchi.graphql.DynamicGraphQlDataFetcher` it logs request maps and response
+> JSON, and `TRACE` on the interceptor logs full message bodies. Do not enable any of them in
+> production.
+
+The gateway does not log each failed request: a `502`, `503` or `504` answer leaves no line of its
+own. Enable the [access log](#access-log), or watch the request metrics.
+
+### Structured and asynchronous output
+
+The gateway ships no logging configuration, so Spring Boot's defaults apply: plain text, written
+to the console on the calling thread.
+
+For one JSON document per event, turn on Boot's structured logging:
+
+```yaml
+logging:
+  structured:
+    format:
+      console: ecs   # or logstash, gelf
+```
+
+The access log line is then the event's `message`. Set `shiguchi.access-log.structured-fields: true`
+to have its fields next to it as well.
+
+If a slow console holds up request threads, wrap the appender in `AsyncAppender` in your own
+`logback-spring.xml`. With `neverBlock` it drops events instead of waiting when its queue is full,
+which includes access log lines:
+
+```xml
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+    <appender name="ASYNC" class="ch.qos.logback.classic.AsyncAppender">
+        <appender-ref ref="CONSOLE"/>
+        <neverBlock>true</neverBlock>
+        <queueSize>8192</queueSize>
+    </appender>
+    <root level="INFO">
+        <appender-ref ref="ASYNC"/>
+    </root>
+</configuration>
+```
+
+For structured output with this file, include
+`org/springframework/boot/logging/logback/structured-console-appender.xml` in place of
+`console-appender.xml`.
 
 ## Health and readiness
 
