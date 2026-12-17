@@ -7,9 +7,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The JSON dialect for types the proto3 mapping leaves as objects or fixes to one text form. In
@@ -76,10 +74,10 @@ public record ProtoJsonMapping(
     }
 
     /** Descriptor → whether it transitively reaches a mapped type; cleared when the mapping changes. */
-    private static final Map<Descriptor, Boolean> REACHES_MAPPED = new ConcurrentHashMap<>();
+    private static final WeakKeyCache<Descriptor, Boolean> REACHES_MAPPED = WeakKeyCache.strongValues();
 
     /** Descriptor → whether it transitively reaches a 64-bit integer field. */
-    private static final Map<Descriptor, Boolean> REACHES_INT64 = new ConcurrentHashMap<>();
+    private static final WeakKeyCache<Descriptor, Boolean> REACHES_INT64 = WeakKeyCache.strongValues();
 
     public ProtoJsonMapping {
         if (durationOutput == null) durationOutput = DurationFormat.PROTO;
