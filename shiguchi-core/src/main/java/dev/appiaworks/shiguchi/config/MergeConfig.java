@@ -27,6 +27,13 @@ public class MergeConfig {
      */
     private int windowMultiplier = 3;
 
+    /**
+     * Most rows one source that is read whole (unsorted, or any HTTP source) may return. One row
+     * more fails the merge, under either failure policy, rather than serving a page ordered from
+     * part of the data. 0 (the default) is no limit. Pre-sorted sources are bounded by the window.
+     */
+    private int maxRowsPerSource;
+
     /** Merge route declarations. Overridden by a MergeSourceProvider bean if one matches. */
     private List<MergeRouteConfig> routes = new ArrayList<>();
 }

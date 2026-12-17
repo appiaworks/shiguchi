@@ -292,6 +292,9 @@ public class GatewayPropertiesValidator implements Validator {
         if (merge != null && merge.getMaxSources() < 1) {
             reject(errors, "merge.maxSources", "must be at least 1");
         }
+        if (merge != null && merge.getMaxRowsPerSource() < 0) {
+            reject(errors, "merge.maxRowsPerSource", "must be 0 (no limit) or positive");
+        }
         RestConfig rest = props.getRest();
         if (rest != null
                 && (rest.getMaxRequestBody() == null || rest.getMaxRequestBody().toBytes() <= 0)) {
