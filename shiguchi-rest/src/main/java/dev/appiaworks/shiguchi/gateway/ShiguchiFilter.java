@@ -28,6 +28,7 @@ import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.core.io.buffer.PooledDataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -1967,6 +1968,8 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     () -> exchange.getResponse().bufferFactory().wrap(SSE_KEEPALIVE.clone()),
                     reactor.core.scheduler.Schedulers.parallel());
         }
+        // Frames already written into buffers but not sent when the client goes away.
+        frames = frames.doOnDiscard(PooledDataBuffer.class, DataBufferUtils::release);
         return exchange.getResponse()
                 .writeWith(frames.switchOnFirst((signal, all) -> signal.hasValue()
                         ? all.onErrorResume(
