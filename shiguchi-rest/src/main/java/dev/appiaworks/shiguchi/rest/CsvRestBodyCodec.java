@@ -1,5 +1,7 @@
 package dev.appiaworks.shiguchi.rest;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.protobuf.Descriptors.Descriptor;
 import dev.appiaworks.protobuf.extras.ProtoCsv;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
@@ -35,7 +37,20 @@ public class CsvRestBodyCodec implements RestBodyCodec {
 
     public static final String TEXT_CSV = "text/csv";
 
+    /** Layouts kept per message type: {@code ?fields=} is caller input, so the number is bounded. */
+    private static final int MAX_LAYOUTS_PER_TYPE = 64;
+
+    /** A mask naming more columns than this is built per response and not kept. */
+    private static final int MAX_CACHED_FIELDS = 64;
+
+    private record Layout(boolean itemIsRow, ProtoCsv.Options options) {}
+
     private final boolean formulaGuard;
+
+    // Building a layout walks the descriptor. Keys are weak, so compared by identity, and the
+    // layouts of a reloaded schema go with its descriptors (a ProtoCsv holds no descriptor).
+    private final Cache<Descriptor, Cache<Layout, ProtoCsv>> layouts =
+            Caffeine.newBuilder().weakKeys().build();
 
     @Autowired
     public CsvRestBodyCodec(GatewayProperties properties) {
@@ -71,13 +86,13 @@ public class CsvRestBodyCodec implements RestBodyCodec {
 
     @Override
     public byte[] encode(Map<String, Object> response, Descriptor responseType, Map<String, String> options) {
-        return ProtoCsv.of(responseType, options(options)).write(response);
+        return layout(responseType, false, options(options)).write(response);
     }
 
     @Override
     public StreamEncoder streamEncoder(Descriptor itemType, Map<String, String> options) {
         // Each streamed message is one row source; `rows` names a field of a unary response only.
-        ProtoCsv csv = ProtoCsv.ofRow(itemType, options(options));
+        ProtoCsv csv = layout(itemType, true, options(options));
         return new StreamEncoder() {
             @Override
             public byte[] preamble() {
@@ -89,6 +104,23 @@ public class CsvRestBodyCodec implements RestBodyCodec {
                 return csv.rows(item);
             }
         };
+    }
+
+    private ProtoCsv layout(Descriptor type, boolean itemIsRow, ProtoCsv.Options options) {
+        if (options.fields().size() > MAX_CACHED_FIELDS) {
+            return build(type, new Layout(itemIsRow, options));
+        }
+        // A layout that cannot be built throws here and is not kept.
+        return layouts.get(
+                        type,
+                        t -> Caffeine.newBuilder()
+                                .maximumSize(MAX_LAYOUTS_PER_TYPE)
+                                .build())
+                .get(new Layout(itemIsRow, options), layout -> build(type, layout));
+    }
+
+    private static ProtoCsv build(Descriptor type, Layout layout) {
+        return layout.itemIsRow() ? ProtoCsv.ofRow(type, layout.options()) : ProtoCsv.of(type, layout.options());
     }
 
     private ProtoCsv.Options options(Map<String, String> o) {

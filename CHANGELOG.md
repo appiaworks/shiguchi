@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `text/csv` response reuses the column layout built for its message type and options
+  instead of walking the descriptor again for every response.
 - Streamed responses no longer restore the thread-local context for every item. Server streams
   over REST, gRPC-Web and GraphQL and `google.api.HttpBody` downloads run their per-item step in
   `map`, so it costs less when Micrometer context propagation is on the classpath.
