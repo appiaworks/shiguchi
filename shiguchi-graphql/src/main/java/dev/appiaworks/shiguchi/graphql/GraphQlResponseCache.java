@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -34,14 +35,19 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.graphql.server.WebGraphQlResponse;
 import org.springframework.util.unit.DataSize;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Mono;
 
 /**
@@ -59,6 +65,9 @@ import reactor.core.publisher.Mono;
  * root field the cache cannot read bumps the global one), every entry records the epochs current
  * when its lookup ran and is valid only while they still are, and every storage key carries the
  * schema fingerprint, so a schema change starts cold.
+ *
+ * <p>Identical misses that overlap on one instance share one execution ({@link Flight}). Evicting a
+ * service detaches its flights: what they answer is not stored and no later caller joins them.
  */
 class GraphQlResponseCache implements SchemaReloadListener {
 
@@ -71,7 +80,9 @@ class GraphQlResponseCache implements SchemaReloadListener {
     enum Outcome {
         HIT,
         STALE,
-        MISS
+        MISS,
+        /** Answered by the execution another caller's miss started. */
+        COALESCED
     }
 
     /** One cached response: the result, the services it came from, and its clock. */
@@ -129,6 +140,26 @@ class GraphQlResponseCache implements SchemaReloadListener {
      */
     record Lookup(String storeKey, Entry entry, List<String> epochs) {}
 
+    /**
+     * One execution in progress under a storage key, shared by the callers that missed on it. It is
+     * cancelled once every one of them has cancelled.
+     */
+    static final class Flight {
+        final Set<String> services;
+        final CompletableFuture<WebGraphQlResponse> answer = new CompletableFuture<>();
+        final Disposable.Swap execution = Disposables.swap();
+        private final AtomicInteger callers = new AtomicInteger(1);
+        /** Whether the answer was stored; written before {@link #answer} completes. */
+        volatile boolean stored;
+
+        private Flight(Set<String> services) {
+            this.services = services;
+        }
+    }
+
+    /** A flight joined; {@code lead} for the caller that has to start its execution. */
+    record Joined(Flight flight, boolean lead) {}
+
     /** One operation of a document: its kind and the names of its root fields, or opaque. */
     record OperationShape(OperationDefinition.Operation type, List<String> rootFields, boolean opaque) {}
 
@@ -153,7 +184,7 @@ class GraphQlResponseCache implements SchemaReloadListener {
     private final Cache<String, Map<String, OperationShape>> shapes;
     private final RemoteCacheStore<ExecutionResult> remote;
     private final Supplier<String> fingerprint;
-    private final Set<String> refreshing = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, Flight> inFlight = new ConcurrentHashMap<>();
     private final Map<Outcome, Counter> counters = new EnumMap<>(Outcome.class);
     private final Map<Outcome, AtomicLong> counts = new EnumMap<>(Outcome.class);
 
@@ -483,14 +514,68 @@ class GraphQlResponseCache implements SchemaReloadListener {
         return remote.put(lookup.storeKey(), envelope);
     }
 
-    /** Claims the one background refresh of {@code storeKey}; false when one is already running. */
-    boolean startRefresh(String storeKey) {
-        return refreshing.add(storeKey);
+    // ------------------------------------------------------------------ flights
+
+    /**
+     * What callers must have in common to share an execution: the storage key (document, variables,
+     * caller, vary headers) and, on {@code SPRING}, the epochs their lookup saw.
+     */
+    static String flightKey(Lookup lookup) {
+        return lookup.epochs() == null ? lookup.storeKey() : lookup.storeKey() + lookup.epochs();
     }
 
-    /** Releases {@code storeKey} for the next refresh, whether this one stored or not. */
-    void endRefresh(String storeKey) {
-        refreshing.remove(storeKey);
+    /** Joins the execution in flight under {@code key}, or claims the right to start it. */
+    Joined join(String key, Set<String> services) {
+        Flight mine = new Flight(services);
+        Flight flight = inFlight.compute(key, (k, running) -> {
+            if (running == null) return mine;
+            running.callers.incrementAndGet();
+            return running;
+        });
+        return new Joined(flight, flight == mine);
+    }
+
+    /** Claims the one background refresh of {@code key}; null when an execution is already running. */
+    Flight claim(String key, Set<String> services) {
+        Flight mine = new Flight(services);
+        return inFlight.putIfAbsent(key, mine) == null ? mine : null;
+    }
+
+    /** One caller of {@code flight} cancelled; the last one to leave cancels the execution. */
+    void leave(String key, Flight flight) {
+        if (flight.callers.decrementAndGet() == 0) {
+            // a caller that joined in between keeps it going
+            inFlight.computeIfPresent(key, (k, f) -> f == flight && f.callers.get() == 0 ? null : f);
+            if (flight.callers.get() == 0) flight.execution.dispose();
+        }
+    }
+
+    /**
+     * Ends {@code flight} with its answer. In memory {@code store} runs unless an eviction detached
+     * the flight meanwhile, atomically with {@link #evictServices}, so nothing evicted is stored
+     * afterwards. On {@code SPRING} it always runs: the epochs make a late write invalid.
+     */
+    boolean land(String key, Flight flight, BooleanSupplier store) {
+        if (remote != null) {
+            // removed after the write, so a caller arriving meanwhile joins instead of starting over
+            try {
+                return store.getAsBoolean();
+            } finally {
+                inFlight.remove(key, flight);
+            }
+        }
+        boolean[] stored = {false};
+        inFlight.computeIfPresent(key, (k, f) -> {
+            if (f != flight) return f;
+            stored[0] = store.getAsBoolean();
+            return null;
+        });
+        return stored[0];
+    }
+
+    /** Ends a flight that has nothing to store. */
+    void drop(String key, Flight flight) {
+        inFlight.remove(key, flight);
     }
 
     /** The epochs an entry built from {@code services} depends on: the global one first, then each service's, sorted. */
@@ -504,6 +589,8 @@ class GraphQlResponseCache implements SchemaReloadListener {
     /** Drops every entry that came, in part or in whole, from one of these services. */
     void evictServices(Set<String> services) {
         if (services.isEmpty()) return;
+        // flights first: one that lands before this is in the entries below, a later one stores nothing
+        inFlight.values().removeIf(flight -> !Collections.disjoint(flight.services, services));
         if (remote != null) {
             for (String s : services) remote.bump(SERVICE_EPOCH + s);
             return;
@@ -517,6 +604,7 @@ class GraphQlResponseCache implements SchemaReloadListener {
     }
 
     void invalidateAll() {
+        inFlight.clear();
         if (remote != null) {
             remote.bump(GLOBAL_EPOCH);
             return;
@@ -531,6 +619,7 @@ class GraphQlResponseCache implements SchemaReloadListener {
      */
     @Override
     public void onSchemaReloaded() {
+        inFlight.clear();
         entries.invalidateAll();
         shapes.invalidateAll();
         log.debug("GraphQL response cache emptied after schema reload");

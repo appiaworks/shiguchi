@@ -255,13 +255,14 @@ up to about one second. See [caching.md](../guides/caching.md#where-the-caches-l
 | Caller part | principal name (or `anonymous`) and a hash of its sorted granted authorities, when `vary-by-principal` is true, any root method has `auth_scopes` or authz rules, or a custom `GatewayAuthorizer` or a `GatewayPolicy` is active; else empty |
 | Mutations | always run, then evict entries built from the services behind their root fields; opaque root evicts all |
 | Stale | within `stale-while-revalidate` past TTL the entry is served and one background refresh runs |
+| Concurrent misses | requests with the same key share one execution per instance; a response with errors or a failure is not shared, and the waiting requests run the query themselves; cancelled only when every caller has cancelled |
 
 | Header | Value |
 | --- | --- |
-| `Cache-Status` | `shiguchi; hit`, `shiguchi; hit; detail=stale`, `shiguchi; fwd=miss; stored`, `shiguchi; fwd=miss` |
+| `Cache-Status` | `shiguchi; hit`, `shiguchi; hit; detail=stale`, `shiguchi; fwd=miss; stored`, `shiguchi; fwd=miss`, `shiguchi; fwd=miss; collapsed` |
 | `Age` | seconds, on a hit |
 
-Metric: counter `shiguchi.graphql.response.cache`, tag `result=hit|stale|miss`.
+Metric: counter `shiguchi.graphql.response.cache`, tag `result=hit|stale|miss|coalesced`.
 
 ## 6. Features
 

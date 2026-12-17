@@ -25,6 +25,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,6 +44,7 @@ import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.unit.DataSize;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 class GraphQlResponseCacheInterceptorTest {
 
@@ -642,5 +646,228 @@ class GraphQlResponseCacheInterceptorTest {
         }
 
         assertThat(cache.size()).isBetween(1L, 2L);
+    }
+
+    /** Executions held open until the test answers them: one sink per call, in call order. */
+    private final List<Sinks.One<String>> pending = new CopyOnWriteArrayList<>();
+
+    private final AtomicInteger cancelledExecutions = new AtomicInteger();
+
+    private final WebGraphQlInterceptor.Chain gated = request -> {
+        executions.incrementAndGet();
+        Sinks.One<String> answer = Sinks.one();
+        pending.add(answer);
+        return answer.asMono().doOnCancel(cancelledExecutions::incrementAndGet).map(n -> named(request, n));
+    };
+
+    private static WebGraphQlResponse named(WebGraphQlRequest request, String name) {
+        return new WebGraphQlResponse(new DefaultExecutionGraphQlResponse(
+                request.toExecutionInput(),
+                ExecutionResultImpl.newExecutionResult()
+                        .data(Map.of("item", Map.of("id", "1", "name", name)))
+                        .build()));
+    }
+
+    private CompletableFuture<WebGraphQlResponse> start(WebGraphQlRequest request, String user) {
+        return interceptor
+                .intercept(request, gated)
+                .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                        new TestingAuthenticationToken(user, "n/a", "ROLE_USER")))
+                .toFuture()
+                .orTimeout(5, TimeUnit.SECONDS);
+    }
+
+    private CompletableFuture<WebGraphQlResponse> startItem(String user) {
+        return start(http(ITEM_QUERY, Map.of("id", "1")), user);
+    }
+
+    private double counted(String result) {
+        return meters.get(GraphQlResponseCache.METER)
+                .tag("result", result)
+                .counter()
+                .count();
+    }
+
+    @Test
+    @DisplayName("GIVEN a miss in flight WHEN the same query arrives again SHOULD execute once and answer both")
+    void given_miss_in_flight_when_same_query_arrives_should_execute_once() {
+        CompletableFuture<WebGraphQlResponse> first = startItem("alice");
+        CompletableFuture<WebGraphQlResponse> second = startItem("alice");
+
+        assertThat(executions).hasValue(1);
+        pending.get(0).tryEmitValue("shared");
+
+        assertThat(name(first.join())).isEqualTo("shared");
+        assertThat(name(second.join())).isEqualTo("shared");
+        assertThat(cacheStatus(first.join())).isEqualTo("shiguchi; fwd=miss; stored");
+        assertThat(cacheStatus(second.join())).isEqualTo("shiguchi; fwd=miss; collapsed");
+        assertThat(second.join()).isNotSameAs(first.join());
+        assertThat(counted("miss")).isEqualTo(1.0);
+        assertThat(counted("coalesced")).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("GIVEN a miss in flight WHEN another principal sends the same query SHOULD execute for each")
+    void given_miss_in_flight_when_other_principal_should_execute_apart() {
+        CompletableFuture<WebGraphQlResponse> alice = startItem("alice");
+        CompletableFuture<WebGraphQlResponse> bob = startItem("bob");
+
+        assertThat(executions).hasValue(2);
+        pending.get(0).tryEmitValue("alice's");
+        pending.get(1).tryEmitValue("bob's");
+
+        assertThat(name(alice.join())).isEqualTo("alice's");
+        assertThat(name(bob.join())).isEqualTo("bob's");
+    }
+
+    @Test
+    @DisplayName("GIVEN a miss in flight WHEN a vary header differs SHOULD execute for each")
+    void given_miss_in_flight_when_vary_header_differs_should_execute_apart() {
+        config.setVaryHeaders(List.of("X-Tenant"));
+        rebuild();
+
+        start(withHeader("X-Tenant", "acme"), "alice");
+        start(withHeader("X-Tenant", "globex"), "alice");
+
+        assertThat(executions).hasValue(2);
+    }
+
+    @Test
+    @DisplayName("GIVEN a collapsed query WHEN the execution answers with errors SHOULD not share or cache them")
+    void given_collapsed_query_when_execution_has_errors_should_not_share_them() {
+        WebGraphQlInterceptor.Chain errorThenData = request -> {
+            if (executions.get() > 0) return gated.next(request);
+            executions.incrementAndGet();
+            Sinks.One<String> answer = Sinks.one();
+            pending.add(answer);
+            return answer.asMono()
+                    .map(n -> new WebGraphQlResponse(new DefaultExecutionGraphQlResponse(
+                            request.toExecutionInput(),
+                            ExecutionResultImpl.newExecutionResult()
+                                    .addError(GraphqlErrorBuilder.newError()
+                                            .message(n)
+                                            .build())
+                                    .build())));
+        };
+        CompletableFuture<WebGraphQlResponse> first = interceptor
+                .intercept(http(ITEM_QUERY, Map.of("id", "1")), errorThenData)
+                .toFuture()
+                .orTimeout(5, TimeUnit.SECONDS);
+        CompletableFuture<WebGraphQlResponse> second = interceptor
+                .intercept(http(ITEM_QUERY, Map.of("id", "1")), errorThenData)
+                .toFuture()
+                .orTimeout(5, TimeUnit.SECONDS);
+
+        pending.get(0).tryEmitValue("UNAVAILABLE");
+        pending.get(1).tryEmitValue("own");
+
+        assertThat(first.join().getErrors()).hasSize(1);
+        assertThat(second.join().getErrors()).isEmpty();
+        assertThat(name(second.join())).isEqualTo("own");
+        assertThat(executions).hasValue(2);
+        assertThat(cache.size()).isZero();
+    }
+
+    @Test
+    @DisplayName("GIVEN a collapsed query WHEN the execution fails SHOULD fail only its own caller")
+    void given_collapsed_query_when_execution_fails_should_not_fail_waiters() {
+        CompletableFuture<WebGraphQlResponse> first = startItem("alice");
+        CompletableFuture<WebGraphQlResponse> second = startItem("alice");
+
+        pending.get(0).tryEmitError(new IllegalStateException("upstream down"));
+        pending.get(1).tryEmitValue("own");
+
+        assertThat(first).isCompletedExceptionally();
+        assertThat(name(second.join())).isEqualTo("own");
+        assertThat(executions).hasValue(2);
+
+        CompletableFuture<WebGraphQlResponse> third = startItem("alice");
+        pending.get(2).tryEmitValue("retried");
+        assertThat(name(third.join())).isEqualTo("retried");
+    }
+
+    @Test
+    @DisplayName("GIVEN a collapsed query WHEN the first caller cancels SHOULD still answer the other")
+    void given_collapsed_query_when_first_caller_cancels_should_answer_the_other() {
+        CompletableFuture<WebGraphQlResponse> first = startItem("alice");
+        CompletableFuture<WebGraphQlResponse> second = startItem("alice");
+
+        first.cancel(true);
+        pending.get(0).tryEmitValue("shared");
+
+        assertThat(name(second.join())).isEqualTo("shared");
+        assertThat(executions).hasValue(1);
+        assertThat(cancelledExecutions).hasValue(0);
+        assertThat(cache.size()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("GIVEN a collapsed query WHEN a waiting caller cancels SHOULD still answer the first")
+    void given_collapsed_query_when_waiter_cancels_should_answer_the_first() {
+        CompletableFuture<WebGraphQlResponse> first = startItem("alice");
+        CompletableFuture<WebGraphQlResponse> second = startItem("alice");
+
+        second.cancel(true);
+        pending.get(0).tryEmitValue("shared");
+
+        assertThat(name(first.join())).isEqualTo("shared");
+        assertThat(cancelledExecutions).hasValue(0);
+    }
+
+    @Test
+    @DisplayName("GIVEN a miss in flight WHEN every caller cancels SHOULD cancel the execution and start afresh")
+    void given_miss_in_flight_when_every_caller_cancels_should_cancel_execution() {
+        CompletableFuture<WebGraphQlResponse> first = startItem("alice");
+        CompletableFuture<WebGraphQlResponse> second = startItem("alice");
+
+        first.cancel(true);
+        second.cancel(true);
+
+        assertThat(cancelledExecutions).hasValue(1);
+        CompletableFuture<WebGraphQlResponse> third = startItem("alice");
+        pending.get(pending.size() - 1).tryEmitValue("new");
+        assertThat(name(third.join())).isEqualTo("new");
+    }
+
+    @Test
+    @DisplayName("GIVEN a miss in flight WHEN a mutation evicts its service SHOULD neither store nor join it")
+    void given_miss_in_flight_when_mutation_runs_should_not_store_or_join() {
+        CompletableFuture<WebGraphQlResponse> before = startItem("alice");
+
+        run(http("mutation { updateItem(id: \"1\", name: \"x\") { id } }", null));
+        CompletableFuture<WebGraphQlResponse> after = startItem("alice");
+
+        assertThat(pending).hasSize(2);
+        pending.get(1).tryEmitValue("after");
+        pending.get(0).tryEmitValue("before");
+
+        assertThat(name(before.join())).isEqualTo("before");
+        assertThat(cacheStatus(before.join())).isEqualTo("shiguchi; fwd=miss");
+        assertThat(name(after.join())).isEqualTo("after");
+        assertThat(name(startItem("alice").join())).isEqualTo("after");
+    }
+
+    @Test
+    @DisplayName("GIVEN a miss in flight WHEN the schema reloads SHOULD neither store nor join it")
+    void given_miss_in_flight_when_schema_reloads_should_not_store_or_join() {
+        CompletableFuture<WebGraphQlResponse> before = startItem("alice");
+
+        cache.onSchemaReloaded();
+        startItem("alice");
+
+        assertThat(pending).hasSize(2);
+        pending.get(0).tryEmitValue("before");
+        before.join();
+        assertThat(cache.size()).isZero();
+    }
+
+    @Test
+    @DisplayName("GIVEN a miss WHEN the engine runs SHOULD see the caller's security context")
+    void given_miss_when_engine_runs_should_see_security_context() {
+        WebGraphQlInterceptor.Chain whoAmI = request -> ReactiveSecurityContextHolder.getContext()
+                .map(context -> named(request, context.getAuthentication().getName()));
+
+        assertThat(name(run(whoAmI, http(ITEM_QUERY, Map.of("id", "1")), "carol")))
+                .isEqualTo("carol");
     }
 }

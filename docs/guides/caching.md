@@ -272,6 +272,16 @@ provider. With the default provider `max-entries` and `max-size` both apply (a s
 at least `max-size / max-entries`), and an entry is dropped once past its TTL and stale window. With
 `provider: SPRING` the cache manager bounds and expires the entries.
 
+**Single-flight.** While a query is running, further requests with the same key wait for that one
+execution instead of starting their own, and each gets its own response from its result. They
+skip what runs after the cache, the authorizer and policies included, as a hit does. There is no
+setting to turn this off. A response with data and no errors is shared, also one too large to
+store: when the execution fails or answers with errors, each waiter runs the query itself. A caller that
+disconnects leaves the others waiting, and the execution is cancelled once all of them have. A
+mutation detaches the queries in flight on its services, and a schema reload detaches all: later
+requests do not join them and, with the default provider, their results are not stored. Callers
+already waiting still receive them. This is per replica, under `provider: SPRING` too.
+
 **Invalidation.** A mutation always runs, then evicts every entry built from the gRPC services
 behind its root fields. A mutation whose root selection the cache cannot read (a fragment spread
 at the root) empties the cache. A schema reload empties it too. With the default provider each gateway replica
@@ -284,9 +294,10 @@ refresh runs under the caller's security context. The first caller to find the e
 triggers the refresh; the others keep getting the stale copy until the new one lands.
 
 **Observability.** Every answered query carries `Cache-Status` (RFC 9211): `shiguchi; hit`,
-`shiguchi; hit; detail=stale`, `shiguchi; fwd=miss; stored` or `shiguchi; fwd=miss`. A hit also
-carries `Age`. The counter `shiguchi.graphql.response.cache` is tagged `result` = `hit`, `stale`
-or `miss`.
+`shiguchi; hit; detail=stale`, `shiguchi; fwd=miss; stored`, `shiguchi; fwd=miss` or
+`shiguchi; fwd=miss; collapsed` (another request's execution, joined). A hit also carries `Age`.
+The counter `shiguchi.graphql.response.cache` is tagged `result` = `hit`, `stale`, `miss` or
+`coalesced`.
 
 Unlike the DataLoader cache (`data-loader.cache.<Type>`), which keeps single entities by id across
 requests (it covers every by-id loader, gRPC and REST (`rest-batch-loaders`) alike, and the
