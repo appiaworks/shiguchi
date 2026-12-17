@@ -149,7 +149,8 @@ public class PushFanoutBenchmark {
         HandlerStrategies strategies = HandlerStrategies.withDefaults();
         MockServerWebExchange exchange = MockServerWebExchange.from(
                 MockServerHttpRequest.get("/push?topic=" + TOPIC).build());
-        exchange.getResponse().setWriteHandler(body -> body.doOnNext(this::consume).then());
+        exchange.getResponse()
+                .setWriteHandler(body -> body.doOnNext(this::consume).then());
         ServerResponse.Context context = new ServerResponse.Context() {
             @Override
             public List<HttpMessageWriter<?>> messageWriters() {
