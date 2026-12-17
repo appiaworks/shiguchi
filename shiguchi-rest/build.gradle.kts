@@ -33,6 +33,7 @@ dependencies {
         exclude("org.springframework.boot", "spring-boot-starter-jackson")
     }
     testImplementation("ch.qos.logback:logback-classic")
+    testImplementation("io.micrometer:context-propagation")
     testImplementation("org.yaml:snakeyaml")
     testImplementation("org.springframework.boot:spring-boot-starter-data-redis-reactive")
     // Runs a real Redis for RedisRateLimiterScriptTest: the token-bucket Lua script is the one

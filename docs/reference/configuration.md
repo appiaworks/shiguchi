@@ -135,7 +135,7 @@ spring:
 | `shiguchi.headers.permissions-policy` | device APIs off | `Permissions-Policy`; empty disables the header |
 | `shiguchi.headers.strict-transport-security` | `""` (off) | `Strict-Transport-Security`, sent only on HTTPS. Off because an ingress usually owns it and a wrong `max-age` outlives the mistake |
 | `shiguchi.headers.custom` | `{}` | Extra headers sent verbatim on the browser surfaces |
-| `shiguchi.request-id.enabled` | `true` | Give every request an id, in the Reactor context and SLF4J MDC (`requestId`), echoed to the caller |
+| `shiguchi.request-id.enabled` | `true` | Give every request an id, in the Reactor context and the access log, echoed to the caller. SLF4J MDC (`requestId`) holds it only while handling starts; see [Request id](../operations/observability.md#request-id) |
 | `shiguchi.request-id.header` | `X-Request-Id` | Header the id is read from and echoed in |
 | `shiguchi.request-id.trust-inbound` | `true` | Reuse the caller's id. Turn off on an internet-facing gateway: the id reaches the logs. A caller-supplied id is always trimmed to 128 printable characters |
 | `shiguchi.request-id.include-in-response` | `true` | Send the id back on the response |

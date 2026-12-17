@@ -287,20 +287,32 @@ configuration (it propagates like any other SLF4J logger).
 ## Request id
 
 Every request carries an id: the caller's `X-Request-Id` when they sent one, so a trace that
-started at an ingress keeps its identity, else a fresh UUID. It goes three places — the Reactor
-context, SLF4J's MDC under `requestId`, and back to the caller on the response — and it is
-already forwarded to backends as `x-request-id` (see `client.forward-tracing-headers`).
+started at an ingress keeps its identity, else a fresh UUID. It goes into the Reactor context and
+the access log (`requestId` in `JSON`, `reqId=` in `COMMON`), back to the caller on the response,
+and to backends as `x-request-id` (see `client.forward-tracing-headers`).
 
-Print it in every line by adding it to the log pattern:
+SLF4J's MDC holds it under `requestId` only on the thread that starts handling the request, while
+it starts. A log line written later, for example from a backend callback, has no id there: MDC is
+thread-local, and one thread serves many requests at once.
+
+To have the id on log lines from every thread, register an accessor once at startup (with
+`io.micrometer:context-propagation` on the classpath) and turn on automatic context propagation:
+
+```java
+ContextRegistry.getInstance().registerThreadLocalAccessor("requestId",
+        () -> MDC.get("requestId"),
+        id -> MDC.put("requestId", id),
+        () -> MDC.remove("requestId"));
+```
 
 ```yaml
+spring:
+  reactor:
+    context-propagation: auto   # restores thread-locals on every operator; it costs throughput
 logging:
   pattern:
     level: "%5p [%X{requestId:-}]"
 ```
-
-Now an error in a gateway log and the line the caller quotes from their own failure share one id.
-The access log carries it as `requestId` whether or not the caller supplied one.
 
 On an internet-facing gateway set `shiguchi.request-id.trust-inbound: false`. The id reaches
 the logs, so a caller who chooses it can make unrelated requests look alike. A caller-supplied id
