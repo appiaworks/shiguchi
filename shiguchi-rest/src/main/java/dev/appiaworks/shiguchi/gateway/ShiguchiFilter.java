@@ -1884,7 +1884,14 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .lookupMethod(first.fullServiceName(), first.methodName())
                 .orElseThrow(() -> new IllegalStateException("merge source method not found: " + first.label()));
 
-        return requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
+        try {
+            return requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
+        } catch (tools.jackson.core.JacksonException e) {
+            throw io.grpc.Status.INVALID_ARGUMENT
+                    .withDescription("Request body: " + e.getMessage())
+                    .withCause(e)
+                    .asRuntimeException();
+        }
     }
 
     private byte[] renderMergedPage(MergeDispatcher.MergePage page, ServiceEndpointContext ctx) throws Exception {

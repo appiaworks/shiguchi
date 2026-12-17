@@ -83,6 +83,9 @@ each message of a server stream; gRPC-Web gets the same status and `ErrorInfo` i
 A stream that goes over the cap after it has started ends with that error in-band (see
 [Errors in the middle of a stream](#errors-in-the-middle-of-a-stream)).
 
+A request body that isn't well-formed JSON, or isn't a JSON object where the message needs one,
+answers 400 `INVALID_ARGUMENT` with a message starting `Request body: `. The backend is not called.
+
 ## Default error body
 
 ```json

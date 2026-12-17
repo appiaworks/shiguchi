@@ -200,8 +200,7 @@ public class ReactiveGrpcDispatcher {
 
             // Body is parsed once into a Map; path/query params overlay it, and the serde
             // consumes the Map directly — no JSON re-serialization + re-parse round trip.
-            requestMap =
-                    requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
+            requestMap = requestMap(md, route, pathVars, queryParams, body);
             request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
             if (validationHook != null) {
                 validationHook.validate(request, md);
@@ -320,8 +319,7 @@ public class ReactiveGrpcDispatcher {
                     streamingResponses(ctx.getChannel(), rawMethod, callOptions(grpcMetadata), requestWire), tier0, md);
         }
 
-        Map<String, Object> requestMap =
-                requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
+        Map<String, Object> requestMap = requestMap(md, route, pathVars, queryParams, body);
         DynamicMessage request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
         if (validationHook != null) {
             validationHook.validate(request, md);
@@ -360,8 +358,7 @@ public class ReactiveGrpcDispatcher {
             md = ctx.lookupMethod(route.getFullServiceName(), route.getMethodName())
                     .orElseThrow();
             sd = ctx.getServiceByFqn().get(route.getFullServiceName());
-            Map<String, Object> requestMap =
-                    requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
+            Map<String, Object> requestMap = requestMap(md, route, pathVars, queryParams, body);
             request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
             if (validationHook != null) {
                 validationHook.validate(request, md);
@@ -848,6 +845,27 @@ public class ReactiveGrpcDispatcher {
                 }
             });
         });
+    }
+
+    /**
+     * The request fields of a REST call. A body that is not the JSON the route takes is the
+     * caller's mistake: {@code INVALID_ARGUMENT} (400), not the parser's exception (500).
+     */
+    private Map<String, Object> requestMap(
+            MethodDescriptor md,
+            RouteDefinition route,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams,
+            String body)
+            throws Exception {
+        try {
+            return requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
+        } catch (tools.jackson.core.JacksonException e) {
+            throw io.grpc.Status.INVALID_ARGUMENT
+                    .withDescription("Request body: " + e.getMessage())
+                    .withCause(e)
+                    .asRuntimeException();
+        }
     }
 
     private static MethodDescriptor lookup(RouteDefinition route, ServiceEndpointContext ctx) {
