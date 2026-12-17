@@ -37,6 +37,13 @@ public class ScgRouteRegistrar implements SmartInitializingSingleton {
     /** SCG's per-route response timeout metadata key ({@code RouteMetadataUtils.RESPONSE_TIMEOUT_ATTR}). */
     static final String RESPONSE_TIMEOUT_ATTR = "response-timeout";
 
+    /**
+     * Metadata key on every route written here. It promises that the route's predicates are a
+     * {@code Path} predicate ANDed with others, so a path that does not match rules the route out;
+     * {@link PathFirstRoutePredicateHandlerMapping} relies on that.
+     */
+    static final String PATH_FIRST_METADATA = "shiguchi.path-first";
+
     private final RouteDefinitionWriter routeDefinitionWriter;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
 
@@ -127,12 +134,14 @@ public class ScgRouteRegistrar implements SmartInitializingSingleton {
         // under a path-prefix strips that prefix so the backend sees the path its own document
         // declares.
         scgRoute.setFilters(passthroughFilters(route, ctx));
+        java.util.Map<String, Object> metadata = new java.util.HashMap<>();
+        metadata.put(PATH_FIRST_METADATA, true);
         // Passthrough routes get the resolved HTTP timeout as SCG's per-route response timeout (ms).
         // gRPC routes are answered by ShiguchiFilter itself and carry none.
         if (route.isPassthrough() && route.getUpstreamTimeout() != null) {
-            scgRoute.setMetadata(java.util.Map.of(
-                    RESPONSE_TIMEOUT_ATTR, route.getUpstreamTimeout().toMillis()));
+            metadata.put(RESPONSE_TIMEOUT_ATTR, route.getUpstreamTimeout().toMillis());
         }
+        scgRoute.setMetadata(metadata);
 
         routeDefinitionWriter
                 .save(Mono.just(scgRoute))
