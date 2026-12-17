@@ -84,7 +84,7 @@ reflection-served `bench.Orders` on a socket, `POST /bench.Orders/Get` with `{"i
 | `grpc_hop` — the backend call alone, plain channel, blocking | 116 |
 | `grpc_hop_gatewayChannel` — the same call over the channel the gateway built (its interceptors and settings) | 119 |
 | `gateway_post` — the gateway end to end | 432 |
-| `gateway_post`, `lean` profile (observations, SCG metrics and Reactor context propagation off) | 408 |
+| `gateway_post`, `lean` profile (observations and SCG metrics off; Reactor context propagation `limited`, the default) | 408 |
 
 So the gateway's own share of a request is ≈200 µs on this machine, next to ≈1.5 µs of serde
 and ≈3 µs of request encoding. It was ≈250 µs before this series: Spring Security's default

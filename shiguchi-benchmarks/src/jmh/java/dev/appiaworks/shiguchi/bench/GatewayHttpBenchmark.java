@@ -92,7 +92,7 @@ public class GatewayHttpBenchmark {
 
     /**
      * {@code default}: the gateway as it boots. {@code lean}: observations and the gateway
-     * framework's metrics off, Reactor's automatic context propagation off — what those cost.
+     * framework's metrics off, Reactor context propagation {@code limited} (the default) — what those cost.
      */
     /**
      * Not in the default list, passed with {@code -p profile=...}: {@code no-security}
@@ -189,7 +189,7 @@ public class GatewayHttpBenchmark {
                 "shiguchi.services[1].host=localhost",
                 "shiguchi.services[1].port=" + backend.getPort()));
         if ("lean".equals(profile)) {
-            // Observations and the gateway framework's metrics off, Reactor context propagation off.
+            // Observations and the gateway framework's metrics off; context propagation stays limited, the default.
             properties.addAll(java.util.List.of(
                     "management.observations.enable.spring.security=false",
                     "management.observations.enable.http.server.requests=false",
