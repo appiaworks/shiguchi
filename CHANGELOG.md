@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Cursus WebSocket: control frames (`pong`, `published`, `subscribed`, errors) queued without limit for a client that wrote but did not read. A connection with more than 1024 plus `connection.max-subscriptions` of them unread is now closed with 1008.
+- Cursus `store: MEMORY`: topic histories were never removed and lapsed session cursors never swept, so memory grew with the number of topics seen. A sweep now runs once a minute, applies the history ttl to idle topics, forgets the emptied ones and drops lapsed cursors. A client resuming on a forgotten topic is still told of the gap (exactly for the last 10 000 forgotten topics, conservatively beyond). If you declare `MemoryPushStore` as your own bean, add `initMethod = "start"` to get the sweep.
 
 ## [1.1.0] - 2026-12-13
 

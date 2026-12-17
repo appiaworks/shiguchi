@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.cursus;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -8,6 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -15,17 +19,104 @@ import reactor.core.publisher.Mono;
  * Ids from one process-wide counter, history in a bounded deque per topic. Ids are 19-digit
  * zero-padded decimals, so they compare as strings as well as numbers; the counter starts from the
  * clock so a restarted instance's ids stay above the previous run's for clients that resume.
+ *
+ * <p>{@link #start} runs a sweep once a minute: it applies the history ttl to idle topics, forgets
+ * topics with nothing left and drops lapsed session cursors. The last trimmed id of a forgotten
+ * topic is remembered, so a client resuming below it is still told of the gap.
  */
-public final class MemoryPushStore implements PushStore {
+public final class MemoryPushStore implements PushStore, AutoCloseable {
+
+    private static final Logger log = LoggerFactory.getLogger(MemoryPushStore.class);
+    private static final Duration SWEEP_INTERVAL = Duration.ofMinutes(1);
+    /** Forgotten topics whose trimmed id is kept exactly; older ones share one watermark. */
+    private static final int SWEPT_TOPICS = 10_000;
 
     private final AtomicLong sequence = new AtomicLong(System.currentTimeMillis() * 1_000_000L);
     private final ConcurrentHashMap<Topic, History> histories = new ConcurrentHashMap<>();
+    private final Clock clock;
+    private final Duration sweepInterval;
+    private final Map<Topic, Long> swept;
+    /** The highest trimmed id of the topics dropped from {@link #swept}; -1 while none was. */
+    private volatile long sweptFloor = -1;
+
+    private Disposable sweeper;
+
+    public MemoryPushStore() {
+        this(Clock.systemUTC());
+    }
+
+    MemoryPushStore(Clock clock) {
+        this(clock, SWEEP_INTERVAL, SWEPT_TOPICS);
+    }
+
+    MemoryPushStore(Clock clock, Duration sweepInterval, int sweptTopics) {
+        this.clock = clock;
+        this.sweepInterval = sweepInterval;
+        this.swept = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>() {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Topic, Long> eldest) {
+                if (size() <= sweptTopics) return false;
+                sweptFloor = Math.max(sweptFloor, eldest.getValue());
+                return true;
+            }
+        });
+    }
+
+    /** Starts the periodic sweep; {@link #close} stops it. */
+    public synchronized void start() {
+        if (sweeper != null) return;
+        sweeper = Flux.interval(sweepInterval).onBackpressureDrop().subscribe(tick -> {
+            try {
+                sweep();
+            } catch (RuntimeException e) {
+                log.warn("push memory store sweep failed", e);
+            }
+        });
+    }
+
+    @Override
+    public synchronized void close() {
+        if (sweeper != null) sweeper.dispose();
+        sweeper = null;
+    }
+
+    synchronized boolean running() {
+        return sweeper != null;
+    }
+
+    /** Applies the history ttl to every topic, forgets the emptied ones and drops lapsed cursors. */
+    void sweep() {
+        for (Topic topic : histories.keySet()) {
+            histories.computeIfPresent(topic, (t, history) -> {
+                if (!history.expire(clock.instant())) return history;
+                long trimmed = history.trimmed();
+                if (trimmed >= 0) swept.merge(t, trimmed, Math::max);
+                return null;
+            });
+        }
+        sweepSessions();
+    }
+
+    /** What a topic without a history has lost: its own trimmed id, else the shared watermark; -1 for none. */
+    private long sweptThrough(Topic topic) {
+        Long id = swept.get(topic);
+        return id == null ? sweptFloor : id;
+    }
+
+    int topicCount() {
+        return histories.size();
+    }
 
     @Override
     public Mono<PushEvent> append(PushEvent event, int historySize, Duration historyTtl) {
         PushEvent stored = event.withId(formatId(sequence.incrementAndGet()));
         if (historySize > 0) {
-            histories.computeIfAbsent(event.topic(), t -> new History()).add(stored, historySize, historyTtl);
+            // Under compute, so a concurrent sweep cannot drop the history between lookup and add.
+            histories.compute(event.topic(), (t, current) -> {
+                History history = current == null ? new History(sweptThrough(t)) : current;
+                history.add(stored, historySize, historyTtl, clock.instant());
+                return history;
+            });
         }
         return Mono.just(stored);
     }
@@ -39,10 +130,17 @@ public final class MemoryPushStore implements PushStore {
     public Mono<PushEvent> appendWithId(PushEvent event, long id, int historySize, Duration historyTtl) {
         PushEvent stored = event.withId(formatId(id));
         if (historySize <= 0) return Mono.just(stored);
-        boolean added = histories
-                .computeIfAbsent(event.topic(), t -> new History())
-                .addIfAfter(stored, id, historySize, historyTtl);
-        return added
+        boolean[] added = {false};
+        histories.compute(event.topic(), (t, current) -> {
+            if (current == null) {
+                Long gone = swept.get(t);
+                if (gone != null && id <= gone) return null;
+            }
+            History history = current == null ? new History(sweptThrough(t)) : current;
+            added[0] = history.addIfAfter(stored, id, historySize, historyTtl, clock.instant());
+            return history;
+        });
+        return added[0]
                 ? Mono.just(stored)
                 : Mono.error(PushException.conflict(
                         "event id " + id + " is not above the newest id kept on " + event.topic()));
@@ -66,7 +164,7 @@ public final class MemoryPushStore implements PushStore {
     @Override
     public Mono<String> trimmedThrough(Topic topic) {
         History history = histories.get(topic);
-        String id = history == null ? null : history.trimmedThrough();
+        String id = history == null ? formatted(sweptThrough(topic)) : history.trimmedThrough();
         return id == null ? Mono.empty() : Mono.just(id);
     }
 
@@ -93,7 +191,8 @@ public final class MemoryPushStore implements PushStore {
     @Override
     public Mono<String> headId(Topic topic) {
         History history = histories.get(topic);
-        String head = history == null ? null : history.last();
+        // A forgotten topic's head is where it ended: a session starting there has missed nothing.
+        String head = history == null ? formatted(sweptThrough(topic)) : history.last();
         return head == null ? Mono.empty() : Mono.just(head);
     }
 
@@ -531,6 +630,10 @@ public final class MemoryPushStore implements PushStore {
         return String.format("%019d", sequence);
     }
 
+    private static String formatted(long id) {
+        return id < 0 ? null : formatId(id);
+    }
+
     static long parseId(String id) {
         try {
             return Long.parseLong(id);
@@ -541,12 +644,28 @@ public final class MemoryPushStore implements PushStore {
 
     private static final class History {
         private final ArrayDeque<PushEvent> events = new ArrayDeque<>();
-        private long trimmedThrough = -1;
+        private long trimmedThrough;
+        private Duration ttl;
 
-        synchronized void add(PushEvent event, int size, Duration ttl) {
+        History(long trimmedThrough) {
+            this.trimmedThrough = trimmedThrough;
+        }
+
+        synchronized void add(PushEvent event, int size, Duration ttl, Instant now) {
+            this.ttl = ttl;
             events.addLast(event);
             while (events.size() > size) trimmed(events.pollFirst());
-            evictExpired(ttl);
+            evictExpired(now);
+        }
+
+        /** Applies the ttl of the last append; true when nothing is left. */
+        synchronized boolean expire(Instant now) {
+            evictExpired(now);
+            return events.isEmpty();
+        }
+
+        synchronized long trimmed() {
+            return trimmedThrough;
         }
 
         /** The highest id the size trim or the expiry took out (a redaction does not count); null when none. */
@@ -558,10 +677,10 @@ public final class MemoryPushStore implements PushStore {
             trimmedThrough = Math.max(trimmedThrough, parseId(removed.id()));
         }
 
-        synchronized boolean addIfAfter(PushEvent event, long id, int size, Duration ttl) {
+        synchronized boolean addIfAfter(PushEvent event, long id, int size, Duration ttl, Instant now) {
             PushEvent last = events.peekLast();
             if (last != null && parseId(last.id()) >= id) return false;
-            add(event, size, ttl);
+            add(event, size, ttl, now);
             return true;
         }
 
@@ -593,9 +712,9 @@ public final class MemoryPushStore implements PushStore {
             return events.removeIf(e -> e.id().equals(id));
         }
 
-        private void evictExpired(Duration ttl) {
+        private void evictExpired(Instant now) {
             if (ttl == null || ttl.isZero() || ttl.isNegative()) return;
-            Instant cutoff = Instant.now().minus(ttl);
+            Instant cutoff = now.minus(ttl);
             while (!events.isEmpty() && events.peekFirst().time().isBefore(cutoff)) trimmed(events.pollFirst());
         }
     }

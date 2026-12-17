@@ -52,7 +52,7 @@ public class PushConfiguration {
         return new MemoryPushBroker();
     }
 
-    @Bean
+    @Bean(initMethod = "start", destroyMethod = "close")
     @ConditionalOnMissingBean(PushStore.class)
     @ConditionalOnProperty(prefix = "shiguchi.cursus", name = "store", havingValue = "MEMORY", matchIfMissing = true)
     public PushStore pushMemoryStore() {

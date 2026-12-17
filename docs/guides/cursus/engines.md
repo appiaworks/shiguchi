@@ -7,6 +7,10 @@ Part of the [cursus guide](index.md).
 The in-memory engine is per instance: a subscriber on instance A does not see an event published
 through instance B, and history is lost on restart. Fine for one instance and for tests.
 
+Once a minute the store applies `history-ttl` to idle topics, forgets those with nothing left and
+drops lapsed session cursors. A client resuming below what a forgotten topic had trimmed still gets
+`reset` with `history_gap`. A `MemoryPushStore` you declare yourself needs `initMethod = "start"`.
+
 The Redis engine shares both across instances:
 
 ```yaml
