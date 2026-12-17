@@ -193,7 +193,7 @@ public class PushStoreBenchmark {
         @Benchmark
         public Object resume() {
             return subscriptions
-                    .open("bench", null, List.of("bench:session"), null, null, "s1")
+                    .open("sse", null, List.of("bench:session"), null, null, "s1")
                     .take(backlog)
                     .blockLast(Duration.ofSeconds(10));
         }
