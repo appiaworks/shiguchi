@@ -230,4 +230,36 @@ class GatewayAccessLogFilterTest {
 
         assertThat(onlyLine()).contains("principal=-").matches(".* \\d+ms .*");
     }
+
+    @Test
+    @DisplayName("GIVEN a quote in the User-Agent WHEN logged as COMMON SHOULD keep it inside the ua field")
+    void given_quoteInUserAgent_when_common_should_escapeIt() {
+        MockServerWebExchange exchange =
+                exchange(MockServerHttpRequest.get("/v1/items").header("User-Agent", "evil\" reqId=forged \\"));
+
+        filter(AccessLogConfig.Format.COMMON)
+                .filter(exchange, chain(HttpStatus.OK, GatewayAccessLogFilter.ROUTE_ATTR, "demo.Svc/Get"))
+                .block();
+
+        assertThat(onlyLine()).contains("ua=\"evil\\\" reqId=forged \\\\\" reqId=");
+    }
+
+    @Test
+    @DisplayName("GIVEN a principal name with a line break WHEN logged as COMMON SHOULD stay one line")
+    void given_lineBreakInPrincipal_when_common_should_stayOneLine() {
+        MockServerWebExchange exchange = exchange(MockServerHttpRequest.get("/v1/items"));
+
+        filter(AccessLogConfig.Format.COMMON)
+                .filter(
+                        exchange,
+                        chain(
+                                HttpStatus.OK,
+                                GatewayAccessLogFilter.ROUTE_ATTR,
+                                "demo.Svc/Get",
+                                GatewayAccessLogFilter.PRINCIPAL_ATTR,
+                                "bob\r\nforged line"))
+                .block();
+
+        assertThat(onlyLine()).doesNotContain("\r", "\n").contains("principal=bob\\u000d\\u000aforged line ");
+    }
 }

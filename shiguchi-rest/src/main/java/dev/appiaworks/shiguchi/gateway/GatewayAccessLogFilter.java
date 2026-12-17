@@ -126,7 +126,7 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
         } else {
             accessLog.info(
                     "{} {} {}{} route={} status={} grpc={} {}ms principal={} ua=\"{}\" reqId={} proto={}",
-                    remoteIp,
+                    printable(remoteIp),
                     method,
                     path,
                     query != null ? "?" + query : "",
@@ -134,9 +134,9 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
                     status,
                     grpcStatus,
                     durationMs,
-                    principal,
-                    userAgent,
-                    requestId,
+                    printable(principal),
+                    quoted(userAgent),
+                    printable(requestId),
                     protocol);
         }
     }
@@ -157,6 +157,24 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
     private static String header(ServerHttpRequest request, String name) {
         String value = request.getHeaders().getFirst(name);
         return value != null ? value : "-";
+    }
+
+    /** Control characters and line separators written out, so a value cannot start a new log line. */
+    private static String printable(String s) {
+        StringBuilder sb = null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean control = Character.isISOControl(c) || c == 0x2028 || c == 0x2029;
+            if (control && sb == null) sb = new StringBuilder(s.length() + 16).append(s, 0, i);
+            if (control) sb.append(String.format("\\u%04x", (int) c));
+            else if (sb != null) sb.append(c);
+        }
+        return sb == null ? s : sb.toString();
+    }
+
+    /** {@link #printable} for a value the line wraps in quotes, which it therefore cannot close. */
+    private static String quoted(String s) {
+        return printable(s.replace("\\", "\\\\").replace("\"", "\\\""));
     }
 
     /** Minimal JSON string escaping — quotes, backslashes, and control characters. */
