@@ -267,7 +267,8 @@ caller still skips the authorizer and policies until the entry expires. A respon
 errors is returned and forgotten.
 
 **Bounds.** An entry's size is the approximate length of its `data` and `extensions` as JSON; the
-heap it takes is larger. A response over `max-entry-size` is returned and not stored, under either
+heap it takes is larger. A value of a type the gateway does not produce (your own object in
+`extensions` or behind a JSON scalar) counts as 16, whatever it holds. A response over `max-entry-size` is returned and not stored, under either
 provider. With the default provider `max-entries` and `max-size` both apply (a small entry counts as
 at least `max-size / max-entries`), and an entry is dropped once past its TTL and stale window. With
 `provider: SPRING` the cache manager bounds and expires the entries.
