@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Streamed responses no longer restore the thread-local context for every item. Server streams
+  over REST, gRPC-Web and GraphQL and `google.api.HttpBody` downloads run their per-item step in
+  `map`, so it costs less when Micrometer context propagation is on the classpath.
 - Faster route lookup with many REST routes: the gateway replaces Spring Cloud Gateway's `RoutePredicateHandlerMapping` bean with a subclass that tests the path of its own routes before building their predicate chain. Routes are matched in the same order with the same results, lookup still grows with the number of routes, and a handler mapping you define yourself is kept. The gateway's route definitions now carry the metadata key `shiguchi.path-first`.
 - **Behaviour change: unary gRPC calls now have a 30 s deadline by default.** `shiguchi.client.default-deadline` was `0` (disabled); a unary call that runs longer than 30 s now fails with `DEADLINE_EXCEEDED` (HTTP 504), including the ones push hooks make. If you have slower methods, set a longer `services[].deadline`, raise the default, or set `0` to get the old behaviour. A caller's `grpc-timeout` cannot extend it. Server streams, SSE, gRPC-Web streams, push `GRPC_STREAM` sources and the gRPC proxy are not affected. Client-streaming uploads and the `REST_DOWNSTREAM` timeout (`client.http-timeout`) change only if you set `default-deadline` yourself.
 

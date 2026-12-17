@@ -24,6 +24,7 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferFactory;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.MonoSink;
@@ -346,11 +347,13 @@ public class ReactiveGrpcDispatcher {
         try {
             StreamingTier0 tier0 = streamingTier0(route, ctx, pathVars, queryParams, body, grpcMetadata);
             if (tier0 != null) {
-                return tier0.wire().handle((wire, sink) -> {
+                // map, not handle, on every per-item stage of a stream: with context propagation on
+                // the classpath, handle restores the thread locals around each call.
+                return tier0.wire().map(wire -> {
                     try {
-                        sink.next(transcodeOrFallback(tier0.program(), wire, tier0.md(), ctx));
+                        return transcodeOrFallback(tier0.program(), wire, tier0.md(), ctx);
                     } catch (Exception e) {
-                        sink.error(e);
+                        throw Exceptions.propagate(e);
                     }
                 });
             }
@@ -379,12 +382,12 @@ public class ReactiveGrpcDispatcher {
                 io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING,
                 serdeSelector.tier1ResponseInstance(md.getOutputType(), ctx));
         return streamingResponses(ctx.getChannel(), grpcMethod, callOpts, request)
-                .handle((value, sink) -> {
+                .map(value -> {
                     try {
-                        sink.next(serdeSelector.serializeToBytes(
-                                value, finalMd.getOutputType(), ctx, ctx.getTypeRegistry()));
+                        return serdeSelector.serializeToBytes(
+                                value, finalMd.getOutputType(), ctx, ctx.getTypeRegistry());
                     } catch (Exception e) {
-                        sink.error(e);
+                        throw Exceptions.propagate(e);
                     }
                 });
     }
@@ -427,7 +430,7 @@ public class ReactiveGrpcDispatcher {
                     });
         }
         var printOptions = ctx.getPrintOptions();
-        return tier0.wire().handle((wire, sink) -> {
+        return tier0.wire().map(wire -> {
             DataBuffer buffer =
                     buffers.allocateBuffer(prefix.length + suffix.length + Math.max(sizeHint, wire.length * 3));
             try {
@@ -440,10 +443,10 @@ public class ReactiveGrpcDispatcher {
                             parsed, tier0.md().getOutputType(), ctx, ctx.getTypeRegistry()));
                 }
                 buffer.write(suffix);
-                sink.next(buffer);
+                return buffer;
             } catch (Exception e) {
                 org.springframework.core.io.buffer.DataBufferUtils.release(buffer);
-                sink.error(e);
+                throw Exceptions.propagate(e);
             }
         });
     }
@@ -1065,11 +1068,11 @@ public class ReactiveGrpcDispatcher {
 
         final MethodDescriptor finalMd = md;
         return streamingResponses(ctx.getChannel(), grpcMethod, callOptions(grpcMetadata), request)
-                .handle((value, sink) -> {
+                .map(value -> {
                     try {
-                        sink.next(serdeSelector.serialize(value, finalMd.getOutputType(), ctx, ctx.getTypeRegistry()));
+                        return serdeSelector.serialize(value, finalMd.getOutputType(), ctx, ctx.getTypeRegistry());
                     } catch (Exception e) {
-                        sink.error(e);
+                        throw Exceptions.propagate(e);
                     }
                 });
     }
@@ -1218,12 +1221,11 @@ public class ReactiveGrpcDispatcher {
 
         final MethodDescriptor finalMd = md;
         return streamingResponses(ctx.getChannel(), grpcMethod, callOptions(grpcMetadata), request)
-                .handle((value, sink) -> {
+                .map(value -> {
                     try {
-                        sink.next(
-                                serdeSelector.serializeToMapProjected(value, finalMd.getOutputType(), ctx, projection));
+                        return serdeSelector.serializeToMapProjected(value, finalMd.getOutputType(), ctx, projection);
                     } catch (Exception e) {
-                        sink.error(e);
+                        throw Exceptions.propagate(e);
                     }
                 });
     }

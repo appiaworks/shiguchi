@@ -1060,13 +1060,9 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .map(message -> HttpBodySupport.payload(message, null).data())
                 // The cap counts the download as written: over it before the first chunk is a 502,
                 // after it the transfer is aborted like any other mid-download failure.
-                .handle((byte[] data, reactor.core.publisher.SynchronousSink<byte[]> sink) -> {
-                    long total = written.addAndGet(data.length);
-                    if (total > maxResponseBody) {
-                        sink.error(responseTooLarge(-1));
-                    } else {
-                        sink.next(data);
-                    }
+                .map(data -> {
+                    if (written.addAndGet(data.length) > maxResponseBody) throw responseTooLarge(-1);
+                    return data;
                 })
                 .map(factory::wrap)
                 .doOnComplete(() -> exchange.getAttributes().put(GatewayAccessLogFilter.GRPC_STATUS_ATTR, "OK"));
@@ -1958,15 +1954,14 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                         suffix,
                         STREAM_ITEM_SIZE_HINT)
                 .transform(source -> sessionBound(source, end))
-                .handle((DataBuffer frame, reactor.core.publisher.SynchronousSink<DataBuffer> sink) -> {
+                .map(frame -> {
                     // The cap is per message on a stream (see above): the JSON plus its newline.
                     long size = frame.readableByteCount() - framing + 1L;
                     if (size > maxResponseBody) {
                         DataBufferUtils.release(frame);
-                        sink.error(responseTooLarge(size));
-                    } else {
-                        sink.next(frame);
+                        throw responseTooLarge(size);
                     }
+                    return frame;
                 });
         if (sse) {
             // A keepalive counts as the first item below: once one is out the 200 is committed and
