@@ -10,12 +10,15 @@ import io.grpc.MethodDescriptor;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import org.openjdk.jmh.annotations.AuxCounters;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -26,6 +29,7 @@ import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
 import org.springframework.graphql.server.WebGraphQlInterceptor;
 import org.springframework.graphql.server.WebGraphQlRequest;
@@ -40,6 +44,10 @@ import reactor.core.publisher.Mono;
  * the interceptor, storing a list response of {@code items} objects, and the eviction a mutation
  * runs over {@code entries} entries of other services. The engine is a stub that answers at once,
  * so a miss measures the cache's own work.
+ *
+ * <p>{@code concurrentMiss} is the exception: {@value #CALLERS} threads ask for the same new key
+ * while the stub takes a millisecond. Its time is mostly that millisecond; what it shows is {@code
+ * executions} against {@code queries}, the share of queries that reached the engine.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MICROSECONDS)
@@ -47,6 +55,8 @@ import reactor.core.publisher.Mono;
 @Measurement(iterations = 5, time = 3)
 @Fork(1)
 public class GraphQlResponseCacheBenchmark {
+
+    private static final int CALLERS = 8;
 
     private static final String QUERY = "query Item($id: String!) { item(id: $id) { id name } }";
 
@@ -151,6 +161,48 @@ public class GraphQlResponseCacheBenchmark {
                 cache.store(cache.lookup("key-" + i, plan).block(), result, plan);
             }
         }
+    }
+
+    /** One interceptor for all callers; consecutive tickets share a key. */
+    @State(Scope.Benchmark)
+    public static class Shared {
+        private final AtomicLong tickets = new AtomicLong();
+        private GraphQlResponseCacheInterceptor interceptor;
+        private ExecutionResult result;
+
+        @Setup
+        public void setUp() {
+            interceptor = new GraphQlResponseCacheInterceptor(cache(2000));
+            result = list(10);
+        }
+    }
+
+    /** One caller's engine stub and its counts, reported summed over the callers. */
+    @AuxCounters(AuxCounters.Type.EVENTS)
+    @State(Scope.Thread)
+    public static class Caller {
+        public long queries;
+        public long executions;
+
+        private WebGraphQlInterceptor.Chain chain;
+
+        @Setup
+        public void setUp(Shared shared) {
+            chain = request -> {
+                executions++;
+                return Mono.delay(Duration.ofMillis(1))
+                        .map(tick -> new WebGraphQlResponse(
+                                new DefaultExecutionGraphQlResponse(request.toExecutionInput(), shared.result)));
+            };
+        }
+    }
+
+    @Benchmark
+    @Threads(CALLERS)
+    public WebGraphQlResponse concurrentMiss(Shared shared, Caller caller) {
+        caller.queries++;
+        String key = "shared-" + shared.tickets.getAndIncrement() / CALLERS;
+        return shared.interceptor.intercept(request(key), caller.chain).block();
     }
 
     @Benchmark
