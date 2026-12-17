@@ -1,6 +1,8 @@
 package dev.appiaworks.shiguchi.graphql;
 
 import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Entry;
+import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Flight;
+import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Joined;
 import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Lookup;
 import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Outcome;
 import dev.appiaworks.shiguchi.graphql.GraphQlResponseCache.Plan;
@@ -30,7 +32,12 @@ import reactor.util.context.ContextView;
  * without touching the engine, an expired one within {@code stale-while-revalidate} is returned
  * while one refresh runs in the background, anything else runs and is stored when it has data
  * and no errors. A mutation always runs, then evicts every entry built from the services behind
- * its root fields. Subscriptions and requests over WebSocket pass through untouched.
+ * its root fields.
+ *
+ * <p>Identical misses that overlap share one execution: the first caller's response is returned as
+ * is, the others get their own response around the same result. Only a result with data and no
+ * errors is shared; after anything else each waiting caller runs the request itself.
+ * Subscriptions and requests over WebSocket pass through untouched.
  *
  * <p>Every answered request carries {@code Cache-Status} (RFC 9211) and, on a hit, {@code Age}.
  */
@@ -82,15 +89,75 @@ class GraphQlResponseCacheInterceptor implements WebGraphQlInterceptor {
                     refresh(request, chain, plan, lookup, view);
                     return Mono.just(serve(request, entry, now, Outcome.STALE));
                 }
-                return chain.next(request).map(response -> {
-                    cache.record(Outcome.MISS);
-                    boolean stored = store(lookup, plan, response);
-                    response.getResponseHeaders()
-                            .set(CACHE_STATUS, stored ? "shiguchi; fwd=miss; stored" : "shiguchi; fwd=miss");
-                    return response;
-                });
+                return miss(request, chain, plan, lookup, view);
             });
         }));
+    }
+
+    /** Runs the query, or waits for the identical one already running. */
+    private Mono<WebGraphQlResponse> miss(
+            WebGraphQlRequest request, Chain chain, Plan plan, Lookup lookup, ContextView view) {
+        return Mono.defer(() -> {
+            String key = GraphQlResponseCache.flightKey(lookup);
+            Joined joined = cache.join(key, plan.services());
+            Flight flight = joined.flight();
+            if (joined.lead()) {
+                execute(key, flight, request, chain, plan, lookup, view);
+            }
+            // suppressCancel: one caller going away must not cancel the future the others wait on
+            Mono<WebGraphQlResponse> answer =
+                    Mono.fromFuture(flight.answer, true).doOnCancel(() -> cache.leave(key, flight));
+            if (joined.lead()) {
+                return answer.map(response -> missed(response, flight.stored));
+            }
+            return answer.filter(GraphQlResponseCacheInterceptor::cacheable)
+                    // the other caller's failure is not this one's
+                    .onErrorResume(error -> Mono.empty())
+                    .map(response -> collapsed(request, response))
+                    .switchIfEmpty(Mono.defer(() -> chain.next(request).map(own -> missed(own, false))));
+        });
+    }
+
+    /**
+     * Starts the execution of {@code flight} on its own subscription, under the Reactor context
+     * (security included) of the caller that started it, and stores what it answers.
+     */
+    private void execute(
+            String key,
+            Flight flight,
+            WebGraphQlRequest request,
+            Chain chain,
+            Plan plan,
+            Lookup lookup,
+            ContextView view) {
+        flight.execution.update(Mono.defer(() -> chain.next(request))
+                .doOnNext(response -> flight.stored = cache.land(key, flight, () -> store(lookup, plan, response)))
+                .contextWrite(c -> c.putAll(view))
+                .subscribe(
+                        flight.answer::complete,
+                        error -> {
+                            log.debug("GraphQL response cache execution failed: {}", error.toString());
+                            cache.drop(key, flight);
+                            flight.answer.completeExceptionally(error);
+                        },
+                        () -> {
+                            cache.drop(key, flight);
+                            flight.answer.complete(null);
+                        }));
+    }
+
+    private WebGraphQlResponse missed(WebGraphQlResponse response, boolean stored) {
+        cache.record(Outcome.MISS);
+        response.getResponseHeaders().set(CACHE_STATUS, stored ? "shiguchi; fwd=miss; stored" : "shiguchi; fwd=miss");
+        return response;
+    }
+
+    private WebGraphQlResponse collapsed(WebGraphQlRequest request, WebGraphQlResponse shared) {
+        cache.record(Outcome.COALESCED);
+        WebGraphQlResponse response = new WebGraphQlResponse(
+                new DefaultExecutionGraphQlResponse(request.toExecutionInput(), shared.getExecutionResult()));
+        response.getResponseHeaders().set(CACHE_STATUS, "shiguchi; fwd=miss; collapsed");
+        return response;
     }
 
     private void evictAfter(Plan plan) {
@@ -130,12 +197,13 @@ class GraphQlResponseCacheInterceptor implements WebGraphQlInterceptor {
         return response;
     }
 
-    /** Stores a response with data and no errors; anything else is never cached. */
+    /** Data and no errors; anything else is neither cached nor shared. */
+    private static boolean cacheable(WebGraphQlResponse response) {
+        return response.isValid() && response.getErrors().isEmpty();
+    }
+
     private boolean store(Lookup lookup, Plan plan, WebGraphQlResponse response) {
-        if (!response.isValid() || !response.getErrors().isEmpty()) {
-            return false;
-        }
-        return cache.store(lookup, response.getExecutionResult(), plan);
+        return cacheable(response) && cache.store(lookup, response.getExecutionResult(), plan);
     }
 
     /**
@@ -144,15 +212,10 @@ class GraphQlResponseCacheInterceptor implements WebGraphQlInterceptor {
      * concurrent callers keep being served the stale copy until it lands.
      */
     private void refresh(WebGraphQlRequest request, Chain chain, Plan plan, Lookup lookup, ContextView view) {
-        String key = lookup.storeKey();
-        if (!cache.startRefresh(key)) {
-            return;
+        String key = GraphQlResponseCache.flightKey(lookup);
+        Flight flight = cache.claim(key, plan.services());
+        if (flight != null) {
+            execute(key, flight, request, chain, plan, lookup, view);
         }
-        chain.next(request)
-                .contextWrite(c -> c.putAll(view))
-                .doFinally(signal -> cache.endRefresh(key))
-                .subscribe(
-                        response -> store(lookup, plan, response),
-                        error -> log.debug("GraphQL response cache refresh failed: {}", error.toString()));
     }
 }

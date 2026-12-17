@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `map`, so it costs less when Micrometer context propagation is on the classpath.
 - Faster route lookup with many REST routes: the gateway replaces Spring Cloud Gateway's `RoutePredicateHandlerMapping` bean with a subclass that tests the path of its own routes before building their predicate chain. Routes are matched in the same order with the same results, lookup still grows with the number of routes, and a handler mapping you define yourself is kept. The gateway's route definitions now carry the metadata key `shiguchi.path-first`.
 - **Behaviour change: unary gRPC calls now have a 30 s deadline by default.** `shiguchi.client.default-deadline` was `0` (disabled); a unary call that runs longer than 30 s now fails with `DEADLINE_EXCEEDED` (HTTP 504), including the ones push hooks make. If you have slower methods, set a longer `services[].deadline`, raise the default, or set `0` to get the old behaviour. A caller's `grpc-timeout` cannot extend it. Server streams, SSE, gRPC-Web streams, push `GRPC_STREAM` sources and the gRPC proxy are not affected. Client-streaming uploads and the `REST_DOWNSTREAM` timeout (`client.http-timeout`) change only if you set `default-deadline` yourself.
+- gRPC proxy: messages are forwarded as raw bytes instead of being parsed and serialized again. A
+  payload that is not valid protobuf is no longer rejected by the proxy; it reaches the other side
+  unchanged and is rejected there.
+||||||| 386f02e5
+- Cursus: recording a delivery or drop no longer takes one instance-wide lock or builds key strings; the per-event counts are kept in a concurrent map.
+- Cursus SSE and WebSocket: a live event is encoded once per instance and the bytes are shared by its subscribers, instead of once per subscriber. Frames on the wire are unchanged. Replayed events and consumer group deliveries are still encoded per connection.
+- GraphQL push subscriptions: a live event is decoded once per subscription field and the envelope is shared by its subscribers, instead of once per subscriber. Responses are unchanged. The envelope a subscription fetcher returns is now read-only.
+- **The GraphQL response cache is bounded by size:** new `shiguchi.graphql.response-cache.max-size` (default `64MB`) and `max-entry-size` (default `1MB`), measured as the approximate JSON size of a response. A response over `max-entry-size`, stored before, is now returned and not cached (both providers). With the default provider an entry is also dropped once past its TTL and stale window instead of staying until the `max-entries` bound evicts it.
+- **Identical concurrent GraphQL queries share one execution:** with the response cache on, requests that miss on a key already being executed wait for that execution and answer `Cache-Status: shiguchi; fwd=miss; collapsed` (counter tag `result=coalesced`) instead of calling the backends again. Waiting requests skip the authorizer and policies, as hits do. Errors and failures are not shared.
 
 ### Fixed
 
@@ -37,38 +46,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A value of the wrong type in a request body, path variable or query parameter (`{"count":"abc"}` for an integer) answered HTTP 500; it now answers 400 `INVALID_ARGUMENT`, merge routes included. The upload line error no longer names Java classes.
 - A unary gRPC call kept running on the backend after its HTTP caller disconnected or cancelled; the gateway now cancels it. A call shared by coalesced requests (response cache) keeps running for the callers that remain.
 ||||||| 386f02e5
-### Fixed
-
 - gRPC proxy: flow control now reaches the other side of the call. The proxy requests the next
   message only when the receiving side is ready for it, so a slow caller slows down the backend (and
   a slow backend the caller). Before, the proxy read as fast as the sender could send and buffered
   what the receiver had not taken, without limit.
 - gRPC proxy: cached method definitions are keyed by the service context itself instead of its
   identity hash code, which two contexts can share.
-
-### Changed
-
-- gRPC proxy: messages are forwarded as raw bytes instead of being parsed and serialized again. A
-  payload that is not valid protobuf is no longer rejected by the proxy; it reaches the other side
-  unchanged and is rejected there.
-||||||| 386f02e5
-- Cursus: recording a delivery or drop no longer takes one instance-wide lock or builds key strings; the per-event counts are kept in a concurrent map.
-- Cursus SSE and WebSocket: a live event is encoded once per instance and the bytes are shared by its subscribers, instead of once per subscriber. Frames on the wire are unchanged. Replayed events and consumer group deliveries are still encoded per connection.
-- GraphQL push subscriptions: a live event is decoded once per subscription field and the envelope is shared by its subscribers, instead of once per subscriber. Responses are unchanged. The envelope a subscription fetcher returns is now read-only.
-
-### Fixed
-
 - Cursus WebSocket: control frames (`pong`, `published`, `subscribed`, errors) queued without limit for a client that wrote but did not read. A connection with more than 1024 plus `connection.max-subscriptions` of them unread is now closed with 1008.
 - Cursus `store: MEMORY`: topic histories were never removed and lapsed session cursors never swept, so memory grew with the number of topics seen. A sweep now runs once a minute, applies the history ttl to idle topics, forgets the emptied ones and drops lapsed cursors. A client resuming on a forgotten topic is still told of the gap (exactly for the last 10 000 forgotten topics, conservatively beyond). If you declare `MemoryPushStore` as your own bean, add `initMethod = "start"` to get the sweep.
 - Cursus delivery log: records waiting for a store slower than the deliveries queued without limit. The queue now holds at most 10 000, besides up to 32 batches of 500 handed to the writer; the excess is dropped, logged and counted (`shiguchi.cursus.delivery.log.dropped`, `PushDeliveries.droppedRecords()`).
 - Cursus delivery log: a store that stalled while deliveries trickled in ended the batch writer (`Could not emit buffer due to lack of requests`), after which nothing more was logged until restart.
 ||||||| 386f02e5
-### Fixed
-
 - **Pooled buffers were leaked when a slow SSE client disconnected.** With keepalives on, the
   frames already written for the client were dropped without being released, and the cancellation
   could read further ahead on the backend stream while doing so.
 - **Descriptors of a replaced schema are released:** caches keyed by message descriptor kept every earlier schema version of a reloaded service in memory. The gateway's call marshallers and compiled-class registry, and `protobuf-java-extras`' mapping caches, now hold them weakly and let them go once the old context is gone. The compiled programs and serializers of `ProtoJson`, `WireJsonTranscoder` and `JsonWireTranscoder` refer back to their descriptors, so they are held softly: unused ones are reclaimed when the heap needs the room, not at the next collection.
+||||||| 386f02e5
+- With the default provider, the GraphQL response cache could store a query result that was in flight while a mutation evicted its service (or a schema reload emptied the cache), and serve it until its TTL ran out. Such a result is now returned to the callers already waiting and not stored.
 
 ## [1.1.0] - 2026-12-13
 
