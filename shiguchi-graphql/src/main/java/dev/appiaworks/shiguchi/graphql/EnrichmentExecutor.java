@@ -166,9 +166,9 @@ final class EnrichmentExecutor {
             Map<String, Object> src = raw.get(i);
             Map<String, Object> m;
             if (node.includes() == null) {
-                m = new LinkedHashMap<>(src);
+                m = new OwnedMap(src);
             } else {
-                m = new LinkedHashMap<>((node.includes().size() + joins.size()) * 4 / 3 + 1);
+                m = new OwnedMap((node.includes().size() + joins.size()) * 4 / 3 + 1);
                 for (String f : node.includes()) m.put(f, src.get(f));
             }
             for (JoinResult j : joins) m.put(j.join.name(), j.valueFor(i));
@@ -194,7 +194,7 @@ final class EnrichmentExecutor {
             Object k = keys[i];
             if (k == null) return join.many() || join.idList() ? List.of() : null;
             if (k instanceof List<?> ids) {
-                List<Object> list = new ArrayList<>(ids.size());
+                List<Object> list = new OwnedList(ids.size());
                 for (Object id : ids) {
                     if (failed.contains(id)) return null;
                     Object v = values.get(id);
@@ -325,7 +325,7 @@ final class EnrichmentExecutor {
                     childOwners.add(o);
                     childKey.add(e.getKey());
                 }
-                result.values.put(e.getKey(), new ArrayList<>());
+                result.values.put(e.getKey(), new OwnedList(((List<?>) e.getValue()).size()));
             } else if (e.getValue() != null) {
                 children.add((Map<String, Object>) e.getValue());
                 childOwners.add(o);
@@ -341,7 +341,35 @@ final class EnrichmentExecutor {
         });
     }
 
-    /** Immutable copies all the way down; a value shared by several items stays one shared copy. */
+    /**
+     * A map this executor created and nobody else holds: {@link #freeze} wraps it instead of copying it.
+     * Never hand one to a loader or a caller unwrapped.
+     */
+    private static final class OwnedMap extends LinkedHashMap<String, Object> {
+        private static final long serialVersionUID = 1L;
+
+        OwnedMap(int capacity) {
+            super(capacity);
+        }
+
+        OwnedMap(Map<String, Object> source) {
+            super(source);
+        }
+    }
+
+    /** The list counterpart of {@link OwnedMap}. */
+    private static final class OwnedList extends ArrayList<Object> {
+        private static final long serialVersionUID = 1L;
+
+        OwnedList(int capacity) {
+            super(capacity);
+        }
+    }
+
+    /**
+     * Immutable all the way down; a value shared by several items stays one shared instance. The
+     * executor's own containers are frozen in place, anything a caller or loader supplied is copied.
+     */
     private static List<Map<String, Object>> freezeAll(List<Map<String, Object>> items) {
         Map<Object, Object> done = new IdentityHashMap<>();
         List<Map<String, Object>> out = new ArrayList<>(items.size());
@@ -358,7 +386,13 @@ final class EnrichmentExecutor {
         Object seen = done.get(v);
         if (seen != null) return seen;
         Object frozen;
-        if (v instanceof Map<?, ?> m) {
+        if (v instanceof OwnedMap owned) {
+            for (Map.Entry<String, Object> e : owned.entrySet()) e.setValue(freeze(e.getValue(), done));
+            frozen = Collections.unmodifiableMap(owned);
+        } else if (v instanceof OwnedList owned) {
+            owned.replaceAll(o -> freeze(o, done));
+            frozen = Collections.unmodifiableList(owned);
+        } else if (v instanceof Map<?, ?> m) {
             Map<String, Object> c = new LinkedHashMap<>(m.size() * 4 / 3 + 1);
             for (Map.Entry<?, ?> e : m.entrySet()) c.put((String) e.getKey(), freeze(e.getValue(), done));
             frozen = Collections.unmodifiableMap(c);
