@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Helm: `jvm.maxDirectMemorySize` sets `-XX:MaxDirectMemorySize`. Empty by default.
+- Access log settings, all off by default: `shiguchi.access-log.redact-query-params` masks the named query parameters, `structured-fields` attaches the fields as SLF4J key-values so structured log formats write them one by one, and `connection-details` adds `peerAddress` (when the remote IP came from `X-Forwarded-For`) and `aborted`. The observability guide now covers structured and asynchronous log output.
+
 ### Changed
 
+- Refusing a request for its size, media type or gRPC-Web framing no longer fills an exception stack trace.
+- WARN lines that every request can trigger are now limited to 10 a minute per source: rate limiter and
+  authorization policy failures, merge source failures, GraphQL upstream errors, federation representations,
+  proto validation violations and BFF session lookups. Lines over the limit go to DEBUG, and the next WARN
+  says how many were suppressed. Count errors from metrics, not from these lines.
 - A `text/csv` response reuses the column layout built for its message type and options
   instead of walking the descriptor again for every response.
 - Streamed responses no longer restore the thread-local context for every item. Server streams
@@ -19,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GraphQL federation: a `__typename` with no `@key` is logged with control characters escaped and cut to 128
+  characters; a client could forge log lines with it.
+- A `COMMON` access log line could be broken or forged by a caller: a quote in `User-Agent` ended the `ua` field early, and control characters in the principal name were written as they were. Quotes and backslashes in `ua` are now escaped with `\`, and control characters are written as `\uXXXX`.
+- The request id in SLF4J's MDC could be missing or belong to another request: it stayed on the thread that started a request and was removed on the thread that finished it. It is now set only while handling starts, on that thread. Log lines written from backend callbacks have no id instead of a wrong one; `docs/operations/observability.md` shows how to have it everywhere.
 - A malformed JSON request body on a unary, merge or server-streaming route answered HTTP 500 with an `ERROR` stack trace; it now answers 400 `INVALID_ARGUMENT` (`Request body: ...`).
 - A value of the wrong type in a request body, path variable or query parameter (`{"count":"abc"}` for an integer) answered HTTP 500; it now answers 400 `INVALID_ARGUMENT`, merge routes included. The upload line error no longer names Java classes.
 - A unary gRPC call kept running on the backend after its HTTP caller disconnected or cancelled; the gateway now cancels it. A call shared by coalesced requests (response cache) keeps running for the callers that remain.

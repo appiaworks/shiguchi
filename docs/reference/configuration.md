@@ -135,7 +135,7 @@ spring:
 | `shiguchi.headers.permissions-policy` | device APIs off | `Permissions-Policy`; empty disables the header |
 | `shiguchi.headers.strict-transport-security` | `""` (off) | `Strict-Transport-Security`, sent only on HTTPS. Off because an ingress usually owns it and a wrong `max-age` outlives the mistake |
 | `shiguchi.headers.custom` | `{}` | Extra headers sent verbatim on the browser surfaces |
-| `shiguchi.request-id.enabled` | `true` | Give every request an id, in the Reactor context and SLF4J MDC (`requestId`), echoed to the caller |
+| `shiguchi.request-id.enabled` | `true` | Give every request an id, in the Reactor context and the access log, echoed to the caller. SLF4J MDC (`requestId`) holds it only while handling starts; see [Request id](../operations/observability.md#request-id) |
 | `shiguchi.request-id.header` | `X-Request-Id` | Header the id is read from and echoed in |
 | `shiguchi.request-id.trust-inbound` | `true` | Reuse the caller's id. Turn off on an internet-facing gateway: the id reaches the logs. A caller-supplied id is always trimmed to 128 printable characters |
 | `shiguchi.request-id.include-in-response` | `true` | Send the id back on the response |
@@ -236,6 +236,9 @@ spring:
 | `shiguchi.rest.csv.formula-guard` | `true` | Prefix a CSV string cell that starts with `=`, `+`, `-`, `@`, tab or CR with `'` so spreadsheets do not run it as a formula |
 | `shiguchi.access-log.enabled` | `false` | Per-request access log on logger `dev.appiaworks.shiguchi.access` (remote IP, method, path, route, HTTP + gRPC status, duration, principal, user agent) |
 | `shiguchi.access-log.format` | `COMMON` | `COMMON` text line or `JSON` object per line ([observability.md](../operations/observability.md)) |
+| `shiguchi.access-log.redact-query-params` | `[]` | Query parameters whose values are logged as `***`; names match ignoring case |
+| `shiguchi.access-log.structured-fields` | `false` | Also attach the fields as SLF4J key-values, for structured log formats |
+| `shiguchi.access-log.connection-details` | `false` | Add `peerAddress` (when the remote IP came from `X-Forwarded-For`) and `aborted` |
 | `shiguchi.cors.enabled` | `false` | CORS for the browser surfaces, processed inside the security chain |
 | `shiguchi.cors.allowed-origins` | `[]` | Origins allowed to call the browser surfaces |
 | `shiguchi.cors.allowed-methods` / `allowed-headers` | `GET,POST,OPTIONS` / `*` | Preflight response values |

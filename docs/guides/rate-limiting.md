@@ -114,7 +114,7 @@ spring:
 ```
 
 One round trip to Redis per limited request. `fail-open: true` (default) lets a request
-through when Redis cannot be reached and logs a warning; `fail-open: false` refuses with 429
+through when Redis cannot be reached and logs a warning ([limited](../operations/observability.md#repeated-warnings) to 10 a minute); `fail-open: false` refuses with 429
 instead. Keys expire on their own once a caller has been quiet long enough to have a full
 bucket again, so a stopped gateway leaves nothing behind. Both limiters serve every gateway
 version the same way, so mixing versions behind one Redis is fine.

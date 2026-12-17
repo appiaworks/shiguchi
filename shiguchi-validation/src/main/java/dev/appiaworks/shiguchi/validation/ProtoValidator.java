@@ -7,6 +7,7 @@ import build.buf.protovalidate.exceptions.ValidationException;
 import com.google.protobuf.Any;
 import com.google.protobuf.Message;
 import com.google.rpc.BadRequest;
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.protobuf.StatusProto;
@@ -26,6 +27,7 @@ import org.slf4j.LoggerFactory;
 public class ProtoValidator {
 
     private static final Logger log = LoggerFactory.getLogger(ProtoValidator.class);
+    private final LogThrottle warnings = new LogThrottle();
 
     private final Validator validator;
     private final boolean logViolations;
@@ -55,7 +57,7 @@ public class ProtoValidator {
         if (!result.isSuccess()) {
             String description = formatViolations(result.getViolations());
             if (logViolations) {
-                log.warn("Proto validation failed: {}", description);
+                warnings.warn(log, "Proto validation failed: {}", description);
             }
             throw invalidArgument(description, result.getViolations());
         }

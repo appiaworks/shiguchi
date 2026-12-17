@@ -15,38 +15,25 @@ import reactor.core.publisher.Mono;
 import reactor.util.context.Context;
 
 /**
- * Gives every request an id, and makes it reachable from anywhere that logs
- * ({@code shiguchi.request-id.*}).
+ * Gives every request an id ({@code shiguchi.request-id.*}).
  *
- * <p>The id is the caller's {@code X-Request-Id} when they sent one — so a trace that started at
- * an ingress or another service keeps its identity — or a fresh UUID when they did not. It goes
- * three places: the Reactor context, the response headers so the caller can quote it in a bug
- * report, and SLF4J's {@link MDC} so a log pattern can print it without every log statement
- * passing it along.
+ * <p>The caller's {@code X-Request-Id} when they sent one, otherwise a fresh UUID. It goes into
+ * the Reactor context, onto the exchange, onto the response so the caller can quote it, and into
+ * the access log.
  *
- * <p>The MDC part is the awkward one on a reactive stack. MDC is thread-local and a reactive
- * request hops threads, so the value is not simply set once: it is written from the Reactor
- * context each time a signal is handled, through {@code contextWrite} plus a per-signal hook,
- * and cleared afterwards so it never leaks onto a pooled thread that goes on to serve someone
- * else. That is why the id lives in the Reactor context as the source of truth, with MDC as a
- * convenience for the logging framework.
+ * <p>SLF4J's {@link MDC} holds it under {@code requestId} only while the rest of the chain is being
+ * subscribed to, on the subscribing thread. A line logged there carries it. A line logged later,
+ * from a backend callback, has no id rather than another request's: MDC is thread-local, and an
+ * event-loop thread serves many requests at once. To have the id on every thread, register a
+ * {@code ThreadLocalAccessor} for it and set {@code spring.reactor.context-propagation=auto}
+ * (see docs/operations/observability.md).
  *
- * <p>Ordered before everything else so an id exists for the whole exchange, including anything the
- * rate limiter or the security chain rejects.
+ * <p>Runs first ({@link Ordered#HIGHEST_PRECEDENCE}) so everything downstream sees the same id. On
+ * an internet-facing gateway set {@code trust-inbound: false} to ignore what the caller sent; a
+ * supplied id is trimmed to 128 printable characters either way.
  */
 @Component
 @ConditionalOnProperty(prefix = "shiguchi.request-id", name = "enabled", havingValue = "true", matchIfMissing = true)
-/**
- * Gives every request an id, and makes it reachable from everywhere it is useful.
- *
- * <p>The caller's {@code X-Request-Id} when they sent one, otherwise a fresh UUID. It goes into
- * the Reactor context, into SLF4J's MDC under {@code requestId} so a log pattern can print it
- * without threading it through every call, and onto the response so the caller can quote it.
- *
- * <p>Runs first ({@link Ordered#HIGHEST_PRECEDENCE}) so everything downstream — the access log
- * included — sees the same id. On an internet-facing gateway set {@code trust-inbound: false} to
- * ignore what the caller sent; a supplied id is trimmed to 128 printable characters either way.
- */
 @Order(RequestIdFilter.ORDER)
 public class RequestIdFilter implements WebFilter {
 
@@ -78,18 +65,24 @@ public class RequestIdFilter implements WebFilter {
             exchange.getResponse().getHeaders().set(headerName, requestId);
         }
 
-        // MDC is thread-local and this stack changes threads, so the value is put in place on the
-        // thread that is about to run the rest of the chain, and taken out again when that work
-        // finishes — otherwise it would leak onto a pooled thread that later serves someone else.
-        //
-        // Mono.fromRunnable(...).then(...) rather than an operator on the result: an operator
-        // added after chain.filter runs *outside* the chain, so it would set MDC only once the
-        // handler had already logged. The handler is the reader, so the value has to be there
-        // before it runs.
-        return Mono.fromRunnable(() -> MDC.put(REQUEST_ID_KEY, requestId))
-                .then(Mono.defer(() -> chain.filter(exchange)))
-                .contextWrite(Context.of(REQUEST_ID_KEY, requestId))
-                .doFinally(ignored -> MDC.remove(REQUEST_ID_KEY));
+        Mono<Void> next = Mono.defer(() -> chain.filter(exchange));
+        // Scoped to the subscribe call and undone on the same thread: a doFinally would run on
+        // whichever thread completes the request, leaving the id behind here and removing some
+        // other request's id there.
+        return Mono.<Void>from(subscriber -> {
+                    String previous = MDC.get(REQUEST_ID_KEY);
+                    MDC.put(REQUEST_ID_KEY, requestId);
+                    try {
+                        next.subscribe(subscriber);
+                    } finally {
+                        if (previous == null) {
+                            MDC.remove(REQUEST_ID_KEY);
+                        } else {
+                            MDC.put(REQUEST_ID_KEY, previous);
+                        }
+                    }
+                })
+                .contextWrite(Context.of(REQUEST_ID_KEY, requestId));
     }
 
     /**

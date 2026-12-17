@@ -3,6 +3,7 @@ package dev.appiaworks.shiguchi.bff;
 import dev.appiaworks.shiguchi.bff.session.BffSession;
 import dev.appiaworks.shiguchi.bff.session.BffSessionKeys;
 import dev.appiaworks.shiguchi.bff.session.BffSessionStore;
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import dev.appiaworks.shiguchi.security.CookieAuthenticated;
 import java.time.Clock;
 import java.time.Duration;
@@ -30,6 +31,7 @@ import reactor.core.publisher.Mono;
 final class DefaultBffSessionAuthenticator implements BffSessionAuthenticator {
 
     private static final Logger log = LoggerFactory.getLogger(DefaultBffSessionAuthenticator.class);
+    private final LogThrottle warnings = new LogThrottle();
 
     private static final int DECODED_CACHE_CAP = 10_000;
 
@@ -85,7 +87,7 @@ final class DefaultBffSessionAuthenticator implements BffSessionAuthenticator {
                 .flatMap(found -> found.isEmpty() ? expire(exchange, key, false) : check(exchange, found.get()))
                 .onErrorResume(e -> {
                     if (e instanceof BffSessionUnavailableException) return Mono.error(e);
-                    log.warn("Session lookup failed, treating the request as anonymous: {}", e.toString());
+                    warnings.warn(log, "Session lookup failed, treating the request as anonymous: {}", e.toString());
                     return Mono.empty();
                 });
     }

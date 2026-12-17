@@ -271,6 +271,23 @@ ingestion:
  "protocol":"rest"}
 ```
 
+Three settings are off by default:
+
+```yaml
+shiguchi:
+  access-log:
+    redact-query-params: [access_token, ticket]   # values are written as ***
+    structured-fields: true                       # one field each under a structured format
+    connection-details: true                      # peerAddress and aborted
+```
+
+The query string is logged as sent. If callers put credentials in it, list those parameter names.
+The remote IP comes from `X-Forwarded-For` whoever sent the header, so trust it only behind a proxy
+that overwrites it; `connection-details` also records the socket peer (`peerAddress`, `peer=` in
+`COMMON`) and marks requests cancelled before the response completed (`aborted`). A cancelled
+request with no response status logs `status` `0`. The access log has no trace id, byte counts or
+upstream address, and durations are whole milliseconds.
+
 The log wraps the whole pipeline — it runs before Spring Security, rate limiting and gRPC-Web
 — so the duration covers all of it. Logged:
 
@@ -287,20 +304,32 @@ configuration (it propagates like any other SLF4J logger).
 ## Request id
 
 Every request carries an id: the caller's `X-Request-Id` when they sent one, so a trace that
-started at an ingress keeps its identity, else a fresh UUID. It goes three places — the Reactor
-context, SLF4J's MDC under `requestId`, and back to the caller on the response — and it is
-already forwarded to backends as `x-request-id` (see `client.forward-tracing-headers`).
+started at an ingress keeps its identity, else a fresh UUID. It goes into the Reactor context and
+the access log (`requestId` in `JSON`, `reqId=` in `COMMON`), back to the caller on the response,
+and to backends as `x-request-id` (see `client.forward-tracing-headers`).
 
-Print it in every line by adding it to the log pattern:
+SLF4J's MDC holds it under `requestId` only on the thread that starts handling the request, while
+it starts. A log line written later, for example from a backend callback, has no id there: MDC is
+thread-local, and one thread serves many requests at once.
+
+To have the id on log lines from every thread, register an accessor once at startup (with
+`io.micrometer:context-propagation` on the classpath) and turn on automatic context propagation:
+
+```java
+ContextRegistry.getInstance().registerThreadLocalAccessor("requestId",
+        () -> MDC.get("requestId"),
+        id -> MDC.put("requestId", id),
+        () -> MDC.remove("requestId"));
+```
 
 ```yaml
+spring:
+  reactor:
+    context-propagation: auto   # restores thread-locals on every operator; it costs throughput
 logging:
   pattern:
     level: "%5p [%X{requestId:-}]"
 ```
-
-Now an error in a gateway log and the line the caller quotes from their own failure share one id.
-The access log carries it as `requestId` whether or not the caller supplied one.
 
 On an internet-facing gateway set `shiguchi.request-id.trust-inbound: false`. The id reaches
 the logs, so a caller who chooses it can make unrelated requests look alike. A caller-supplied id
@@ -318,7 +347,61 @@ logging.level.dev.appiaworks.shiguchi.gateway.GrpcLoggingInterceptor: TRACE  # +
 `DEBUG` on `dev.appiaworks.shiguchi.rest.ReactiveGrpcDispatcher` additionally logs each dispatch
 with the request map (useful when diagnosing transcoding issues).
 
-> TRACE logs full message bodies — never enable it in production with sensitive payloads.
+> `DEBUG` is not safe for sensitive payloads either. On the dispatcher and on
+> `dev.appiaworks.shiguchi.graphql.DynamicGraphQlDataFetcher` it logs request maps and response
+> JSON, and `TRACE` on the interceptor logs full message bodies. Do not enable any of them in
+> production.
+
+The gateway does not log each failed request: a `502`, `503` or `504` answer leaves no line of its
+own. Enable the [access log](#access-log), or watch the request metrics.
+
+### Structured and asynchronous output
+
+The gateway ships no logging configuration, so Spring Boot's defaults apply: plain text, written
+to the console on the calling thread.
+
+For one JSON document per event, turn on Boot's structured logging:
+
+```yaml
+logging:
+  structured:
+    format:
+      console: ecs   # or logstash, gelf
+```
+
+The access log line is then the event's `message`. Set `shiguchi.access-log.structured-fields: true`
+to have its fields next to it as well.
+
+If a slow console holds up request threads, wrap the appender in `AsyncAppender` in your own
+`logback-spring.xml`. With `neverBlock` it drops events instead of waiting when its queue is full,
+which includes access log lines:
+
+```xml
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+    <appender name="ASYNC" class="ch.qos.logback.classic.AsyncAppender">
+        <appender-ref ref="CONSOLE"/>
+        <neverBlock>true</neverBlock>
+        <queueSize>8192</queueSize>
+    </appender>
+    <root level="INFO">
+        <appender-ref ref="ASYNC"/>
+    </root>
+</configuration>
+```
+
+For structured output with this file, include
+`org/springframework/boot/logging/logback/structured-console-appender.xml` in place of
+`console-appender.xml`.
+
+### Repeated warnings
+
+A WARN that any request can trigger is logged at most 10 times a minute for each source: rate limiter and
+authorization policy failures, merge source failures, GraphQL upstream errors, federation representations, proto
+validation violations and BFF session lookups. Lines over the limit are logged at DEBUG, and the first WARN of a
+later minute is preceded by `Suppressed N earlier warnings from this source`. To see every line, set the logger of the class to
+`DEBUG`. Do not alert on the number of these lines.
 
 ## Health and readiness
 

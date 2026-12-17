@@ -2,6 +2,7 @@ package dev.appiaworks.shiguchi.rest;
 
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import dev.appiaworks.shiguchi.merge.HeapMerge;
 import dev.appiaworks.shiguchi.merge.MergeCursor;
 import dev.appiaworks.shiguchi.merge.MergeCursorCodec;
@@ -54,6 +55,7 @@ import reactor.core.publisher.Mono;
 public class MergeDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(MergeDispatcher.class);
+    private final LogThrottle warnings = new LogThrottle();
 
     /** Fallback page size when the caller does not ask for one. */
     private static final int DEFAULT_PAGE_SIZE = 50;
@@ -165,7 +167,8 @@ public class MergeDispatcher {
                             return Flux.error(e);
                         }
                         if (spec.failurePolicy() == MergeSpec.FailurePolicy.BEST_EFFORT) {
-                            log.warn(
+                            warnings.warn(
+                                    log,
                                     "[merge] source {} failed, continuing without it: {}",
                                     source.label(),
                                     e.toString());
