@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.cursus.redis;
 
+import dev.appiaworks.shiguchi.cursus.PushBroker;
 import dev.appiaworks.shiguchi.cursus.PushEvent;
 import dev.appiaworks.shiguchi.cursus.PushEventCodec;
 import dev.appiaworks.shiguchi.cursus.PushException;
@@ -120,6 +121,36 @@ public final class RedisPushStore implements PushStore {
 
     private static final RedisScript<String> APPEND_WITH_ID_SCRIPT =
             new DefaultRedisScript<>(APPEND_WITH_ID, String.class);
+
+    /*
+     * The append scripts that also publish, as PushEventCodec.encode would have written the event.
+     * The last three ARGV are the channel and the envelope around the id and the payload; the payload
+     * itself is the first field's value, so it is not sent twice. A rejected id returns before PUBLISH.
+     */
+    private static final String APPEND_PUBLISH_BODY = """
+            local n = #ARGV
+            local id = redis.call('XADD', KEYS[1], '*', unpack(ARGV, 3, n - 3))
+            settle(KEYS[1], KEYS[2], id)
+            redis.call('PUBLISH', ARGV[n - 2], '{"id":"' .. id .. ARGV[n - 1] .. ARGV[4] .. ARGV[n])
+            return id
+            """;
+    private static final RedisScript<String> APPEND_PUBLISH_SCRIPT =
+            new DefaultRedisScript<>(TRIM_LIB + APPEND_PUBLISH_BODY, String.class);
+    private static final RedisScript<String> APPEND_AGE_PUBLISH_SCRIPT =
+            new DefaultRedisScript<>(TRIM_LIB_AGE + APPEND_PUBLISH_BODY, String.class);
+    private static final RedisScript<String> APPEND_WITH_ID_PUBLISH_SCRIPT =
+            new DefaultRedisScript<>(TRIM_LIB + """
+                    local n = #ARGV
+                    local ok, id = pcall(redis.call, 'XADD', KEYS[1], ARGV[3], unpack(ARGV, 4, n - 3))
+                    if not ok then
+                      local msg = type(id) == 'table' and id.err or tostring(id)
+                      if string.find(msg, 'equal or smaller', 1, true) then return false end
+                      error(id)
+                    end
+                    settle(KEYS[1], KEYS[2], id)
+                    redis.call('PUBLISH', ARGV[n - 2], '{"id":"' .. id .. ARGV[n - 1] .. ARGV[5] .. ARGV[n])
+                    return id
+                    """, String.class);
     /** Redis Cluster: the original single-key append (approximate trim, no watermark key: it would need the stream's slot). */
     private static final String APPEND_CLUSTER = """
             local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*', unpack(ARGV, 3))
@@ -427,19 +458,20 @@ public final class RedisPushStore implements PushStore {
         if (historySize <= 0) {
             return Mono.just(event.withId(System.currentTimeMillis() + "-" + localSequence.incrementAndGet()));
         }
-        List<String> args = new ArrayList<>();
-        args.add(Integer.toString(historySize));
-        args.add(Long.toString(historyTtl == null ? 0 : Math.max(0, historyTtl.toSeconds())));
-        PushEventCodec.toFields(event).forEach((k, v) -> {
-            args.add(k);
-            args.add(v);
-        });
-        return redis.execute(
-                        cluster ? APPEND_CLUSTER_SCRIPT : ageTrim ? APPEND_AGE_SCRIPT : APPEND_SCRIPT,
-                        cluster ? List.of(key(event.topic())) : List.of(key(event.topic()), trimKey(event.topic())),
-                        args)
-                .next()
-                .map(event::withId);
+        return run(
+                cluster ? APPEND_CLUSTER_SCRIPT : ageTrim ? APPEND_AGE_SCRIPT : APPEND_SCRIPT,
+                event,
+                appendArgs(event, null, historySize, historyTtl));
+    }
+
+    @Override
+    public Mono<PushEvent> appendAndPublish(PushEvent event, PushBroker broker, int historySize, Duration historyTtl) {
+        if (historySize <= 0 || !(publishable(broker) instanceof RedisPushBroker redisBroker)) {
+            return PushStore.super.appendAndPublish(event, broker, historySize, historyTtl);
+        }
+        List<String> args = appendArgs(event, null, historySize, historyTtl);
+        addEnvelope(args, redisBroker, event);
+        return run(ageTrim ? APPEND_AGE_PUBLISH_SCRIPT : APPEND_PUBLISH_SCRIPT, event, args);
     }
 
     @Override
@@ -451,22 +483,62 @@ public final class RedisPushStore implements PushStore {
     public Mono<PushEvent> appendWithId(PushEvent event, long id, int historySize, Duration historyTtl) {
         String streamId = id + "-0";
         if (historySize <= 0) return Mono.just(event.withId(streamId));
+        return run(
+                        cluster ? APPEND_WITH_ID_CLUSTER_SCRIPT : APPEND_WITH_ID_SCRIPT,
+                        event,
+                        appendArgs(event, streamId, historySize, historyTtl))
+                .switchIfEmpty(Mono.error(() -> rejected(event, id)));
+    }
+
+    @Override
+    public Mono<PushEvent> appendWithIdAndPublish(
+            PushEvent event, long id, PushBroker broker, int historySize, Duration historyTtl) {
+        if (historySize <= 0 || !(publishable(broker) instanceof RedisPushBroker redisBroker)) {
+            return PushStore.super.appendWithIdAndPublish(event, id, broker, historySize, historyTtl);
+        }
+        List<String> args = appendArgs(event, id + "-0", historySize, historyTtl);
+        addEnvelope(args, redisBroker, event);
+        return run(APPEND_WITH_ID_PUBLISH_SCRIPT, event, args).switchIfEmpty(Mono.error(() -> rejected(event, id)));
+    }
+
+    /**
+     * {@code broker} when an append script can publish for it: a Redis broker on this store's server.
+     * Not on a cluster, where appends keep their single-key script and publish as before.
+     */
+    private PushBroker publishable(PushBroker broker) {
+        return !cluster && broker instanceof RedisPushBroker b && b.sharesRedis(redis) ? b : null;
+    }
+
+    private static List<String> appendArgs(PushEvent event, String id, int historySize, Duration historyTtl) {
         List<String> args = new ArrayList<>();
         args.add(Integer.toString(historySize));
         args.add(Long.toString(historyTtl == null ? 0 : Math.max(0, historyTtl.toSeconds())));
-        args.add(streamId);
+        if (id != null) args.add(id);
         PushEventCodec.toFields(event).forEach((k, v) -> {
             args.add(k);
             args.add(v);
         });
+        return args;
+    }
+
+    private static void addEnvelope(List<String> args, RedisPushBroker broker, PushEvent event) {
+        String[] around = PushEventCodec.envelopeAround(event);
+        args.add(broker.channel(event.topic()));
+        args.add(around[0]);
+        args.add(around[1]);
+    }
+
+    private Mono<PushEvent> run(RedisScript<String> script, PushEvent event, List<String> args) {
         return redis.execute(
-                        cluster ? APPEND_WITH_ID_CLUSTER_SCRIPT : APPEND_WITH_ID_SCRIPT,
+                        script,
                         cluster ? List.of(key(event.topic())) : List.of(key(event.topic()), trimKey(event.topic())),
                         args)
                 .next()
-                .map(event::withId)
-                .switchIfEmpty(Mono.error(() -> PushException.conflict(
-                        "event id " + id + " is not above the newest id kept on " + event.topic())));
+                .map(event::withId);
+    }
+
+    private static PushException rejected(PushEvent event, long id) {
+        return PushException.conflict("event id " + id + " is not above the newest id kept on " + event.topic());
     }
 
     @Override

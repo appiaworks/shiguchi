@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Cursus: recording a delivery or drop no longer takes one instance-wide lock or builds key strings; the per-event counts are kept in a concurrent map.
+- Cursus Redis: publishing to a topic with history is one round trip instead of two when the store and the broker use the same Redis connection, the server is not a cluster and no archive is configured; the append script publishes the event. The channel message is unchanged. `PushStore` gains `appendAndPublish` and `appendWithIdAndPublish` default methods.
 - Cursus SSE and WebSocket: a live event is encoded once per instance and the bytes are shared by its subscribers, instead of once per subscriber. Frames on the wire are unchanged. Replayed events and consumer group deliveries are still encoded per connection.
 - GraphQL push subscriptions: a live event is decoded once per subscription field and the envelope is shared by its subscribers, instead of once per subscriber. Responses are unchanged. The envelope a subscription fetcher returns is now read-only.
 

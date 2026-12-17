@@ -38,6 +38,22 @@ public final class PushEventCodec {
         node.put("id", e.id());
         node.put("topic", e.topic().toString());
         node.putRawValue("data", new RawValue(new String(e.data(), StandardCharsets.UTF_8)));
+        putAfterData(node, e);
+        return node.toString();
+    }
+
+    /**
+     * {@link #encode} cut around the id and the payload, for an engine that learns the id only as it
+     * publishes: {@code {"id":"} + id + [0] + payload + [1]. The id must need no JSON escaping.
+     */
+    public static String[] envelopeAround(PushEvent e) {
+        String topic =
+                JSON.createObjectNode().put("topic", e.topic().toString()).toString();
+        String rest = putAfterData(JSON.createObjectNode(), e).toString();
+        return new String[] {"\"," + topic.substring(1, topic.length() - 1) + ",\"data\":", "," + rest.substring(1)};
+    }
+
+    private static ObjectNode putAfterData(ObjectNode node, PushEvent e) {
         if (!e.attributes().isEmpty()) {
             ObjectNode attrs = node.putObject("attributes");
             e.attributes().forEach(attrs::put);
@@ -48,7 +64,7 @@ public final class PushEventCodec {
             node.put("typeUrl", e.typeUrl());
             node.put("proto", e.proto());
         }
-        return node.toString();
+        return node;
     }
 
     public static PushEvent decode(String json) {

@@ -37,6 +37,23 @@ public interface PushStore {
         return Mono.error(new UnsupportedOperationException("this store does not keep caller-chosen ids"));
     }
 
+    /**
+     * {@link #append}, then {@code broker.publish}. A store that can hand the event to that broker in
+     * the same step does so, saving a round trip.
+     */
+    default Mono<PushEvent> appendAndPublish(
+            PushEvent event, PushBroker broker, int historySize, java.time.Duration historyTtl) {
+        return append(event, historySize, historyTtl)
+                .flatMap(stored -> broker.publish(stored).thenReturn(stored));
+    }
+
+    /** Like {@link #appendAndPublish} for {@link #appendWithId}: a refused id publishes nothing. */
+    default Mono<PushEvent> appendWithIdAndPublish(
+            PushEvent event, long id, PushBroker broker, int historySize, java.time.Duration historyTtl) {
+        return appendWithId(event, id, historySize, historyTtl)
+                .flatMap(stored -> broker.publish(stored).thenReturn(stored));
+    }
+
     /** The newest kept event on {@code topic}; empty when nothing is kept. */
     default Mono<PushEvent> headEvent(Topic topic) {
         return Mono.empty();
