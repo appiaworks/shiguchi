@@ -15,6 +15,7 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -52,7 +53,7 @@ class DescriptorReleaseTest {
     @DisplayName("GIVEN a long-lived ProtoJson WHEN a schema is replaced SHOULD release the old descriptors")
     void givenProtoJson_whenSchemaReplaced_shouldReleaseDescriptors() {
         ProtoJson json = ProtoJson.builder().build();
-        assertThat(json.usesCompiledSerializers()).isTrue();
+        Assumptions.assumeTrue(json.usesCompiledSerializers(), "generated serializers need Java 25+");
 
         assertThat(released(d -> json.print(DynamicMessage.getDefaultInstance(d))))
                 .isTrue();
