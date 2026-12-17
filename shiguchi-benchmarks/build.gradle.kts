@@ -61,6 +61,8 @@ dependencies {
     jmhImplementation("io.zonky.test:embedded-postgres:2.2.3")
     jmhImplementation(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:19.0.0"))
     jmhRuntimeOnly("io.zonky.test.postgres:embedded-postgres-binaries-linux-arm64v8")
+    // PushFanoutBenchmark drives the SSE handler over a mock exchange.
+    jmhImplementation("org.springframework:spring-test")
     // The JDBC engine's trial: Spring's JdbcTemplate over an in-memory H2.
     jmhImplementation("org.springframework:spring-jdbc")
     jmhImplementation("com.h2database:h2")

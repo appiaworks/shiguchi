@@ -379,6 +379,8 @@ class PushWebSocketHandlerTest {
                             Mono.empty(),
                             "push.v1.json");
             org.mockito.Mockito.when(session.getHandshakeInfo()).thenReturn(info);
+            org.mockito.Mockito.when(session.bufferFactory())
+                    .thenReturn(org.springframework.core.io.buffer.DefaultDataBufferFactory.sharedInstance);
             org.mockito.Mockito.when(session.receive()).thenReturn(in.asFlux());
             org.mockito.Mockito.when(session.textMessage(org.mockito.ArgumentMatchers.anyString()))
                     .thenAnswer(inv -> text(inv.getArgument(0)));
@@ -451,6 +453,8 @@ class PushWebSocketHandlerTest {
                         new org.springframework.http.HttpHeaders(),
                         Mono.empty(),
                         "push.v1.json"));
+        org.mockito.Mockito.when(session.bufferFactory())
+                .thenReturn(org.springframework.core.io.buffer.DefaultDataBufferFactory.sharedInstance);
         org.mockito.Mockito.when(session.receive()).thenReturn(in.asFlux());
         org.mockito.Mockito.when(session.textMessage(org.mockito.ArgumentMatchers.anyString()))
                 .thenAnswer(inv -> new WebSocketMessage(
