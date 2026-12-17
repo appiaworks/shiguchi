@@ -119,6 +119,31 @@ class FederationDataFetcherTest {
         assertThat(result.get()).isEmpty();
     }
 
+    @Test
+    @DisplayName("Given a __typename with control characters, when fetchEntities called, should log it on one line")
+    void GIVEN_typeNameWithLineBreaks_WHEN_fetchEntities_SHOULD_logItOnOneLine() throws Exception {
+        String typeName = "Book\r\nERROR forged line" + "x".repeat(500);
+        when(env.getArgument("representations")).thenReturn(List.of(Map.of("__typename", typeName)));
+        when(env.getGraphQlContext()).thenReturn(graphQlContext);
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(FederationDataFetcher.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            data(fetcher.fetchEntities(env)).get();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).singleElement().satisfies(event -> {
+            assertThat(event.getFormattedMessage())
+                    .doesNotContain("\r", "\n")
+                    .contains("Book\\u000d\\u000aERROR forged line")
+                    .hasSizeLessThan(300);
+        });
+    }
+
     // ---------------------------------------------------------------------------
     // fetchEntities() with missing __typename or unknown types
     // ---------------------------------------------------------------------------

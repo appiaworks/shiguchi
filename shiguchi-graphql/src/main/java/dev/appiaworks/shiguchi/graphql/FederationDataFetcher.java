@@ -109,7 +109,7 @@ public class FederationDataFetcher {
             }
             String keyField = typeToKeyField.get(typeName);
             if (keyField == null) {
-                log.warn("[Federation] No @key registered for type '{}'; skipping", typeName);
+                log.warn("[Federation] No @key registered for type '{}'; skipping", printable(typeName));
                 continue;
             }
             Object idObj = rep.get(keyField);
@@ -193,5 +193,19 @@ public class FederationDataFetcher {
             fallback.path(env.getExecutionStepInfo().getPath());
         if (env.getField() != null) fallback.location(env.getField().getSourceLocation());
         return fallback.build();
+    }
+    /** A client-chosen value, safe to put on one log line: control characters escaped, length capped. */
+    private static String printable(String value) {
+        int end = Math.min(value.length(), 128);
+        StringBuilder out = new StringBuilder(end);
+        for (int i = 0; i < end; i++) {
+            char c = value.charAt(i);
+            if (Character.isISOControl(c) || c == 0x2028 || c == 0x2029) {
+                out.append(String.format("\\u%04x", (int) c));
+            } else {
+                out.append(c);
+            }
+        }
+        return end < value.length() ? out.append("...").toString() : out.toString();
     }
 }
