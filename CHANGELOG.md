@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GraphQL push subscriptions: a live event is decoded once per subscription field and the envelope is shared by its subscribers, instead of once per subscriber. Responses are unchanged. The envelope a subscription fetcher returns is now read-only.
 - **The GraphQL response cache is bounded by size:** new `shiguchi.graphql.response-cache.max-size` (default `64MB`) and `max-entry-size` (default `1MB`), measured as the approximate JSON size of a response. A response over `max-entry-size`, stored before, is now returned and not cached (both providers). With the default provider an entry is also dropped once past its TTL and stale window instead of staying until the `max-entries` bound evicts it.
 - **Identical concurrent GraphQL queries share one execution:** with the response cache on, requests that miss on a key already being executed wait for that execution and answer `Cache-Status: shiguchi; fwd=miss; collapsed` (counter tag `result=coalesced`) instead of calling the backends again. Waiting requests skip the authorizer and policies, as hits do. Errors and failures are not shared.
+- **BFF decoded-token cache:** still bounded at 10,000 entries, but past that it now evicts single entries instead of emptying itself, and an entry is dropped when its token expires.
 
 ### Fixed
 
@@ -63,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could read further ahead on the backend stream while doing so.
 - **Descriptors of a replaced schema are released:** caches keyed by message descriptor kept every earlier schema version of a reloaded service in memory. The gateway's call marshallers and compiled-class registry, and `protobuf-java-extras`' mapping caches, now hold them weakly and let them go once the old context is gone. The compiled programs and serializers of `ProtoJson`, `WireJsonTranscoder` and `JsonWireTranscoder` refer back to their descriptors, so they are held softly: unused ones are reclaimed when the heap needs the room, not at the next collection.
 - With the default provider, the GraphQL response cache could store a query result that was in flight while a mutation evicted its service (or a schema reload emptied the cache), and serve it until its TTL ran out. Such a result is now returned to the callers already waiting and not stored.
+- **Merge row cap:** `shiguchi.merge.max-rows-per-source` limits the rows a source that is read whole (unsorted, or HTTP) may return to a merge. One row more fails the request, under either failure policy. The default, 0, is no limit, as before.
 
 ## [1.1.0] - 2026-12-13
 

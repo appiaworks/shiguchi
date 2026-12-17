@@ -318,7 +318,49 @@ class MixedBackendMergeTest {
                 .hasMessageContaining("no HttpUpstreamDispatcher is wired");
     }
 
+    @Test
+    @DisplayName("GIVEN a row cap below a materialised source's size WHEN merging SHOULD fail the page under"
+            + " either failure policy")
+    void given_rowCapExceeded_when_merging_should_failPage() {
+        capRows(HTTP_ROWS.length - 1);
+        for (MergeSpec.FailurePolicy policy : MergeSpec.FailurePolicy.values()) {
+            RouteDefinition http = mergeRoute(List.of(grpcSource(true), httpSource(false)), policy);
+            assertThatThrownBy(
+                            () -> merge.dispatch(http, args(PAGE, null), null).block())
+                    .hasMessageContaining("orders-http")
+                    .hasMessageContaining("max-rows-per-source");
+        }
+        RouteDefinition unsorted =
+                mergeRoute(List.of(grpcSource(false), httpSource(false)), MergeSpec.FailurePolicy.FAIL_FAST);
+        assertThatThrownBy(
+                        () -> merge.dispatch(unsorted, args(PAGE, null), null).block())
+                .hasMessageContaining("max-rows-per-source");
+    }
+
+    @Test
+    @DisplayName("GIVEN a row cap a source exactly fills, and a larger pre-sorted source, WHEN merging SHOULD serve"
+            + " the page")
+    void given_rowCapNotExceeded_when_merging_should_servePage() {
+        capRows(HTTP_ROWS.length);
+        RouteDefinition route =
+                mergeRoute(List.of(grpcSource(false), httpSource(false)), MergeSpec.FailurePolicy.FAIL_FAST);
+        assertThat(merge.dispatch(route, args(PAGE, null), null).block().records())
+                .hasSize(PAGE);
+
+        capRows(1);
+        RouteDefinition presorted =
+                mergeRoute(List.of(grpcSource(true), grpcSource(true)), MergeSpec.FailurePolicy.FAIL_FAST);
+        assertThat(merge.dispatch(presorted, args(PAGE, null), null).block().records())
+                .hasSize(PAGE);
+    }
+
     // -------------------------------------------------------------------------
+
+    private void capRows(int max) {
+        var props = new GatewayProperties();
+        props.getMerge().setMaxRowsPerSource(max);
+        merge.configure(props);
+    }
 
     private RouteDefinition mergeRoute(List<MergeSource> sources, MergeSpec.FailurePolicy policy) {
         return RouteDefinition.builder(

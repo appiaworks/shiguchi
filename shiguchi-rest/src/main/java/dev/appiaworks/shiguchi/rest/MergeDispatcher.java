@@ -64,6 +64,7 @@ public class MergeDispatcher {
     private final ReactiveGrpcDispatcher dispatcher;
     private final HttpUpstreamDispatcher httpDispatcher;
     private final dev.appiaworks.shiguchi.serde.SerdeSelector serdeSelector;
+    private int maxRowsPerSource;
 
     @org.springframework.beans.factory.annotation.Autowired
     public MergeDispatcher(
@@ -87,6 +88,11 @@ public class MergeDispatcher {
         this.dispatcher = dispatcher;
         this.httpDispatcher = httpDispatcher;
         this.serdeSelector = serdeSelector;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configure(dev.appiaworks.shiguchi.config.GatewayProperties properties) {
+        this.maxRowsPerSource = properties.getMerge().getMaxRowsPerSource();
     }
 
     /** gRPC-only merges. */
@@ -179,7 +185,7 @@ public class MergeDispatcher {
 
             // A pre-sorted source only needs enough records to fill the window; an unsorted one has
             // to be read in full before anything about its ordering is known.
-            sourceCalls.add(presorted ? stream.take(window).collectList() : stream.collectList());
+            sourceCalls.add(presorted ? stream.take(window).collectList() : readWhole(stream, source));
         }
 
         final MergeCursor resumeFrom = cursor;
@@ -196,6 +202,21 @@ public class MergeDispatcher {
                     return perSource;
                 })
                 .map(perSource -> assemble(perSource, comparator, pageSize, resumeFrom, spec));
+    }
+
+    /**
+     * Collects a materialised source, up to {@code merge.max-rows-per-source}. The check sits
+     * after the failure policy on purpose: an oversized source is not one to leave out quietly.
+     */
+    private Mono<List<Message>> readWhole(Flux<Message> stream, dev.appiaworks.shiguchi.merge.MergeSource source) {
+        int max = maxRowsPerSource;
+        if (max <= 0) return stream.collectList();
+        return stream.take(max + 1L)
+                .collectList()
+                .flatMap(rows -> rows.size() <= max
+                        ? Mono.just(rows)
+                        : Mono.error(new IllegalStateException("merge source " + source.label() + " returned more than "
+                                + max + " rows (shiguchi.merge.max-rows-per-source)")));
     }
 
     /** Merges the fetched sources, cuts one page, and mints the cursor for the next. */

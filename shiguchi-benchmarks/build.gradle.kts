@@ -54,6 +54,10 @@ dependencies {
     jmhImplementation(project(":shiguchi-graphql"))
     // The push surface (PushBenchmark): engine and SSE delivery.
     jmhImplementation(project(":shiguchi-cursus"))
+    // The BFF cookie authenticator (BffAuthenticatorBenchmark); spring-test for mock exchanges.
+    jmhImplementation(project(":shiguchi-bff"))
+    jmhImplementation("org.springframework:spring-test")
+    jmhImplementation("com.nimbusds:nimbus-jose-jwt")
     jmhImplementation("org.springframework.boot:spring-boot-starter-data-redis-reactive")
     jmhImplementation("com.github.codemonstur:embedded-redis:1.4.4")
     jmhImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc")

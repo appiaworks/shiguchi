@@ -254,4 +254,24 @@ class DefaultBffSessionAuthenticatorTest {
         assertThat(exchange.getResponse().getCookies().getFirst("__Host-gw-session"))
                 .isNotNull();
     }
+
+    @Test
+    @DisplayName("more sessions than the decoded-token cache holds do not empty it")
+    void GIVEN_moreSessionsThanTheCacheBound_WHEN_authenticated_again_SHOULD_keepMostDecodedTokens() {
+        Instant now = clock.instant();
+        String[] cookies = new String[10_001];
+        for (int i = 0; i < cookies.length; i++) {
+            cookies[i] = seed(now, now, now.plus(Duration.ofMinutes(9)));
+            assertThat(authenticator.authenticate(exchange("/v1/x", cookies[i])).block())
+                    .isNotNull();
+        }
+        decodes.set(0);
+
+        for (int i = 0; i < 1_000; i++) {
+            assertThat(authenticator.authenticate(exchange("/v1/x", cookies[i])).block())
+                    .isNotNull();
+        }
+
+        assertThat(decodes.get()).isLessThan(100);
+    }
 }

@@ -422,8 +422,17 @@ public class HttpUpstreamDispatcher {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> parseBody(byte[] bytes, HttpOperationBinding binding) throws Exception {
-        if (bytes.length == 0 || new String(bytes, StandardCharsets.UTF_8).isBlank()) return new LinkedHashMap<>();
+        if (isBlank(bytes)) return new LinkedHashMap<>();
         return wrap(json.readValue(bytes, Object.class), binding);
+    }
+
+    /** {@code new String(bytes, UTF_8).isBlank()}, decoding only when the answer depends on non-ASCII. */
+    static boolean isBlank(byte[] bytes) {
+        for (byte b : bytes) {
+            if (b < 0) return new String(bytes, StandardCharsets.UTF_8).isBlank();
+            if (!Character.isWhitespace(b)) return false;
+        }
+        return true;
     }
 
     /** Wraps arrays and scalars into the synthetic response message's single field. */

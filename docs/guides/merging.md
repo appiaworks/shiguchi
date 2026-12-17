@@ -51,7 +51,8 @@ This is what you want. It requires an `ORDER BY` in the backend and nothing else
 The backend ignores `sort_fields` and returns rows in whatever order it likes.
 
 The gateway reads that source **in full**, sorts it in memory, and merges the result. Correct at
-any size, but memory scales with that source's entire result set.
+any size, but memory scales with that source's entire result set. To bound it, set
+`shiguchi.merge.max-rows-per-source` (see [Guardrails](#guardrails)).
 
 ```
 caller: ?sort=name:asc&pageSize=25
@@ -259,6 +260,7 @@ HTTP source next to the all-gRPC `mergePage`.
 | Setting | Default | Why |
 | --- | --- | --- |
 | `max-sources` | 8 | Blast radius. Validated at startup, not on a caller's page 2. |
+| `max-rows-per-source` | 0 (no limit) | Bounds a source that is read whole (unsorted or HTTP). One row more fails the request, under `BEST_EFFORT` too: a page ordered from part of the data would be wrong. An HTTP response is decoded before its rows are counted, so this does not limit the size of that response. |
 | `window-size` | 3× page size | Lookahead for ties and exhaustion, bounded. |
 | deadline | whole merge | The slowest source sets the pace; a merge page must complete. |
 
