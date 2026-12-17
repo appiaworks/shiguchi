@@ -78,6 +78,9 @@ dependencies {
     // reflection-served backend on a socket.
     jmhImplementation(project(":shiguchi-spring-boot4-autoconfigure"))
     jmhImplementation(libs.grpc.services)
+    // GrpcProxyBenchmark: client, proxy and backend in one process, over the blocking stub.
+    jmhImplementation(libs.grpc.inprocess)
+    jmhImplementation(libs.grpc.stub)
     jmhImplementation(libs.grpc.netty)
     // GatewayGraphQlBenchmark: the same gateway with the GraphQL surface on (DGS over spring-graphql),
     // against a backend whose protos carry (shiguchi.graphql) / (shiguchi.field) options.
