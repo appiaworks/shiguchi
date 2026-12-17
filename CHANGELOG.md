@@ -29,8 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - gRPC proxy: messages are forwarded as raw bytes instead of being parsed and serialized again. A
   payload that is not valid protobuf is no longer rejected by the proxy; it reaches the other side
   unchanged and is rejected there.
-||||||| 386f02e5
 - Cursus: recording a delivery or drop no longer takes one instance-wide lock or builds key strings; the per-event counts are kept in a concurrent map.
+- Cursus Redis: publishing to a topic with history is one round trip instead of two when the store and the broker use the same Redis connection, the server is not a cluster and no archive is configured; the append script publishes the event. The channel message is unchanged. `PushStore` gains `appendAndPublish` and `appendWithIdAndPublish` default methods.
+- Cursus Redis consumer groups: an idle wake-up is two round trips (one script, one read) instead of three; a missing group is created inside them. A pending entry whose event was trimmed or deleted is acknowledged and dropped, as under `ordering: KEY`.
+- Cursus persistent sessions: a resuming subscriber's pending events are read from the store once and replayed from that read, instead of being counted and then read again.
 - Cursus SSE and WebSocket: a live event is encoded once per instance and the bytes are shared by its subscribers, instead of once per subscriber. Frames on the wire are unchanged. Replayed events and consumer group deliveries are still encoded per connection.
 - GraphQL push subscriptions: a live event is decoded once per subscription field and the envelope is shared by its subscribers, instead of once per subscriber. Responses are unchanged. The envelope a subscription fetcher returns is now read-only.
 - **The GraphQL response cache is bounded by size:** new `shiguchi.graphql.response-cache.max-size` (default `64MB`) and `max-entry-size` (default `1MB`), measured as the approximate JSON size of a response. A response over `max-entry-size`, stored before, is now returned and not cached (both providers). With the default provider an entry is also dropped once past its TTL and stale window instead of staying until the `max-entries` bound evicts it.
@@ -45,23 +47,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A malformed JSON request body on a unary, merge or server-streaming route answered HTTP 500 with an `ERROR` stack trace; it now answers 400 `INVALID_ARGUMENT` (`Request body: ...`).
 - A value of the wrong type in a request body, path variable or query parameter (`{"count":"abc"}` for an integer) answered HTTP 500; it now answers 400 `INVALID_ARGUMENT`, merge routes included. The upload line error no longer names Java classes.
 - A unary gRPC call kept running on the backend after its HTTP caller disconnected or cancelled; the gateway now cancels it. A call shared by coalesced requests (response cache) keeps running for the callers that remain.
-||||||| 386f02e5
 - gRPC proxy: flow control now reaches the other side of the call. The proxy requests the next
   message only when the receiving side is ready for it, so a slow caller slows down the backend (and
   a slow backend the caller). Before, the proxy read as fast as the sender could send and buffered
   what the receiver had not taken, without limit.
 - gRPC proxy: cached method definitions are keyed by the service context itself instead of its
   identity hash code, which two contexts can share.
+- Cursus Redis and Postgres brokers: a live event's payload was parsed and written again between instances, so number text (`1.10` to `1.1`, large decimals rounded to a double), escapes and whitespace could differ from what was published and from what a replay returned. The payload now arrives byte for byte. The wire format is unchanged, so instances of either version read each other.
 - Cursus WebSocket: control frames (`pong`, `published`, `subscribed`, errors) queued without limit for a client that wrote but did not read. A connection with more than 1024 plus `connection.max-subscriptions` of them unread is now closed with 1008.
 - Cursus `store: MEMORY`: topic histories were never removed and lapsed session cursors never swept, so memory grew with the number of topics seen. A sweep now runs once a minute, applies the history ttl to idle topics, forgets the emptied ones and drops lapsed cursors. A client resuming on a forgotten topic is still told of the gap (exactly for the last 10 000 forgotten topics, conservatively beyond). If you declare `MemoryPushStore` as your own bean, add `initMethod = "start"` to get the sweep.
 - Cursus delivery log: records waiting for a store slower than the deliveries queued without limit. The queue now holds at most 10 000, besides up to 32 batches of 500 handed to the writer; the excess is dropped, logged and counted (`shiguchi.cursus.delivery.log.dropped`, `PushDeliveries.droppedRecords()`).
 - Cursus delivery log: a store that stalled while deliveries trickled in ended the batch writer (`Could not emit buffer due to lack of requests`), after which nothing more was logged until restart.
-||||||| 386f02e5
 - **Pooled buffers were leaked when a slow SSE client disconnected.** With keepalives on, the
   frames already written for the client were dropped without being released, and the cancellation
   could read further ahead on the backend stream while doing so.
 - **Descriptors of a replaced schema are released:** caches keyed by message descriptor kept every earlier schema version of a reloaded service in memory. The gateway's call marshallers and compiled-class registry, and `protobuf-java-extras`' mapping caches, now hold them weakly and let them go once the old context is gone. The compiled programs and serializers of `ProtoJson`, `WireJsonTranscoder` and `JsonWireTranscoder` refer back to their descriptors, so they are held softly: unused ones are reclaimed when the heap needs the room, not at the next collection.
-||||||| 386f02e5
 - With the default provider, the GraphQL response cache could store a query result that was in flight while a mutation evicted its service (or a schema reload emptied the cache), and serve it until its TTL ran out. Such a result is now returned to the callers already waiting and not stored.
 
 ## [1.1.0] - 2026-12-13

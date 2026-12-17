@@ -93,6 +93,11 @@ final class PushStreams {
         if (session == null || sessions == null || effective != Qos.AT_LEAST_ONCE || !PushSessions.persistent(ns)) {
             return topicStream(topic, ns, effective, afterId, origin, metrics);
         }
+        if (effective == Qos.AT_LEAST_ONCE && ns.getHistorySize() > 0) {
+            return sessions.position(ns, session, topic, afterId)
+                    .flatMapMany(at -> resumed(topic, ns, session, at, origin, metrics));
+        }
+        // Nothing to replay: place the cursor, then go live.
         return sessions.start(ns, session, topic, afterId, origin, metrics).flatMapMany(start -> {
             // The session tested its stored cursor; when that found no gap the inner stream tests the
             // cursor it starts from, after its replay read, so a trim racing the start still shows.
@@ -156,28 +161,71 @@ final class PushStreams {
         }
         return Flux.defer(() -> {
             Sinks.Many<PushEvent> queued = Sinks.many().unicast().onBackpressureBuffer();
-            Disposable connection =
-                    live.subscribe(e -> queued.tryEmitNext(e), queued::tryEmitError, queued::tryEmitComplete);
-            AtomicReference<String> last = new AtomicReference<>(afterId);
-            Flux<PushEvent> replay =
-                    store.range(topic, afterId, ns.getHistorySize()).doOnNext(e -> last.set(e.id()));
-            Flux<PushEvent> tail = queued.asFlux().filter(e -> store.compareIds(e.id(), last.get()) > 0);
-            Flux<PushEvent> body;
-            if (testGap) {
-                // The watermark is read after the replay: a trim that reached the replay is then
-                // visible to it (a trim after it costs a spurious reset, never a missed one). The
-                // replay is buffered for that; it is bounded by history-size.
-                body = replay.collectList()
-                        .flatMapMany(kept -> Flux.concat(
-                                store.trimmedThrough(topic)
-                                        .filter(trimmed -> store.compareIds(afterId, trimmed) < 0)
-                                        .map(trimmed -> reset(topic, "history_gap", metrics)),
-                                Flux.fromIterable(kept),
-                                tail));
-            } else {
-                body = Flux.concat(replay, tail);
-            }
-            return suppress(body, topic, origin, metrics).doFinally(s -> connection.dispose());
+            Disposable connection = queue(live, queued);
+            Flux<PushEvent> replay = store.range(topic, afterId, ns.getHistorySize());
+            return suppress(handoff(topic, afterId, replay, queued, metrics, testGap), topic, origin, metrics)
+                    .doFinally(s -> connection.dispose());
+        });
+    }
+
+    private static Disposable queue(Flux<PushEvent> live, Sinks.Many<PushEvent> queued) {
+        return live.subscribe(e -> queued.tryEmitNext(e), queued::tryEmitError, queued::tryEmitComplete);
+    }
+
+    /** {@code replay}, then what was queued meanwhile and is newer than the last replayed event. */
+    private Flux<PushEvent> handoff(
+            Topic topic,
+            String afterId,
+            Flux<PushEvent> replay,
+            Sinks.Many<PushEvent> queued,
+            PushMetrics metrics,
+            boolean testGap) {
+        AtomicReference<String> last = new AtomicReference<>(afterId);
+        Flux<PushEvent> kept = replay.doOnNext(e -> last.set(e.id()));
+        Flux<PushEvent> tail = queued.asFlux().filter(e -> store.compareIds(e.id(), last.get()) > 0);
+        if (!testGap) return Flux.concat(kept, tail);
+        // The watermark is read after the replay: a trim that reached the replay is then visible
+        // to it (a trim after it costs a spurious reset, never a missed one). The replay is
+        // buffered for that; it is bounded by history-size.
+        return kept.collectList()
+                .flatMapMany(events -> Flux.concat(
+                        store.trimmedThrough(topic)
+                                .filter(trimmed -> store.compareIds(afterId, trimmed) < 0)
+                                .map(trimmed -> reset(topic, "history_gap", metrics)),
+                        Flux.fromIterable(events),
+                        tail));
+    }
+
+    /**
+     * A persistent session's stream: as {@link #replayed}, but the replay is the backlog the
+     * session read to place its cursor, taken once the live subscription is open.
+     */
+    private Flux<PushEvent> resumed(
+            Topic topic,
+            PushProperties.Namespace ns,
+            String session,
+            PushSessions.Position at,
+            String origin,
+            PushMetrics metrics) {
+        return Flux.defer(() -> {
+            Sinks.Many<PushEvent> queued = Sinks.many().unicast().onBackpressureBuffer();
+            Disposable connection = queue(live(topic), queued);
+            return sessions.backlog(ns, session, topic, at.cursor(), origin, metrics)
+                    .flatMapMany(backlog -> {
+                        String from = backlog.afterId();
+                        Flux<PushEvent> replay = backlog.events() == null
+                                ? store.range(topic, from, ns.getHistorySize())
+                                : Flux.fromIterable(backlog.events());
+                        Flux<PushEvent> events = suppress(
+                                handoff(topic, from, replay, queued, metrics, !at.gap()), topic, origin, metrics);
+                        if (backlog.dropped() > 0) {
+                            events = Flux.concat(Flux.just(PushEvent.overflowSignal(topic, backlog.dropped())), events);
+                        }
+                        return at.gap()
+                                ? Flux.concat(Mono.fromSupplier(() -> reset(topic, "history_gap", metrics)), events)
+                                : events;
+                    })
+                    .doFinally(s -> connection.dispose());
         });
     }
 

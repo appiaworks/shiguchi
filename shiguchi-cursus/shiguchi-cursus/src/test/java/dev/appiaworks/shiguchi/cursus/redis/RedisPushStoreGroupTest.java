@@ -3,6 +3,7 @@ package dev.appiaworks.shiguchi.cursus.redis;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.appiaworks.shiguchi.cursus.PushEvent;
+import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.PushStore.Claimed;
 import dev.appiaworks.shiguchi.cursus.PushStore.GroupStatus;
 import dev.appiaworks.shiguchi.cursus.Topic;
@@ -18,6 +19,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 
@@ -237,5 +240,74 @@ class RedisPushStoreGroupTest {
         assertThat(claim("m1", 10)).isEmpty();
         PushEvent e2 = append();
         assertHandedOut(claim("m1", 10), e2, 1);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a claimed event deleted from the stream WHEN the deadline passes SHOULD drop it and hand out the next")
+    void given_deletedPendingEvent_when_reclaimed_should_dropItAndHandOutNext(TestInfo test)
+            throws InterruptedException {
+        openGroup();
+        PushEvent e1 = append();
+        assertHandedOut(claimWithin("m1", SHORT_DEADLINE), e1, 1);
+        template.opsForStream().delete(streamKey(test), e1.id()).block();
+        PushEvent e2 = append();
+
+        Thread.sleep(600);
+        assertHandedOut(claimWithin("m2", SHORT_DEADLINE), e2, 1);
+        assertThat(store.releaseClaims(GROUP, jobs, "m1").block()).isZero();
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = PushProperties.Ordering.class,
+            names = {"NONE", "KEY"})
+    @DisplayName("GIVEN the stream was removed with its group WHEN a member claims SHOULD create the group again")
+    void given_removedStream_when_claimed_should_recreateGroup(PushProperties.Ordering ordering, TestInfo test) {
+        jobs = Topic.parse("jobs:" + ordering);
+        append();
+        assertThat(claim("m1", ordering)).isEmpty();
+        template.delete(streamKey(test)).block();
+
+        assertThat(claim("m1", ordering)).isEmpty();
+        PushEvent e1 = append();
+        assertHandedOut(claim("m1", ordering), e1, 1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = PushProperties.Ordering.class,
+            names = {"NONE", "KEY"})
+    @DisplayName(
+            "GIVEN an existing group WHEN an idle member wakes SHOULD send one read and one script, no group create")
+    void given_existingGroup_when_idleWakeUp_should_notCreateGroup(PushProperties.Ordering ordering) {
+        jobs = Topic.parse("jobs:idle-" + ordering);
+        append();
+        // Twice, so the script is cached and EVALSHA does not fall back to EVAL.
+        assertThat(claim("m1", ordering)).isEmpty();
+        assertThat(claim("m1", ordering)).isEmpty();
+        template.execute(c -> c.serverCommands().resetConfigStats()).blockLast();
+
+        assertThat(claim("m1", ordering)).isEmpty();
+
+        String stats = template.execute(c -> c.serverCommands().info("commandstats"))
+                .blockLast()
+                .toString();
+        assertThat(stats)
+                .contains("cmdstat_evalsha=calls=1,", "cmdstat_xreadgroup=calls=1,")
+                .doesNotContain("cmdstat_xgroup", "cmdstat_eval=");
+    }
+
+    private List<Claimed> claim(String member, PushProperties.Ordering ordering) {
+        return store.claim(GROUP, jobs, member, 10, DEADLINE, EXPIRY, ordering)
+                .collectList()
+                .block(Duration.ofSeconds(10));
+    }
+
+    private String streamKey(TestInfo test) {
+        return template.keys("test:" + test.getTestMethod().orElseThrow().getName() + ":*")
+                .filterWhen(
+                        k -> template.type(k).map(org.springframework.data.redis.connection.DataType.STREAM::equals))
+                .blockFirst();
     }
 }

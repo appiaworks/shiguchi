@@ -43,9 +43,18 @@ public final class RedisPushBroker implements PushBroker, org.springframework.be
         this.channelPrefix = keyPrefix + "ch:";
     }
 
+    /** True when a script run through {@code other} publishes to the server this broker listens on. */
+    boolean sharesRedis(ReactiveStringRedisTemplate other) {
+        return redis.getConnectionFactory() == other.getConnectionFactory();
+    }
+
+    String channel(Topic topic) {
+        return channelPrefix + topic;
+    }
+
     @Override
     public Mono<Void> publish(PushEvent event) {
-        return redis.convertAndSend(channelPrefix + event.topic(), PushEventCodec.encode(event))
+        return redis.convertAndSend(channel(event.topic()), PushEventCodec.encode(event))
                 .then();
     }
 
