@@ -52,8 +52,8 @@ public class HttpResponseParseBenchmark {
                 Optional.empty(),
                 List.of());
         binding = new HttpOperationBinding("GET", "/orders", List.of(), List.of(), false, true, false);
-        parseBody = HttpUpstreamDispatcher.class.getDeclaredMethod(
-                "parseBody", byte[].class, HttpOperationBinding.class);
+        parseBody =
+                HttpUpstreamDispatcher.class.getDeclaredMethod("parseBody", byte[].class, HttpOperationBinding.class);
         parseBody.setAccessible(true);
         StringBuilder json = new StringBuilder("[");
         for (int i = 0; i < rows; i++) {
