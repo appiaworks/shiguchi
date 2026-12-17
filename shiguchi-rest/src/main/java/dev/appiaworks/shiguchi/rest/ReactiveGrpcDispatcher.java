@@ -201,7 +201,7 @@ public class ReactiveGrpcDispatcher {
             // Body is parsed once into a Map; path/query params overlay it, and the serde
             // consumes the Map directly — no JSON re-serialization + re-parse round trip.
             requestMap = requestMap(md, route, pathVars, queryParams, body);
-            request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
+            request = ClientInput.toMessage(serdeSelector, requestMap, md.getInputType(), ctx);
             if (validationHook != null) {
                 validationHook.validate(request, md);
             }
@@ -320,7 +320,7 @@ public class ReactiveGrpcDispatcher {
         }
 
         Map<String, Object> requestMap = requestMap(md, route, pathVars, queryParams, body);
-        DynamicMessage request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
+        DynamicMessage request = ClientInput.toMessage(serdeSelector, requestMap, md.getInputType(), ctx);
         if (validationHook != null) {
             validationHook.validate(request, md);
         }
@@ -359,7 +359,7 @@ public class ReactiveGrpcDispatcher {
                     .orElseThrow();
             sd = ctx.getServiceByFqn().get(route.getFullServiceName());
             Map<String, Object> requestMap = requestMap(md, route, pathVars, queryParams, body);
-            request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
+            request = ClientInput.toMessage(serdeSelector, requestMap, md.getInputType(), ctx);
             if (validationHook != null) {
                 validationHook.validate(request, md);
             }
@@ -471,7 +471,7 @@ public class ReactiveGrpcDispatcher {
                     .orElseThrow(() -> new IllegalStateException(
                             "Method not found: " + route.getFullServiceName() + "/" + route.getMethodName()));
             ServiceDescriptor sd = ctx.getServiceByFqn().get(route.getFullServiceName());
-            request = serdeSelector.deserializeFromMap(requestArgs, md.getInputType(), ctx);
+            request = ClientInput.toMessage(serdeSelector, requestArgs, md.getInputType(), ctx);
             if (validationHook != null) {
                 validationHook.validate(request, md);
             }
@@ -605,7 +605,8 @@ public class ReactiveGrpcDispatcher {
                 .concatMap(line -> Mono.fromCallable(() -> {
                             Map<String, Object> requestMap = requestBuilder.buildRequestMap(
                                     finalMd.getInputType(), pathVars, queryParams, line, route.getHttpBody());
-                            return serdeSelector.deserializeFromMap(requestMap, finalMd.getInputType(), ctx);
+                            return ClientInput.toMessage(
+                                    serdeSelector, requestMap, finalMd.getInputType(), ctx, "Request line: ");
                         })
                         // A line the gateway could not read is the caller's mistake, not the
                         // backend's: report it as INVALID_ARGUMENT so it maps to 400 like any
@@ -1127,7 +1128,7 @@ public class ReactiveGrpcDispatcher {
             MethodDescriptor md = ctx.lookupMethod(route.getFullServiceName(), route.getMethodName())
                     .orElseThrow(() -> new IllegalStateException(
                             "Method not found: " + route.getFullServiceName() + "/" + route.getMethodName()));
-            request = serdeSelector.deserializeFromMap(requestArgs, md.getInputType(), ctx);
+            request = ClientInput.toMessage(serdeSelector, requestArgs, md.getInputType(), ctx);
         } catch (Exception e) {
             return Mono.error(e);
         }
@@ -1208,7 +1209,7 @@ public class ReactiveGrpcDispatcher {
             md = ctx.lookupMethod(route.getFullServiceName(), route.getMethodName())
                     .orElseThrow();
             ServiceDescriptor sd = ctx.getServiceByFqn().get(route.getFullServiceName());
-            request = serdeSelector.deserializeFromMap(requestArgs, md.getInputType(), ctx);
+            request = ClientInput.toMessage(serdeSelector, requestArgs, md.getInputType(), ctx);
             grpcMethod = descriptorCache.resolve(ctx, sd, md, io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING);
             log.debug("[gRPC stream→] {}/{} args={}", route.getFullServiceName(), route.getMethodName(), requestArgs);
         } catch (Exception e) {

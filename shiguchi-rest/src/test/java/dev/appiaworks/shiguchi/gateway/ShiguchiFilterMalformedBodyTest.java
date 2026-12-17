@@ -10,13 +10,18 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
+import com.google.protobuf.DescriptorProtos.EnumValueDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.DescriptorProtos.MessageOptions;
 import com.google.protobuf.DescriptorProtos.MethodDescriptorProto;
 import com.google.protobuf.DescriptorProtos.ServiceDescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.TimestampProto;
+import com.google.protobuf.WrappersProto;
 import dev.appiaworks.protobuf.extras.serde.WireJsonTranscoder;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.config.ServiceDefinition;
@@ -87,8 +92,35 @@ class ShiguchiFilterMalformedBodyTest {
                         .setName("bad.proto")
                         .setSyntax("proto3")
                         .setPackage("bad")
+                        .addDependency("google/protobuf/wrappers.proto")
+                        .addDependency("google/protobuf/timestamp.proto")
+                        .addEnumType(EnumDescriptorProto.newBuilder()
+                                .setName("Color")
+                                .addValue(EnumValueDescriptorProto.newBuilder()
+                                        .setName("NONE")
+                                        .setNumber(0)))
                         .addMessageType(DescriptorProto.newBuilder()
                                 .setName("Msg")
+                                .addNestedType(DescriptorProto.newBuilder()
+                                        .setName("TagsEntry")
+                                        .setOptions(MessageOptions.newBuilder().setMapEntry(true))
+                                        .addField(field("key", 1, FieldDescriptorProto.Type.TYPE_STRING))
+                                        .addField(field("value", 2, FieldDescriptorProto.Type.TYPE_INT32)))
+                                .addField(typed("child", 3, FieldDescriptorProto.Type.TYPE_MESSAGE, ".bad.Msg"))
+                                .addField(field("nums", 4, FieldDescriptorProto.Type.TYPE_INT32).toBuilder()
+                                        .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED))
+                                .addField(
+                                        typed("tags", 5, FieldDescriptorProto.Type.TYPE_MESSAGE, ".bad.Msg.TagsEntry")
+                                                .toBuilder()
+                                                .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED))
+                                .addField(typed(
+                                        "boxed",
+                                        6,
+                                        FieldDescriptorProto.Type.TYPE_MESSAGE,
+                                        ".google.protobuf.Int32Value"))
+                                .addField(typed("color", 7, FieldDescriptorProto.Type.TYPE_ENUM, ".bad.Color"))
+                                .addField(typed(
+                                        "at", 8, FieldDescriptorProto.Type.TYPE_MESSAGE, ".google.protobuf.Timestamp"))
                                 .addField(field("note", 1, FieldDescriptorProto.Type.TYPE_STRING))
                                 .addField(field("count", 2, FieldDescriptorProto.Type.TYPE_INT32)))
                         .addService(ServiceDescriptorProto.newBuilder()
@@ -97,7 +129,7 @@ class ShiguchiFilterMalformedBodyTest {
                                 .addMethod(method("Watch").setServerStreaming(true))
                                 .addMethod(method("Push").setClientStreaming(true)))
                         .build(),
-                new FileDescriptor[0]);
+                new FileDescriptor[] {WrappersProto.getDescriptor(), TimestampProto.getDescriptor()});
         message = file.findMessageTypeByName("Msg");
 
         String name = InProcessServerBuilder.generateName();
@@ -149,6 +181,7 @@ class ShiguchiFilterMalformedBodyTest {
 
         ctx.addRoute(route("Get", MethodType.UNARY, "/direct", "*"));
         ctx.addRoute(route("Get", MethodType.UNARY, "/field", "note"));
+        ctx.addRoute(route("Get", MethodType.UNARY, "/count-field", "count"));
         ctx.addRoute(route("Get", MethodType.UNARY, "/vars/{count}", "*"));
         ctx.addRoute(route("Watch", MethodType.SERVER_STREAMING, "/watch", "*"));
         ctx.addRoute(route("Push", MethodType.CLIENT_STREAMING, "/upload", "*"));
@@ -160,9 +193,18 @@ class ShiguchiFilterMalformedBodyTest {
                 .httpBinding("POST", "/merged", "*")
                 .mergeSpec(new MergeSpec(
                         List.of(new MergeSource("", SERVICE, "Get", true), new MergeSource("", SERVICE, "Get", true)),
-                        "",
+                        "count",
                         null,
                         null,
+                        0))
+                .build());
+        ctx.addRoute(RouteDefinition.builder("bad.Merged", "ListSome", MethodType.UNARY, "svc")
+                .httpBinding("POST", "/merged-best-effort", "*")
+                .mergeSpec(new MergeSpec(
+                        List.of(new MergeSource("", SERVICE, "Get", true), new MergeSource("", SERVICE, "Get", true)),
+                        "count",
+                        null,
+                        MergeSpec.FailurePolicy.BEST_EFFORT,
                         0))
                 .build());
         var registry = new GrpcRouteRegistry();
@@ -176,17 +218,18 @@ class ShiguchiFilterMalformedBodyTest {
         var metadataPopulator = mock(GrpcMetadataPopulator.class);
         when(metadataPopulator.build(any(), any())).thenAnswer(i -> Mono.just(new Metadata()));
 
+        var dispatcher = new ReactiveGrpcDispatcher(
+                requestBuilder, serde, new GrpcDescriptorCache(), new WireJsonTranscoder(), props);
         var filter = new ShiguchiFilter(
                 registry,
                 new GrpcPathMatcher(),
-                new ReactiveGrpcDispatcher(
-                        requestBuilder, serde, new GrpcDescriptorCache(), new WireJsonTranscoder(), props),
+                dispatcher,
                 metadataPopulator,
                 authEnforcer,
                 new DefaultGrpcStatusMapper(),
                 mock(GrpcResponsePaginationExtractor.class),
                 new DefaultGatewayErrorRenderer(),
-                mock(MergeDispatcher.class),
+                new MergeDispatcher(registry, dispatcher, serde),
                 requestBuilder,
                 serde,
                 props);
@@ -248,6 +291,50 @@ class ShiguchiFilterMalformedBodyTest {
                 .isEmpty();
     }
 
+    @ParameterizedTest(name = "{0}: {1} {2}")
+    @CsvSource(
+            delimiter = '!',
+            quoteCharacter = '`',
+            value = {
+                "string for int! /direct! {\"count\":\"abc\"}",
+                "object for int! /direct! {\"count\":{}}",
+                "nested message! /direct! {\"child\":{\"count\":\"abc\"}}",
+                "repeated element! /direct! {\"nums\":[1,\"abc\"]}",
+                "map value! /direct! {\"tags\":{\"a\":\"abc\"}}",
+                "wrapper! /direct! {\"boxed\":\"abc\"}",
+                "timestamp! /direct! {\"at\":\"yesterday\"}",
+                "named body field! /count-field! \"abc\"",
+                "path variable! /vars/abc! {}",
+                "query parameter! /direct?count=abc! {}",
+                "server stream! /watch! {\"count\":\"abc\"}",
+                "merge! /merged! {\"count\":\"abc\",\"sortFields\":[{\"field\":\"count\"}]}",
+                "best-effort merge! /merged-best-effort! {\"count\":\"abc\",\"sortFields\":[{\"field\":\"count\"}]}",
+                "codec path (response_body)! /response-body! {\"count\":\"abc\"}",
+                "upload line! /upload! {\"count\":{}}"
+            })
+    @DisplayName("GIVEN a value of the wrong type WHEN posted SHOULD answer 400 without class names or an ERROR log")
+    void GIVEN_wrongTypedValue_WHEN_posted_SHOULD_answer400(String path, String uri, String body) {
+        var result = client.post()
+                .uri(uri)
+                .contentType(uri.equals("/upload") ? MediaType.APPLICATION_NDJSON : MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .exchange()
+                .expectBody()
+                .returnResult();
+        String answer =
+                result.getResponseBody() == null ? "" : new String(result.getResponseBody(), StandardCharsets.UTF_8);
+
+        assertThat(result.getStatus().value())
+                .as("status of %s: %s", path, answer)
+                .isEqualTo(400);
+        assertThat(answer)
+                .startsWith("{\"code\":\"INVALID_ARGUMENT\"")
+                .doesNotContain("java.", "class ", "Exception", "com.google", "dev.appiaworks", "tools.jackson");
+        assertThat(logs.list)
+                .filteredOn(e -> e.getLevel().isGreaterOrEqual(Level.ERROR))
+                .isEmpty();
+    }
+
     @Test
     @DisplayName("GIVEN a malformed NDJSON line WHEN uploaded SHOULD answer 400 INVALID_ARGUMENT without an ERROR log")
     void GIVEN_malformedLine_WHEN_uploaded_SHOULD_answer400() {
@@ -298,6 +385,11 @@ class ShiguchiFilterMalformedBodyTest {
                 .setRequestMarshaller(DynamicMessageMarshaller.forDescriptor(message))
                 .setResponseMarshaller(DynamicMessageMarshaller.forDescriptor(message))
                 .build();
+    }
+
+    private static FieldDescriptorProto typed(
+            String name, int number, FieldDescriptorProto.Type type, String typeName) {
+        return field(name, number, type).toBuilder().setTypeName(typeName).build();
     }
 
     private static MethodDescriptorProto.Builder method(String name) {

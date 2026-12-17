@@ -1,6 +1,7 @@
 package dev.appiaworks.shiguchi.gateway;
 
 import dev.appiaworks.shiguchi.authz.ThrottledException;
+import dev.appiaworks.shiguchi.rest.ClientInput;
 import dev.appiaworks.shiguchi.rest.GrpcPathMatcher;
 import dev.appiaworks.shiguchi.rest.GrpcRequestBuilder;
 import dev.appiaworks.shiguchi.rest.GrpcResponsePaginationExtractor;
@@ -908,14 +909,15 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                             MediaType contentType =
                                     exchange.getRequest().getHeaders().getContentType();
                             request = HttpBodySupport.withBody(
-                                    serdeSelector.deserializeFromMap(rest, md.getInputType(), ctx),
+                                    ClientInput.toMessage(serdeSelector, rest, md.getInputType(), ctx),
                                     route.getHttpBody(),
                                     contentType == null ? "" : contentType.toString(),
                                     bytes);
                             bodyForAuth = null;
                         } else {
                             String body = new String(bytes, StandardCharsets.UTF_8);
-                            request = serdeSelector.deserializeFromMap(
+                            request = ClientInput.toMessage(
+                                    serdeSelector,
                                     requestBuilder.buildRequestMap(
                                             md.getInputType(), pathVars, queryParams, body, route.getHttpBody()),
                                     md.getInputType(),
@@ -1002,7 +1004,8 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                             bodyForAuth = null;
                         } else {
                             bodyForAuth = new String(bytes, StandardCharsets.UTF_8);
-                            request = serdeSelector.deserializeFromMap(
+                            request = ClientInput.toMessage(
+                                    serdeSelector,
                                     requestBuilder.buildRequestMap(
                                             md.getInputType(), pathVars, queryParams, bodyForAuth, route.getHttpBody()),
                                     md.getInputType(),
@@ -1152,7 +1155,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             throws Exception {
         Map<String, Object> rest =
                 requestBuilder.buildRequestMapFromDecoded(md.getInputType(), pathVars, queryParams, Map.of(), null);
-        return serdeSelector.deserializeFromMap(rest, md.getInputType(), ctx);
+        return ClientInput.toMessage(serdeSelector, rest, md.getInputType(), ctx);
     }
 
     /** An {@code HttpBody} answer: its {@code data} with its {@code content_type}. */

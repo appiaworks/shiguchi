@@ -1,0 +1,52 @@
+package dev.appiaworks.shiguchi.rest;
+
+import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.DynamicMessage;
+import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
+import dev.appiaworks.shiguchi.serde.SerdeSelector;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import java.util.Map;
+
+/**
+ * Turns the fields a caller sent into the request message. A value the field cannot take (a word
+ * for a number, an object for a scalar) is the caller's mistake: {@code INVALID_ARGUMENT} (400).
+ *
+ * <p>Only for client input; a backend's response that does not fit its schema is not the caller's
+ * fault. The converter's own message names Java classes, so it stays in the cause.
+ */
+public final class ClientInput {
+
+    private ClientInput() {}
+
+    public static DynamicMessage toMessage(
+            SerdeSelector serde, Map<String, Object> fields, Descriptor type, ServiceEndpointContext ctx) {
+        return toMessage(serde, fields, type, ctx, "Request: ");
+    }
+
+    static DynamicMessage toMessage(
+            SerdeSelector serde,
+            Map<String, Object> fields,
+            Descriptor type,
+            ServiceEndpointContext ctx,
+            String prefix) {
+        try {
+            return serde.deserializeFromMap(fields, type, ctx);
+        } catch (StatusRuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new Rejected(Status.INVALID_ARGUMENT
+                    .withDescription(prefix + "a value does not match the type of its field")
+                    .withCause(e));
+        }
+    }
+
+    /** Lets {@link MergeDispatcher} tell the caller's mistake from a source that failed. */
+    static final class Rejected extends StatusRuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        private Rejected(Status status) {
+            super(status);
+        }
+    }
+}

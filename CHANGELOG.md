@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A malformed JSON request body on a unary, merge or server-streaming route answered HTTP 500 with an `ERROR` stack trace; it now answers 400 `INVALID_ARGUMENT` (`Request body: ...`).
+- A value of the wrong type in a request body, path variable or query parameter (`{"count":"abc"}` for an integer) answered HTTP 500; it now answers 400 `INVALID_ARGUMENT`, merge routes included. The upload line error no longer names Java classes.
 - A unary gRPC call kept running on the backend after its HTTP caller disconnected or cancelled; the gateway now cancels it. A call shared by coalesced requests (response cache) keeps running for the callers that remain.
 
 ## [1.1.0] - 2026-12-13

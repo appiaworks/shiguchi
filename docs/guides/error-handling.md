@@ -86,6 +86,9 @@ A stream that goes over the cap after it has started ends with that error in-ban
 A request body that isn't well-formed JSON, or isn't a JSON object where the message needs one,
 answers 400 `INVALID_ARGUMENT` with a message starting `Request body: `. The backend is not called.
 
+A value its field cannot take, such as `"abc"` for an integer, whether it arrives in the body, a path
+variable or a query parameter, also answers 400 `INVALID_ARGUMENT`.
+
 ## Default error body
 
 ```json

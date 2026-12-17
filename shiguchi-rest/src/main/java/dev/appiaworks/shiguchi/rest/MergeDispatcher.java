@@ -160,6 +160,10 @@ public class MergeDispatcher {
                             ? httpSource(sourceRoute, ctx, args, metadata, source)
                             : dispatcher.dispatchStreamingMessages(sourceRoute, ctx, args, metadata))
                     .onErrorResume(e -> {
+                        // The caller's own mistake is a 400 whatever the policy, not a source that failed.
+                        if (e instanceof ClientInput.Rejected) {
+                            return Flux.error(e);
+                        }
                         if (spec.failurePolicy() == MergeSpec.FailurePolicy.BEST_EFFORT) {
                             log.warn(
                                     "[merge] source {} failed, continuing without it: {}",
