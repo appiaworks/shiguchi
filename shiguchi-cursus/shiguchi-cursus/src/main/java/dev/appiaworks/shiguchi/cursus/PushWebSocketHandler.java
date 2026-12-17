@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -62,6 +63,13 @@ public final class PushWebSocketHandler implements WebSocketHandler {
     static final int TOKEN_EXPIRED = 4401;
     /** The BFF session behind a cookie connection ended: sign in again, do not refresh. */
     static final int SESSION_ENDED = 4440;
+    /**
+     * Control frames ({@code pong}, {@code published}, {@code subscribed}, errors) one connection may
+     * leave unread, on top of one per allowed subscription; beyond it the socket is closed with 1008.
+     */
+    private static final int CONTROL_FRAMES = 1024;
+    /** How long the close frame of an overflowing connection may take before the socket is dropped. */
+    private static final Duration ABORT_GRACE = Duration.ofSeconds(5);
 
     private final PushProperties properties;
     private final PushStreams streams;
@@ -181,6 +189,9 @@ public final class PushWebSocketHandler implements WebSocketHandler {
         }
     }
 
+    /** A control frame on the outbound stream, told apart from events so it can be counted. */
+    private record Control(String text) {}
+
     /** One WebSocket: its principal, its topic subscriptions, and the single outbound stream they feed. */
     private final class Connection {
         private final WebSocketSession session;
@@ -188,7 +199,12 @@ public final class PushWebSocketHandler implements WebSocketHandler {
         private final String id;
         private final AtomicReference<Authentication> auth = new AtomicReference<>();
         private final Sinks.Many<Instant> expiries = Sinks.many().unicast().onBackpressureBuffer();
-        private final Sinks.Many<Flux<String>> outbound = Sinks.many().unicast().onBackpressureBuffer();
+        private final Sinks.Many<Flux<?>> outbound = Sinks.many().unicast().onBackpressureBuffer();
+        /** Control frames queued and not yet taken by the socket; bounded by {@link #CONTROL_FRAMES}. */
+        private final AtomicInteger pendingControl = new AtomicInteger();
+        /** Signalled when the control frames overflow: the client writes but does not read. */
+        private final Sinks.One<CloseStatus> overflowed = Sinks.one();
+
         private final Sinks.One<CloseStatus> closing = Sinks.one();
         private final AtomicReference<CloseStatus> closeStatus = new AtomicReference<>();
         private final ConcurrentHashMap<Topic, Sinks.Empty<Void>> subscriptions = new ConcurrentHashMap<>();
@@ -273,7 +289,8 @@ public final class PushWebSocketHandler implements WebSocketHandler {
             Flux<String> frames = outbound.asFlux()
                     // Prefetch 1 per topic, so the per-topic queue is the only buffer; a larger
                     // prefetch measured no faster at a thousand sockets.
-                    .flatMap(Function.identity(), Integer.MAX_VALUE, 1)
+                    .<Object>flatMap(Function.identity(), Integer.MAX_VALUE, 1)
+                    .map(this::written)
                     .takeUntilOther(closing.asMono())
                     .concatWith(Mono.defer(() -> {
                         CloseStatus status = closeStatus.get();
@@ -295,7 +312,11 @@ public final class PushWebSocketHandler implements WebSocketHandler {
                 CloseStatus status = closeStatus.get();
                 return status == null ? session.close() : session.close(status);
             }));
-            return Mono.firstWithSignal(outboundDone, inbound).doFinally(s -> {
+            // The close frame would sit behind the frames the client is not reading, so close the
+            // socket itself and end the handler.
+            Mono<Void> aborted =
+                    overflowed.asMono().flatMap(status -> session.close(status).timeout(ABORT_GRACE, Mono.empty()));
+            return Mono.firstWithSignal(outboundDone, inbound, aborted).doFinally(s -> {
                 reactor.core.Disposable watch = sessionWatch;
                 if (watch != null) watch.dispose();
                 subscriptions.values().forEach(Sinks.Empty::tryEmitEmpty);
@@ -317,7 +338,23 @@ public final class PushWebSocketHandler implements WebSocketHandler {
         }
 
         private void send(String frame) {
-            outbound.tryEmitNext(Flux.just(frame));
+            if (closeStatus.get() != null) return; // closing: outbound no longer takes frames
+            if (pendingControl.incrementAndGet()
+                    > CONTROL_FRAMES + properties.getConnection().getMaxSubscriptions()) {
+                CloseStatus status = new CloseStatus(POLICY, "too many unread frames");
+                if (closeStatus.compareAndSet(null, status)) overflowed.tryEmitValue(status);
+                return;
+            }
+            if (outbound.tryEmitNext(Flux.just(new Control(frame))).isFailure()) pendingControl.decrementAndGet();
+        }
+
+        /** The text of a frame on its way to the socket. */
+        private String written(Object frame) {
+            if (frame instanceof Control control) {
+                pendingControl.decrementAndGet();
+                return control.text();
+            }
+            return (String) frame;
         }
 
         // ---- inbound frames ----

@@ -170,6 +170,147 @@ class PushDeliveriesTest {
         assertThat(delivery("dropped:queue_full").delivered()).isFalse();
     }
 
+    @Test
+    @DisplayName(
+            "GIVEN a store that stalls WHEN far more deliveries arrive than it takes SHOULD drop and count the excess and keep writing afterwards")
+    void given_stalled_store_when_flooded_should_drop_excess_and_keep_writing() throws InterruptedException {
+        StalledStore stalled = new StalledStore();
+        PushDeliveries slow = new PushDeliveries(properties, stalled);
+        PushConnections registry = new PushConnections();
+        registry.setDeliveries(slow);
+        PushConnections.Live live = registry.open("sse", null);
+        try {
+            for (int i = 0; i < 100_000; i++) live.delivered(event(ORDERS, "f" + i));
+            // Let the batch timeout fire with the store still stalled.
+            Thread.sleep(PushDeliveries.BATCH_WAIT.toMillis() * 3);
+
+            stalled.release();
+            Thread.sleep(PushDeliveries.BATCH_WAIT.toMillis() * 3);
+            live.delivered(event(ORDERS, "after"));
+
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (!stalled.written.contains("after") && System.nanoTime() < deadline) Thread.sleep(20);
+            assertThat(stalled.written).contains("after");
+            assertThat(stalled.written.size()).isLessThan(PushDeliveries.PENDING + 33 * PushDeliveries.BATCH);
+            assertThat(stalled.written.size() + slow.droppedRecords()).isEqualTo(100_001);
+        } finally {
+            slow.destroy();
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN more events than the counts keep WHEN recorded SHOULD evict the oldest first even when it was recorded again")
+    void given_more_events_than_kept_when_recorded_should_evict_oldest_first() {
+        PushConnections.Live live = connections.open("sse", null);
+        live.delivered(event(TICKER, "first"));
+        live.delivered(event(TICKER, "second"));
+        for (int i = 2; i < PushDeliveries.RECENT_EVENTS; i++) live.delivered(event(TICKER, "e" + i));
+        live.delivered(event(TICKER, "first"));
+        assertThat(deliveries.recentEvents()).isEqualTo(PushDeliveries.RECENT_EVENTS);
+        assertThat(delivered(TICKER, "first")).isEqualTo(2L);
+
+        live.delivered(event(TICKER, "newest"));
+
+        assertThat(deliveries.recentEvents()).isEqualTo(PushDeliveries.RECENT_EVENTS);
+        assertThat(delivered(TICKER, "first")).isZero();
+        assertThat(delivered(TICKER, "second")).isEqualTo(1L);
+        assertThat(delivered(TICKER, "newest")).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN many threads recording the same and new events WHEN they finish SHOULD count every delivery and drop and keep the cap")
+    void given_concurrent_recording_when_done_should_count_exactly_and_keep_cap() throws Exception {
+        PushConnections.Live live = connections.open("sse", null);
+        int threads = 8;
+        int rounds = 5_000;
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            List<java.util.concurrent.Callable<Object>> tasks = new java.util.ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                tasks.add(java.util.concurrent.Executors.callable(() -> {
+                    for (int i = 0; i < rounds; i++) {
+                        live.delivered(event(TICKER, "shared" + i % 10));
+                        live.dropped(event("ticker:2", "shared" + i % 10), "queue_full");
+                    }
+                }));
+            }
+            for (var done : pool.invokeAll(tasks)) done.get();
+            assertThat(deliveries.recentEvents()).isEqualTo(20);
+            for (int i = 0; i < 10; i++) {
+                assertThat(delivered(TICKER, "shared" + i)).isEqualTo(threads * rounds / 10);
+                assertThat(deliveries
+                                .report(Topic.parse("ticker:2"), "shared" + i, 1)
+                                .block())
+                        .containsEntry("dropped", (long) threads * rounds / 10);
+            }
+
+            tasks.clear();
+            for (int t = 0; t < threads; t++) {
+                String prefix = "t" + t + "-";
+                tasks.add(java.util.concurrent.Executors.callable(() -> {
+                    for (int i = 0; i < rounds; i++) live.delivered(event(TICKER, prefix + i));
+                }));
+            }
+            for (var done : pool.invokeAll(tasks)) done.get();
+            assertThat(deliveries.recentEvents()).isEqualTo(PushDeliveries.RECENT_EVENTS);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private long delivered(String topic, String id) {
+        return (long) deliveries.report(Topic.parse(topic), id, 1).block().get("delivered");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a store that stalls WHEN deliveries trickle in for more batch timeouts than the writer prefetches SHOULD keep writing afterwards")
+    void given_stalled_store_when_deliveries_trickle_should_keep_writing() throws InterruptedException {
+        StalledStore stalled = new StalledStore();
+        PushDeliveries slow = new PushDeliveries(properties, stalled);
+        PushConnections registry = new PushConnections();
+        registry.setDeliveries(slow);
+        PushConnections.Live live = registry.open("sse", null);
+        try {
+            // One partial batch per timeout: more of them than the 32 the writer asks for.
+            for (int i = 0; i < 36; i++) {
+                live.delivered(event(ORDERS, "t" + i));
+                Thread.sleep(PushDeliveries.BATCH_WAIT.toMillis() + 50);
+            }
+
+            stalled.release();
+            live.delivered(event(ORDERS, "after"));
+
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (!stalled.written.contains("after") && System.nanoTime() < deadline) Thread.sleep(20);
+            assertThat(stalled.written).contains("t0", "t35", "after");
+        } finally {
+            slow.destroy();
+        }
+    }
+
+    /** A store whose writes do not complete until {@link #release}. */
+    private static final class StalledStore extends NoDeliveryLogStore {
+        private final reactor.core.publisher.Sinks.One<Void> gate = reactor.core.publisher.Sinks.one();
+        final java.util.Set<String> written = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        void release() {
+            gate.tryEmitEmpty();
+        }
+
+        @Override
+        public boolean deliveryLog() {
+            return true;
+        }
+
+        @Override
+        public Mono<Void> recordDeliveries(List<PushDelivery> batch) {
+            return gate.asMono().then(Mono.fromRunnable(() -> batch.forEach(d -> written.add(d.eventId()))));
+        }
+    }
+
     private static PushDelivery delivery(String outcome) {
         return new PushDelivery(Topic.parse(ORDERS), "o1", "c1", "alice", "sse", Instant.now(), outcome);
     }
@@ -199,7 +340,7 @@ class PushDeliveriesTest {
     }
 
     /** A store that keeps no delivery log, as the default {@link PushStore} does. */
-    private static final class NoDeliveryLogStore implements PushStore {
+    private static class NoDeliveryLogStore implements PushStore {
         @Override
         public Mono<PushEvent> append(PushEvent event, int historySize, Duration historyTtl) {
             return Mono.error(new UnsupportedOperationException());

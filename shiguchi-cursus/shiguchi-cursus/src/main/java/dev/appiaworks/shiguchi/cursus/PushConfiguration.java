@@ -52,7 +52,7 @@ public class PushConfiguration {
         return new MemoryPushBroker();
     }
 
-    @Bean
+    @Bean(initMethod = "start", destroyMethod = "close")
     @ConditionalOnMissingBean(PushStore.class)
     @ConditionalOnProperty(prefix = "shiguchi.cursus", name = "store", havingValue = "MEMORY", matchIfMissing = true)
     public PushStore pushMemoryStore() {
@@ -122,8 +122,10 @@ public class PushConfiguration {
 
     /** Delivery counts for recent events, and the delivery log of the namespaces that ask for one. */
     @Bean
-    public PushDeliveries pushDeliveries(PushProperties properties, PushStore store) {
-        return new PushDeliveries(properties, store);
+    public PushDeliveries pushDeliveries(PushProperties properties, PushStore store, PushMetrics metrics) {
+        PushDeliveries deliveries = new PushDeliveries(properties, store);
+        metrics.registerDeliveries(deliveries);
+        return deliveries;
     }
 
     /** The cluster-wide connection registry: who is connected where, and who listens to a topic. */

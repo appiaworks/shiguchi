@@ -3,8 +3,11 @@ package dev.appiaworks.shiguchi.cursus;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -190,5 +193,129 @@ class MemoryPushStoreTest {
         Thread.sleep(10);
 
         assertThat(store.lease(leaseKey, "gw-b", Duration.ofSeconds(5)).block()).isTrue();
+    }
+
+    @Test
+    @DisplayName("sweep removes the history of an idle topic past its ttl and keeps the gap signal")
+    void given_idle_topic_past_ttl_when_swept_should_drop_it_and_keep_trimmed_through() {
+        MutableClock clock = new MutableClock();
+        MemoryPushStore swept = new MemoryPushStore(clock);
+        PushEvent stored = swept.append(event(topic), 10, Duration.ofMinutes(1)).block();
+
+        clock.advance(Duration.ofMinutes(2));
+        swept.sweep();
+
+        assertThat(swept.topicCount()).isZero();
+        assertThat(swept.historyLength(topic)).isZero();
+        assertThat(swept.trimmedThrough(topic).block()).isEqualTo(stored.id());
+        assertThat(swept.headId(topic).block()).isEqualTo(stored.id());
+    }
+
+    @Test
+    @DisplayName("sweep drops lapsed session cursors")
+    void given_lapsed_session_cursor_when_swept_should_leave_nothing_to_sweep() throws Exception {
+        MemoryPushStore swept = new MemoryPushStore();
+        swept.ack("s1", topic, "1", Duration.ofMillis(1)).block();
+        Thread.sleep(20);
+
+        swept.sweep();
+
+        assertThat(swept.sweepSessions().block()).isZero();
+    }
+
+    @Test
+    @DisplayName("a swept topic still rejects an explicit id at or below what it dropped, and reports the gap")
+    void given_swept_topic_when_appended_again_should_keep_dedupe_and_gap_signal() {
+        MutableClock clock = new MutableClock();
+        MemoryPushStore swept = new MemoryPushStore(clock);
+        swept.appendWithId(event(topic), 5, 10, Duration.ofMinutes(1)).block();
+        clock.advance(Duration.ofMinutes(2));
+        swept.sweep();
+
+        assertThatThrownBy(() -> swept.appendWithId(event(topic), 5, 10, Duration.ofMinutes(1))
+                        .block())
+                .isInstanceOf(PushException.class);
+        assertThat(swept.topicCount()).isZero();
+
+        clock.advance(Duration.ofMinutes(-2));
+        swept.appendWithId(event(topic), 6, 10, Duration.ofMinutes(1)).block();
+        assertThat(swept.trimmedThrough(topic).block()).isEqualTo(MemoryPushStore.formatId(5));
+        assertThat(swept.historyLength(topic)).isOne();
+    }
+
+    @Test
+    @DisplayName("past the tombstone cap a forgotten topic still reports the gap through the watermark")
+    void given_more_swept_topics_than_kept_when_asked_should_report_at_least_the_gap() {
+        MutableClock clock = new MutableClock();
+        MemoryPushStore swept = new MemoryPushStore(clock, Duration.ofMinutes(1), 1);
+        Topic other = Topic.parse("orders:456");
+        String first =
+                swept.append(event(topic), 10, Duration.ofMinutes(1)).block().id();
+        clock.advance(Duration.ofMinutes(2));
+        swept.sweep();
+        swept.append(event(other), 10, Duration.ofMinutes(1)).block();
+        clock.advance(Duration.ofMinutes(2));
+        swept.sweep();
+
+        assertThat(swept.trimmedThrough(topic).block()).isEqualTo(first);
+    }
+
+    @Test
+    @DisplayName("a topic within its ttl, or without one, survives the sweep")
+    void given_live_topic_when_swept_should_keep_it() {
+        MutableClock clock = new MutableClock();
+        MemoryPushStore swept = new MemoryPushStore(clock);
+        swept.append(event(topic), 10, Duration.ofHours(1)).block();
+        swept.append(event(Topic.parse("orders:456")), 10, null).block();
+        clock.advance(Duration.ofMinutes(2));
+
+        swept.sweep();
+
+        assertThat(swept.topicCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("start sweeps periodically until close")
+    void given_started_store_when_time_passes_should_sweep_until_closed() throws Exception {
+        MutableClock clock = new MutableClock();
+        MemoryPushStore swept = new MemoryPushStore(clock, Duration.ofMillis(10), 10);
+        swept.append(event(topic), 10, Duration.ofMinutes(1)).block();
+        clock.advance(Duration.ofMinutes(2));
+
+        swept.start();
+        try {
+            for (int i = 0; i < 500 && swept.topicCount() > 0; i++) Thread.sleep(10);
+            assertThat(swept.topicCount()).isZero();
+        } finally {
+            swept.close();
+        }
+        assertThat(swept.running()).isFalse();
+    }
+
+    private static PushEvent event(Topic topic) {
+        return new PushEvent(topic, null, "{}".getBytes(), null, null, null);
+    }
+
+    private static final class MutableClock extends Clock {
+        private volatile Instant now = Instant.now();
+
+        void advance(Duration by) {
+            now = now.plus(by);
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
     }
 }
