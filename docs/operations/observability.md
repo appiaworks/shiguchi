@@ -395,6 +395,14 @@ For structured output with this file, include
 `org/springframework/boot/logging/logback/structured-console-appender.xml` in place of
 `console-appender.xml`.
 
+### Repeated warnings
+
+A WARN that any request can trigger is logged at most 10 times a minute for each source: rate limiter and
+authorization policy failures, merge source failures, GraphQL upstream errors, federation representations, proto
+validation violations and BFF session lookups. Lines over the limit are logged at DEBUG, and the first WARN of a
+later minute is preceded by `Suppressed N warnings like: ...`. To see every line, set the logger of the class to
+`DEBUG`. Do not alert on the number of these lines.
+
 ## Health and readiness
 
 The gateway is a standard Spring Boot app: actuator `health` works out of the box, and the

@@ -5,6 +5,7 @@ import com.google.protobuf.Descriptors.MethodDescriptor;
 import dev.appiaworks.shiguchi.authz.AuthorizationRequest;
 import dev.appiaworks.shiguchi.gateway.GatewayAuthorizationEnforcer;
 import dev.appiaworks.shiguchi.gateway.GrpcMetadataPopulator;
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import dev.appiaworks.shiguchi.rest.ReactiveGrpcDispatcher;
 import dev.appiaworks.shiguchi.routing.ConventionArgMapper;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
@@ -43,6 +44,7 @@ import reactor.core.publisher.Mono;
 public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
 
     private static final Logger log = LoggerFactory.getLogger(DynamicGraphQlDataFetcher.class);
+    private final LogThrottle warnings = new LogThrottle();
 
     private final int maxStreamItems;
     private final GrpcRouteRegistry registry;
@@ -241,7 +243,8 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
                                             route, ctx, finalArgs, metadata, projection)))
                     .map(item -> applyResponseTransforms(item, route))
                     .doOnNext(item -> log.debug("[GraphQL← stream] {} item={}", fieldName, item))
-                    .doOnError(t -> log.warn(
+                    .doOnError(t -> warnings.warn(
+                            log,
                             "[GraphQL← stream ERROR] field={} service={}/{} error={}",
                             fieldName,
                             route.getFullServiceName(),
@@ -300,7 +303,8 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
                         fieldName,
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
                         result))
-                .doOnError(t -> log.warn(
+                .doOnError(t -> warnings.warn(
+                        log,
                         "[GraphQL← ERROR] field={} service={}/{} elapsed={}ms",
                         fieldName,
                         route.getFullServiceName(),

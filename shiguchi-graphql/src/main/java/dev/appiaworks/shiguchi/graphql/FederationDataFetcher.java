@@ -2,6 +2,7 @@ package dev.appiaworks.shiguchi.graphql;
 
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
 import dev.appiaworks.shiguchi.gateway.GrpcMetadataPopulator;
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import graphql.GraphQLError;
 import graphql.GraphqlErrorBuilder;
 import graphql.execution.DataFetcherExceptionHandlerParameters;
@@ -36,6 +37,7 @@ import reactor.core.publisher.Mono;
 public class FederationDataFetcher {
 
     private static final Logger log = LoggerFactory.getLogger(FederationDataFetcher.class);
+    private final LogThrottle warnings = new LogThrottle();
 
     private final GraphQlSchemaBuilder schemaBuilder;
     private final BatchLoaderPipeline pipeline;
@@ -104,18 +106,19 @@ public class FederationDataFetcher {
             Map<String, Object> rep = representations.get(i);
             String typeName = (String) rep.get("__typename");
             if (typeName == null) {
-                log.warn("[Federation] Representation at index {} missing __typename; skipping", i);
+                warnings.warn(log, "[Federation] Representation at index {} missing __typename; skipping", i);
                 continue;
             }
             String keyField = typeToKeyField.get(typeName);
             if (keyField == null) {
-                log.warn("[Federation] No @key registered for type '{}'; skipping", printable(typeName));
+                warnings.warn(log, "[Federation] No @key registered for type '{}'; skipping", printable(typeName));
                 continue;
             }
             Object idObj = rep.get(keyField);
             // A blank string key is no key (an unset proto3 string): no backend call, the entity is null.
             if (idObj == null || GrpcRelationshipDataFetcher.blank(idObj)) {
-                log.warn(
+                warnings.warn(
+                        log,
                         "[Federation] Representation for type '{}' missing key field '{}'; skipping",
                         typeName,
                         keyField);
@@ -137,7 +140,8 @@ public class FederationDataFetcher {
             List<String> ids = idsByType.get(typeName);
 
             if (!pipeline.has(typeName)) {
-                log.warn(
+                warnings.warn(
+                        log,
                         "[Federation] No batch loader for type '{}'; {} representations will be null",
                         typeName,
                         ids.size());
@@ -160,7 +164,8 @@ public class FederationDataFetcher {
                         }
                     })
                     .exceptionally(ex -> {
-                        log.warn("[Federation] Batch load failed for type '{}': {}", typeName, ex.getMessage());
+                        warnings.warn(
+                                log, "[Federation] Batch load failed for type '{}': {}", typeName, ex.getMessage());
                         errors.add(entityError(env, ex));
                         return null;
                     });
@@ -194,6 +199,7 @@ public class FederationDataFetcher {
         if (env.getField() != null) fallback.location(env.getField().getSourceLocation());
         return fallback.build();
     }
+
     /** A client-chosen value, safe to put on one log line: control characters escaped, length capped. */
     private static String printable(String value) {
         int end = Math.min(value.length(), 128);

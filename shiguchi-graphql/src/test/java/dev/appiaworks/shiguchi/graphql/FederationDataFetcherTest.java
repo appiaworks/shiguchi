@@ -144,6 +144,29 @@ class FederationDataFetcherTest {
         });
     }
 
+    @Test
+    @DisplayName("Given many unknown representations, when fetchEntities called, should not WARN once for each")
+    void GIVEN_manyUnknownRepresentations_WHEN_fetchEntities_SHOULD_boundTheWarnings() throws Exception {
+        List<Map<String, Object>> reps =
+                java.util.Collections.nCopies(100, Map.<String, Object>of("__typename", "Nope"));
+        when(env.getArgument("representations")).thenReturn(reps);
+        when(env.getGraphQlContext()).thenReturn(graphQlContext);
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(FederationDataFetcher.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            data(fetcher.fetchEntities(env)).get();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list)
+                .filteredOn(event -> event.getLevel() == ch.qos.logback.classic.Level.WARN)
+                .hasSize(10);
+    }
+
     // ---------------------------------------------------------------------------
     // fetchEntities() with missing __typename or unknown types
     // ---------------------------------------------------------------------------
