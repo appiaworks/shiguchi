@@ -241,6 +241,8 @@ shiguchi:
     response-cache:
       enabled: true
       max-entries: 2000            # whole responses kept; least recently used go first
+      max-size: 64MB               # approximate JSON bytes of all of them
+      max-entry-size: 1MB          # a larger response is served but not stored
       stale-while-revalidate: 0s   # serve an expired entry this long while one refresh runs
       vary-by-principal: true      # one entry per caller
       vary-headers: [X-Tenant]     # request headers whose values join the key
@@ -263,6 +265,12 @@ keyed per caller whatever the setting, and so is every field while a custom `Gat
 the second caller. (REST needs no such rule: its cache is read after authorization.) A hit for the same
 caller still skips the authorizer and policies until the entry expires. A response is stored only when it has data and no errors; one with
 errors is returned and forgotten.
+
+**Bounds.** An entry's size is the approximate length of its `data` and `extensions` as JSON; the
+heap it takes is larger. A response over `max-entry-size` is returned and not stored, under either
+provider. With the default provider `max-entries` and `max-size` both apply (a small entry counts as
+at least `max-size / max-entries`), and an entry is dropped once past its TTL and stale window. With
+`provider: SPRING` the cache manager bounds and expires the entries.
 
 **Invalidation.** A mutation always runs, then evicts every entry built from the gRPC services
 behind its root fields. A mutation whose root selection the cache cannot read (a fragment spread

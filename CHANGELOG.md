@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The GraphQL response cache is bounded by size:** new `shiguchi.graphql.response-cache.max-size` (default `64MB`) and `max-entry-size` (default `1MB`), measured as the approximate JSON size of a response. A response over `max-entry-size`, stored before, is now returned and not cached (both providers). With the default provider an entry is also dropped once past its TTL and stale window instead of staying until the `max-entries` bound evicts it.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

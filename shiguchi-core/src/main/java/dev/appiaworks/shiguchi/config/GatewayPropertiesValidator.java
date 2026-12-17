@@ -362,6 +362,14 @@ public class GatewayPropertiesValidator implements Validator {
             if (graphql.getResponseCache().getMaxEntries() < 1) {
                 reject(errors, "graphql.responseCache.maxEntries", "must be at least 1");
             }
+            var maxSize = graphql.getResponseCache().getMaxSize();
+            if (maxSize == null || maxSize.toBytes() <= 0) {
+                reject(errors, "graphql.responseCache.maxSize", "must be a positive size such as 64MB");
+            }
+            var maxEntrySize = graphql.getResponseCache().getMaxEntrySize();
+            if (maxEntrySize == null || maxEntrySize.toBytes() <= 0) {
+                reject(errors, "graphql.responseCache.maxEntrySize", "must be a positive size such as 1MB");
+            }
             java.time.Duration swr = graphql.getResponseCache().getStaleWhileRevalidate();
             if (swr != null && swr.isNegative()) {
                 reject(errors, "graphql.responseCache.staleWhileRevalidate", "must not be negative");

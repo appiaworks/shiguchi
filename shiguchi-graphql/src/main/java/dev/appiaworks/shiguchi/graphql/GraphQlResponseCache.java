@@ -2,6 +2,7 @@ package dev.appiaworks.shiguchi.graphql;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import dev.appiaworks.shiguchi.cache.store.Envelope;
 import dev.appiaworks.shiguchi.cache.store.Hashing;
 import dev.appiaworks.shiguchi.cache.store.RemoteCacheStore;
@@ -34,11 +35,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.util.unit.DataSize;
 import reactor.core.publisher.Mono;
 
 /**
@@ -48,8 +51,10 @@ import reactor.core.publisher.Mono;
  * granted authorities. {@link GraphQlResponseCacheInterceptor} decides per request; this class
  * holds the entries, the parsed shape of each document and the counters.
  *
- * <p>With the {@code SHIGUCHI} provider the entries live in memory on each instance, bounded by
- * {@code max-entries}, and a schema reload empties them. With {@code SPRING} they live in a Spring
+ * <p>A response whose approximate JSON size ({@link ResultSize}) exceeds {@code max-entry-size} is
+ * not stored. With the {@code SHIGUCHI} provider the entries live in memory on each instance, bounded
+ * by {@code max-entries} and {@code max-size}, dropped once past their TTL and stale window, and a
+ * schema reload empties them. With {@code SPRING} they live in a Spring
  * cache shared by every instance on it: a mutation bumps the epoch of each service it touched (a
  * root field the cache cannot read bumps the global one), every entry records the epochs current
  * when its lookup ran and is valid only while they still are, and every storage key carries the
@@ -61,6 +66,7 @@ class GraphQlResponseCache implements SchemaReloadListener {
     static final String METER = "shiguchi.graphql.response.cache";
     static final String GLOBAL_EPOCH = "global";
     static final String SERVICE_EPOCH = "svc:";
+    private static final int ENTRY_OVERHEAD = 256;
 
     enum Outcome {
         HIT,
@@ -75,22 +81,32 @@ class GraphQlResponseCache implements SchemaReloadListener {
         final Instant storedAt;
         final Instant expiresAt;
         final Instant staleUntil;
+        /** Approximate bytes it holds; only an in-memory entry is weighed. */
+        final long size;
 
-        Entry(ExecutionResult result, Set<String> services, Instant storedAt, Duration ttl, Duration swr) {
+        Entry(ExecutionResult result, Set<String> services, Instant storedAt, Duration ttl, Duration swr, long size) {
             this(
                     result,
                     services,
                     storedAt,
                     storedAt.plus(ttl),
-                    storedAt.plus(ttl).plus(swr));
+                    storedAt.plus(ttl).plus(swr),
+                    size);
         }
 
-        Entry(ExecutionResult result, Set<String> services, Instant storedAt, Instant expiresAt, Instant staleUntil) {
+        Entry(
+                ExecutionResult result,
+                Set<String> services,
+                Instant storedAt,
+                Instant expiresAt,
+                Instant staleUntil,
+                long size) {
             this.result = result;
             this.services = Set.copyOf(services);
             this.storedAt = storedAt;
             this.expiresAt = expiresAt;
             this.staleUntil = staleUntil;
+            this.size = size;
         }
 
         boolean fresh(Instant now) {
@@ -187,9 +203,7 @@ class GraphQlResponseCache implements SchemaReloadListener {
             SchemaFingerprint memo = new SchemaFingerprint();
             this.fingerprint = () -> memo.get(registry);
         }
-        this.entries = Caffeine.newBuilder()
-                .maximumSize(remote == null ? config.getMaxEntries() : 0)
-                .build();
+        this.entries = entries(remote == null ? config.getMaxEntries() : 0);
         this.shapes = Caffeine.newBuilder().maximumSize(config.getMaxEntries()).build();
         for (Outcome o : Outcome.values()) {
             counts.put(o, new AtomicLong());
@@ -202,6 +216,34 @@ class GraphQlResponseCache implements SchemaReloadListener {
                                 .register(meters));
             }
         }
+    }
+
+    /**
+     * Bounded by {@code max-size} and {@code maxEntries} together: Caffeine takes one bound, so no
+     * entry weighs less than its share {@code max-size / maxEntries}. An entry goes once past its
+     * stale window.
+     */
+    private Cache<String, Entry> entries(long maxEntries) {
+        long maxBytes = bytes(config.getMaxSize(), 64L << 20);
+        int share = maxEntries > 0 ? (int) Math.clamp(maxBytes / maxEntries, 1, Integer.MAX_VALUE) : 1;
+        long maxWeight = maxEntries > maxBytes / share ? maxBytes : maxEntries * share;
+        return Caffeine.newBuilder()
+                .maximumWeight(maxWeight)
+                .weigher((String key, Entry entry) ->
+                        (int) Math.clamp(entry.size + ENTRY_OVERHEAD, share, Integer.MAX_VALUE))
+                .expireAfter(Expiry.creating((String key, Entry entry) -> {
+                    Duration left = Duration.between(clock.instant(), entry.staleUntil);
+                    return left.isNegative() ? Duration.ZERO : left;
+                }))
+                .ticker(() -> {
+                    Instant now = clock.instant();
+                    return TimeUnit.SECONDS.toNanos(now.getEpochSecond()) + now.getNano();
+                })
+                .build();
+    }
+
+    private static long bytes(DataSize size, long fallback) {
+        return size == null ? fallback : size.toBytes();
     }
 
     Clock clock() {
@@ -407,7 +449,8 @@ class GraphQlResponseCache implements SchemaReloadListener {
                         plan.services(),
                         Instant.ofEpochMilli(stored.storedAtMillis()),
                         Instant.ofEpochMilli(stored.freshUntilMillis()),
-                        Instant.ofEpochMilli(stored.staleUntilMillis()));
+                        Instant.ofEpochMilli(stored.staleUntilMillis()),
+                        0);
             }
             return new Lookup(storeKey, entry, current);
         });
@@ -416,16 +459,20 @@ class GraphQlResponseCache implements SchemaReloadListener {
     /**
      * Stores {@code result} for what {@code lookup} found. On {@code SPRING} it is written under the
      * epochs read at the lookup, so a mutation that landed while the query ran leaves it invalid; it
-     * is not written at all when those epochs are unknown or the value cannot be encoded.
+     * is not written at all when those epochs are unknown or the value cannot be encoded. Under either
+     * provider a result larger than {@code max-entry-size} is not stored.
      *
      * @return whether it was stored (on {@code SPRING}: handed to the store's write lane)
      */
     boolean store(Lookup lookup, ExecutionResult result, Plan plan) {
         Duration ttl = plan.ttl();
+        long maxEntrySize = bytes(config.getMaxEntrySize(), 1L << 20);
+        long size = ResultSize.of(result, maxEntrySize);
+        if (size > maxEntrySize) return false;
         if (remote == null) {
             entries.put(
                     lookup.storeKey(),
-                    new Entry(result, plan.services(), clock.instant(), ttl, staleWhileRevalidate()));
+                    new Entry(result, plan.services(), clock.instant(), ttl, staleWhileRevalidate(), size));
             return true;
         }
         if (lookup.epochs() == null) return false;

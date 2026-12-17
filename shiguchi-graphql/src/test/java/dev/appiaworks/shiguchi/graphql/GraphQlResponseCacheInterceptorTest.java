@@ -39,6 +39,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.unit.DataSize;
 import reactor.core.publisher.Mono;
 
 class GraphQlResponseCacheInterceptorTest {
@@ -588,5 +589,58 @@ class GraphQlResponseCacheInterceptorTest {
         }
 
         assertThat(cache.size()).isLessThanOrEqualTo(2);
+    }
+
+    private WebGraphQlInterceptor.Chain nameOfLength(int length) {
+        return request -> Mono.fromSupplier(() -> {
+            executions.incrementAndGet();
+            return new WebGraphQlResponse(new DefaultExecutionGraphQlResponse(
+                    request.toExecutionInput(),
+                    ExecutionResultImpl.newExecutionResult()
+                            .data(Map.of("item", Map.of("id", "1", "name", "x".repeat(length))))
+                            .build()));
+        });
+    }
+
+    @Test
+    @DisplayName("GIVEN a cached entry WHEN its TTL and stale window have passed SHOULD free it without a lookup")
+    void given_cached_entry_when_ttl_and_stale_window_passed_should_free_it() {
+        config.setStaleWhileRevalidate(Duration.ofSeconds(10));
+        rebuild();
+        run(http(ITEM_QUERY, Map.of("id", "1")));
+
+        clock.advance(Duration.ofSeconds(39));
+        assertThat(cache.size()).isEqualTo(1);
+        clock.advance(Duration.ofSeconds(2));
+
+        assertThat(cache.size()).isZero();
+    }
+
+    @Test
+    @DisplayName("GIVEN a response over max-entry-size WHEN it is sent twice SHOULD serve it and store nothing")
+    void given_response_over_max_entry_size_when_sent_twice_should_not_store_it() {
+        WebGraphQlInterceptor.Chain big = nameOfLength(1_100_000);
+
+        WebGraphQlResponse first = run(big, http(ITEM_QUERY, Map.of("id", "1")), "alice");
+        run(big, http(ITEM_QUERY, Map.of("id", "1")), "alice");
+
+        assertThat(name(first)).hasSize(1_100_000);
+        assertThat(cacheStatus(first)).isEqualTo("shiguchi; fwd=miss");
+        assertThat(executions).hasValue(2);
+        assertThat(cache.size()).isZero();
+    }
+
+    @Test
+    @DisplayName("GIVEN max-size WHEN more response bytes are cached SHOULD stay within it")
+    void given_max_size_when_more_bytes_cached_should_stay_within_it() {
+        config.setMaxSize(DataSize.ofKilobytes(2));
+        rebuild();
+        WebGraphQlInterceptor.Chain sixHundred = nameOfLength(600);
+
+        for (int i = 0; i < 10; i++) {
+            run(sixHundred, http(ITEM_QUERY, Map.of("id", Integer.toString(i))), "alice");
+        }
+
+        assertThat(cache.size()).isBetween(1L, 2L);
     }
 }

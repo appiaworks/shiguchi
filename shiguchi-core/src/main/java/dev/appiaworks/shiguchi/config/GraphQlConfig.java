@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import org.springframework.util.unit.DataSize;
 
 /**
  * The generated GraphQL surface: whether it is served, and the limits and conversion behaviour
@@ -190,6 +191,15 @@ public class GraphQlConfig {
 
         /** Responses kept; the least recently used go first. */
         private long maxEntries = 2000;
+
+        /**
+         * Approximate bytes of JSON the cached responses may hold in memory, the least recently used
+         * going first. Like {@link #maxEntries} it bounds only {@link CacheProvider#SHIGUCHI}.
+         */
+        private DataSize maxSize = DataSize.ofMegabytes(64);
+
+        /** A response whose approximate JSON size is larger is served but never stored. */
+        private DataSize maxEntrySize = DataSize.ofMegabytes(1);
 
         /**
          * How long past its TTL an entry is still served while one background refresh runs. Zero:
