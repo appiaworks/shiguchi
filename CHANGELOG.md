@@ -22,6 +22,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A malformed JSON request body on a unary, merge or server-streaming route answered HTTP 500 with an `ERROR` stack trace; it now answers 400 `INVALID_ARGUMENT` (`Request body: ...`).
 - A value of the wrong type in a request body, path variable or query parameter (`{"count":"abc"}` for an integer) answered HTTP 500; it now answers 400 `INVALID_ARGUMENT`, merge routes included. The upload line error no longer names Java classes.
 - A unary gRPC call kept running on the backend after its HTTP caller disconnected or cancelled; the gateway now cancels it. A call shared by coalesced requests (response cache) keeps running for the callers that remain.
+||||||| 386f02e5
+### Fixed
+
+- gRPC proxy: flow control now reaches the other side of the call. The proxy requests the next
+  message only when the receiving side is ready for it, so a slow caller slows down the backend (and
+  a slow backend the caller). Before, the proxy read as fast as the sender could send and buffered
+  what the receiver had not taken, without limit.
+- gRPC proxy: cached method definitions are keyed by the service context itself instead of its
+  identity hash code, which two contexts can share.
+
+### Changed
+
+- gRPC proxy: messages are forwarded as raw bytes instead of being parsed and serialized again. A
+  payload that is not valid protobuf is no longer rejected by the proxy; it reaches the other side
+  unchanged and is rejected there.
 
 ## [1.1.0] - 2026-12-13
 
