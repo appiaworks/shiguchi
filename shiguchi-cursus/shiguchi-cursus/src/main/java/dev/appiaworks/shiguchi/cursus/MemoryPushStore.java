@@ -627,7 +627,10 @@ public final class MemoryPushStore implements PushStore, AutoCloseable {
     }
 
     static String formatId(long sequence) {
-        return String.format("%019d", sequence);
+        // Built by hand: a publish formats one id, and String.format parses its pattern each time.
+        if (sequence < 0) return String.format("%019d", sequence);
+        String digits = Long.toString(sequence);
+        return digits.length() >= 19 ? digits : "0".repeat(19 - digits.length()) + digits;
     }
 
     private static String formatted(long id) {

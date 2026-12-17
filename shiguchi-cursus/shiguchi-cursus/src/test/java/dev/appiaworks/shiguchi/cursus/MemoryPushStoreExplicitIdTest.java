@@ -87,4 +87,16 @@ class MemoryPushStoreExplicitIdTest {
         assertThat(stored.id()).isEqualTo(MemoryPushStore.formatId(5));
         assertThat(store.historyLength(topic)).isZero();
     }
+
+    @Test
+    @DisplayName("GIVEN any sequence number WHEN formatted as an id SHOULD equal the zero-padded 19 character form")
+    void given_sequence_when_formatted_should_equal_zero_padded_form() {
+        long[] sequences = {
+            0, 1, 42, 999_999_999_999_999_999L, 1_000_000_000_000_000_000L, Long.MAX_VALUE, -5, Long.MIN_VALUE
+        };
+        for (long sequence : sequences) {
+            assertThat(MemoryPushStore.formatId(sequence))
+                    .isEqualTo(String.format(java.util.Locale.ROOT, "%019d", sequence));
+        }
+    }
 }
