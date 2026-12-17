@@ -14,22 +14,38 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
+import dev.appiaworks.shiguchi.cursus.MemoryPushBroker;
+import dev.appiaworks.shiguchi.cursus.MemoryPushStore;
+import dev.appiaworks.shiguchi.cursus.PushConnections;
 import dev.appiaworks.shiguchi.cursus.PushEvent;
+import dev.appiaworks.shiguchi.cursus.PushMetrics;
+import dev.appiaworks.shiguchi.cursus.PushProperties;
+import dev.appiaworks.shiguchi.cursus.PushPublisher;
+import dev.appiaworks.shiguchi.cursus.PushShutdown;
+import dev.appiaworks.shiguchi.cursus.PushSubscriptions;
+import dev.appiaworks.shiguchi.cursus.Qos;
 import dev.appiaworks.shiguchi.cursus.Topic;
+import dev.appiaworks.shiguchi.cursus.TopicAuthorizer;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import dev.appiaworks.shiguchi.serde.SerdeSelector;
+import graphql.schema.DataFetchingEnvironment;
+import graphql.schema.DataFetchingEnvironmentImpl;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 import tools.jackson.core.JacksonException;
 
 /**
@@ -206,6 +222,48 @@ class PushGraphQlDataFetcherTest {
         assertThat(second).isSameAs(first);
         assertThat(second.get("payload")).isEqualTo(Map.of("orderId", "7"));
         verify(serde).serializeToMapProjected(any(DynamicMessage.class), eq(descriptor), eq(context), any());
+    }
+
+    @Test
+    @DisplayName("GIVEN two live subscriptions of a topic WHEN an event is published SHOULD emit one shared envelope")
+    @SuppressWarnings("unchecked")
+    void given_twoLiveSubscriptions_when_published_should_emitOneSharedEnvelope() {
+        PushProperties properties = new PushProperties();
+        PushProperties.Namespace namespace = new PushProperties.Namespace();
+        namespace.setQos(Qos.AT_LEAST_ONCE);
+        properties.getNamespaces().put("audit", namespace);
+        MemoryPushBroker broker = new MemoryPushBroker();
+        MemoryPushStore store = new MemoryPushStore();
+        PushMetrics metrics = new PushMetrics(new SimpleMeterRegistry());
+        PushSubscriptions subscriptions = new PushSubscriptions(
+                properties,
+                broker,
+                store,
+                new PushShutdown(),
+                new TopicAuthorizer(null),
+                new PushConnections(),
+                metrics);
+        PushGraphQlDataFetcher fetcher = new PushGraphQlDataFetcher(untypedField(), subscriptions, serde);
+        DataFetchingEnvironment env = DataFetchingEnvironmentImpl.newDataFetchingEnvironment()
+                .arguments(Map.of("topic", "created"))
+                .build();
+        List<Object> first = new CopyOnWriteArrayList<>();
+        List<Object> second = new CopyOnWriteArrayList<>();
+        Disposable a = ((Flux<Object>) fetcher.get(env)).subscribe(first::add);
+        Disposable b = ((Flux<Object>) fetcher.get(env)).subscribe(second::add);
+
+        new PushPublisher(properties, store, broker, metrics)
+                .publish(Topic.parse("audit:created"), "{}".getBytes(StandardCharsets.UTF_8), Map.of(), null)
+                .block();
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (first.isEmpty() || second.isEmpty()) {
+            assertThat(System.nanoTime()).as("delivered within 10 s").isLessThan(deadline);
+            Thread.onSpinWait();
+        }
+        assertThat(second.getFirst()).isSameAs(first.getFirst());
+        a.dispose();
+        b.dispose();
     }
 
     @Test
