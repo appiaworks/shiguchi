@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Refusing a request for its size, media type or gRPC-Web framing no longer fills an exception stack trace.
 - WARN lines that every request can trigger are now limited to 10 a minute per source: rate limiter and
   authorization policy failures, merge source failures, GraphQL upstream errors, federation representations,
   proto validation violations and BFF session lookups. Lines over the limit go to DEBUG, and the next WARN

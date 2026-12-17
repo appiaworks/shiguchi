@@ -609,7 +609,10 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             super(
                     declared >= 0
                             ? "Request body of " + declared + " bytes exceeds the limit of " + limit + " bytes"
-                            : "Request body exceeds the limit of " + limit + " bytes");
+                            : "Request body exceeds the limit of " + limit + " bytes",
+                    null,
+                    true,
+                    false); // no stack trace: a client's mistake, and it is never logged
         }
     }
 
@@ -627,13 +630,13 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
 
     static final class UnsupportedMediaType extends RuntimeException {
         UnsupportedMediaType(String message) {
-            super(message);
+            super(message, null, true, false);
         }
     }
 
     static final class NotAcceptable extends RuntimeException {
         NotAcceptable(String message) {
-            super(message);
+            super(message, null, true, false);
         }
     }
 
