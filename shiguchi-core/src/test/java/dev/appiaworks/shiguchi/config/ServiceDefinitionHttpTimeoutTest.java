@@ -81,4 +81,20 @@ class ServiceDefinitionHttpTimeoutTest {
         assertThat(svc.effectiveHttpTimeout(null, client(Duration.ofSeconds(-2), Duration.ofSeconds(9))))
                 .isEqualTo(Duration.ofSeconds(9));
     }
+
+    @Test
+    @DisplayName("GIVEN an explicit http-timeout and no default-deadline configured WHEN resolved SHOULD use it")
+    void given_httpTimeoutOnly_when_resolved_should_notBeOverriddenByBuiltInDeadline() {
+        var client = new ClientConfig();
+        client.setHttpTimeout(Duration.ofSeconds(120));
+
+        assertThat(new ServiceDefinition().effectiveHttpTimeout("getItem", client))
+                .isEqualTo(Duration.ofSeconds(120));
+    }
+
+    @Test
+    @DisplayName("GIVEN nothing configured WHEN the client is read SHOULD have a 30s default-deadline")
+    void given_defaults_when_clientRead_should_haveThirtySecondDeadline() {
+        assertThat(new ClientConfig().getDefaultDeadline()).isEqualTo(Duration.ofSeconds(30));
+    }
 }

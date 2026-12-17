@@ -287,4 +287,43 @@ class ResponseCacheTest {
 
         assertThat(cache.applies(null)).isTrue();
     }
+
+    @Test
+    @DisplayName("GIVEN two callers coalesced on one flight WHEN one cancels SHOULD still answer the other")
+    void GIVEN_coalescedCallers_WHEN_oneCancels_SHOULD_answerTheOther() {
+        var cache = new ResponseCache(restConfig(true), new SimpleMeterRegistry(), () -> 0L);
+        var policy = new CachePolicy(Duration.ofSeconds(60), CacheVisibility.AUTO, null, Duration.ZERO, true);
+        var key = new ResponseCache.Key("test.Service", "/v1/test", "rest");
+        var upstream = reactor.core.publisher.Sinks.<RenderedResponse>one();
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        var calls = new AtomicInteger();
+        var loader =
+                upstream.asMono().doOnSubscribe(s -> calls.incrementAndGet()).doOnCancel(() -> cancelled.set(true));
+
+        var first = cache.get(key, policy, loader).subscribe();
+        var second = cache.get(key, policy, loader).toFuture();
+        first.dispose();
+        upstream.tryEmitValue(response("data"));
+
+        assertThat(second.join().response()).isNotNull();
+        assertThat(cancelled).isFalse();
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
+    @DisplayName("GIVEN every waiter gone WHEN the upstream call later fails SHOULD free the key for the next caller")
+    void GIVEN_noWaitersLeft_WHEN_upstreamFails_SHOULD_freeTheKey() {
+        var cache = new ResponseCache(restConfig(true), new SimpleMeterRegistry(), () -> 0L);
+        var policy = new CachePolicy(Duration.ofSeconds(60), CacheVisibility.AUTO, null, Duration.ZERO, true);
+        var key = new ResponseCache.Key("test.Service", "/v1/test", "rest");
+        var hung = reactor.core.publisher.Sinks.<RenderedResponse>one();
+
+        cache.get(key, policy, hung.asMono()).subscribe().dispose();
+        // What the call's deadline does to a hung upstream call.
+        hung.tryEmitError(io.grpc.Status.DEADLINE_EXCEEDED.asRuntimeException());
+
+        StepVerifier.create(cache.get(key, policy, Mono.just(response("fresh"))))
+                .assertNext(served -> assertThat(served.outcome()).isEqualTo(ResponseCache.Outcome.MISS))
+                .verifyComplete();
+    }
 }

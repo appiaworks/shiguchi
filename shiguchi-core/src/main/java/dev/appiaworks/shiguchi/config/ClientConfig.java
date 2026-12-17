@@ -82,16 +82,29 @@ public class ClientConfig {
      * instead of holding gateway resources indefinitely. Server-streaming calls are exempt —
      * a deadline would cap the lifetime of intentionally long-lived streams.
      *
-     * <p>{@code Duration.ZERO} (the default) disables the deadline. Override per service
+     * <p>Default 30 s; {@code Duration.ZERO} disables it. Override per service
      * with {@code services[].deadline}.
+     *
+     * <p>The built-in 30 s bounds unary gRPC calls only. Client-streaming uploads and the
+     * {@code REST_DOWNSTREAM} timeout take this value only when it is set explicitly
+     * ({@link #isDefaultDeadlineSet()}).
      */
-    private java.time.Duration defaultDeadline = java.time.Duration.ZERO;
+    private java.time.Duration defaultDeadline = java.time.Duration.ofSeconds(30);
+
+    /** Whether {@link #defaultDeadline} was configured, as opposed to left at its built-in value. */
+    @lombok.Setter(lombok.AccessLevel.NONE)
+    private boolean defaultDeadlineSet;
+
+    public void setDefaultDeadline(java.time.Duration defaultDeadline) {
+        this.defaultDeadline = defaultDeadline;
+        this.defaultDeadlineSet = true;
+    }
 
     /**
      * Timeout for calls to {@code REST_DOWNSTREAM} (OpenAPI) backends when nothing more specific is
      * set. Default 30 s; must be positive. It bounds both the REST passthrough (as the route's
      * {@code response-timeout}) and the GraphQL / merge dispatch. A positive per-service
-     * {@code deadline} or {@link #defaultDeadline} wins over it, and a per-operation
+     * {@code deadline} or an explicitly set {@link #defaultDeadline} wins over it, and a per-operation
      * {@code operation-timeouts} entry wins over both.
      */
     private java.time.Duration httpTimeout = java.time.Duration.ofSeconds(30);

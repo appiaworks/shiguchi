@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Behaviour change: unary gRPC calls now have a 30 s deadline by default.** `shiguchi.client.default-deadline` was `0` (disabled); a unary call that runs longer than 30 s now fails with `DEADLINE_EXCEEDED` (HTTP 504), including the ones push hooks make. If you have slower methods, set a longer `services[].deadline`, raise the default, or set `0` to get the old behaviour. A caller's `grpc-timeout` cannot extend it. Server streams, SSE, gRPC-Web streams, push `GRPC_STREAM` sources and the gRPC proxy are not affected. Client-streaming uploads and the `REST_DOWNSTREAM` timeout (`client.http-timeout`) change only if you set `default-deadline` yourself.
+
+### Fixed
+
+- A unary gRPC call kept running on the backend after its HTTP caller disconnected or cancelled; the gateway now cancels it. A call shared by coalesced requests (response cache) keeps running for the callers that remain.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

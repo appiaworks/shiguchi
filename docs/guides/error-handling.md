@@ -57,6 +57,11 @@ may send `grpc-timeout` in gRPC's format (`500m`, `2S`, `1M`), as with gRPC-Web:
 the shorter of it and the configured deadline, a stream gets the caller's. A malformed value is
 ignored; `shiguchi.rest.honor-grpc-timeout: false` ignores the header altogether.
 
+Unary calls have a 30 s deadline unless you change `shiguchi.client.default-deadline` (`0` disables
+it). A unary call is also cancelled on the backend when the HTTP caller disconnects or gives up.
+A call that several requests share through response-cache coalescing is the exception: it runs on
+until the backend answers or the deadline passes, even after every caller has left.
+
 One exception to the table: a response too big to relay is **502 Bad Gateway**, not 429. It
 arrives as `RESOURCE_EXHAUSTED` too, but it means the backend answered with more than the gateway
 will pass on, not that the caller should slow down. The two cases are a backend message over

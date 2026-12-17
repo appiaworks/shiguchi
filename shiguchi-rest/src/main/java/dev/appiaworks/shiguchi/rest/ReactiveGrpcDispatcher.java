@@ -60,6 +60,8 @@ public class ReactiveGrpcDispatcher {
     private final dev.appiaworks.protobuf.extras.serde.WireJsonTranscoder wireTranscoder;
 
     private final java.time.Duration defaultDeadline;
+    /** {@link #defaultDeadline} for client-streaming calls: null unless configured explicitly. */
+    private final java.time.Duration uploadDeadline;
 
     public ReactiveGrpcDispatcher(
             GrpcRequestBuilder requestBuilder,
@@ -72,6 +74,7 @@ public class ReactiveGrpcDispatcher {
         this.descriptorCache = descriptorCache;
         this.wireTranscoder = wireTranscoder;
         this.defaultDeadline = properties.getClient().getDefaultDeadline();
+        this.uploadDeadline = properties.getClient().isDefaultDeadlineSet() ? this.defaultDeadline : null;
         // Conflict rejection compares against the body as a Map, which the direct encoder never builds.
         this.directRequests = requestBuilder.rejectsConflictingValues()
                 ? null
@@ -133,6 +136,7 @@ public class ReactiveGrpcDispatcher {
         }
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(rawMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, requestWire, new StreamObserver<>() {
                 @Override
                 public void onNext(byte[] wire) {
@@ -218,6 +222,7 @@ public class ReactiveGrpcDispatcher {
             final DynamicMessage finalRequest = request;
             return Mono.create(sink -> {
                 var call = ctx.getChannel().newCall(rawMethod, callScoped(callOpts, sink.contextView()));
+                sink.onCancel(() -> call.cancel("caller cancelled", null));
                 ClientCalls.asyncUnaryCall(call, finalRequest, new StreamObserver<>() {
                     @Override
                     public void onNext(byte[] wire) {
@@ -249,6 +254,7 @@ public class ReactiveGrpcDispatcher {
                 serdeSelector.tier1ResponseInstance(md.getOutputType(), ctx));
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(grpcMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, request, new StreamObserver<>() {
                 @Override
                 public void onNext(com.google.protobuf.Message value) {
@@ -502,6 +508,7 @@ public class ReactiveGrpcDispatcher {
         var unaryOpts = unaryCallOptions(ctx, grpcMetadata);
         return Mono.<com.google.protobuf.Message>create(sink -> {
                     var call = ctx.getChannel().newCall(unaryMethod, callScoped(unaryOpts, sink.contextView()));
+                    sink.onCancel(() -> call.cancel("caller cancelled", null));
                     ClientCalls.asyncUnaryCall(call, unaryRequest, new StreamObserver<>() {
                         @Override
                         public void onNext(com.google.protobuf.Message value) {
@@ -652,7 +659,7 @@ public class ReactiveGrpcDispatcher {
                 bidi
                         ? io.grpc.MethodDescriptor.MethodType.BIDI_STREAMING
                         : io.grpc.MethodDescriptor.MethodType.CLIENT_STREAMING);
-        var callOpts = unaryCallOptions(ctx, grpcMetadata);
+        var callOpts = uploadCallOptions(ctx, grpcMetadata);
         final MethodDescriptor finalMd = md;
 
         log.debug("[gRPC client-stream→] {}/{}", route.getFullServiceName(), route.getMethodName());
@@ -823,6 +830,7 @@ public class ReactiveGrpcDispatcher {
         log.debug("[gRPC →] {}/{} (direct)", serviceFqn, methodName);
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(grpcMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, request, new StreamObserver<>() {
                 @Override
                 public void onNext(DynamicMessage value) {
@@ -897,6 +905,7 @@ public class ReactiveGrpcDispatcher {
         final MethodDescriptor finalMd = md;
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(grpcMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, request, new StreamObserver<>() {
                 @Override
                 public void onNext(DynamicMessage value) {
@@ -947,7 +956,7 @@ public class ReactiveGrpcDispatcher {
         }
 
         var grpcMethod = descriptorCache.resolve(ctx, sd, md, io.grpc.MethodDescriptor.MethodType.CLIENT_STREAMING);
-        var callOpts = unaryCallOptions(ctx, grpcMetadata);
+        var callOpts = uploadCallOptions(ctx, grpcMetadata);
         final MethodDescriptor finalMd = md;
 
         log.debug("[gRPC client-stream→] {}/{} messages={}", serviceFqn, methodName, payloads.size());
@@ -1135,6 +1144,7 @@ public class ReactiveGrpcDispatcher {
 
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(grpcMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, request, new StreamObserver<>() {
                 @Override
                 public void onNext(DynamicMessage value) {
@@ -1231,8 +1241,19 @@ public class ReactiveGrpcDispatcher {
      * of intentionally long-lived streams.
      */
     private CallOptions unaryCallOptions(ServiceEndpointContext ctx, Metadata metadata) {
-        CallOptions opts = callOptions(metadata);
-        java.time.Duration deadline = ctx.getConfig().effectiveDeadline(defaultDeadline);
+        return withDeadline(callOptions(metadata), ctx.getConfig().effectiveDeadline(defaultDeadline));
+    }
+
+    /**
+     * Call options for a client-streaming call: the per-service {@code deadline}, else an explicitly
+     * configured {@code client.default-deadline}. The built-in default is not applied, as it would
+     * cap how long an upload may take.
+     */
+    private CallOptions uploadCallOptions(ServiceEndpointContext ctx, Metadata metadata) {
+        return withDeadline(callOptions(metadata), ctx.getConfig().effectiveDeadline(uploadDeadline));
+    }
+
+    private static CallOptions withDeadline(CallOptions opts, java.time.Duration deadline) {
         if (deadline != null && !deadline.isZero() && !deadline.isNegative()) {
             opts = opts.withDeadlineAfter(deadline.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
         }

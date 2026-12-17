@@ -924,7 +924,7 @@ public class ServiceDefinition {
     /**
      * Timeout for a call to this {@code REST_DOWNSTREAM} service, most specific first: the operation's
      * own {@code operation-timeouts} entry, then {@link #deadline} if positive, then
-     * {@code client.default-deadline} if positive, then {@code client.http-timeout}. A zero or
+     * {@code client.default-deadline} if set explicitly and positive, then {@code client.http-timeout}. A zero or
      * negative deadline does not disable the HTTP timeout. One helper for the GraphQL dispatch and
      * the REST passthrough, so the two cannot drift.
      *
@@ -934,7 +934,9 @@ public class ServiceDefinition {
         java.time.Duration fromYaml = operationId != null ? operationTimeouts.get(operationId) : null;
         if (isPositive(fromYaml)) return fromYaml;
         if (isPositive(deadline)) return deadline;
-        if (client != null && isPositive(client.getDefaultDeadline())) return client.getDefaultDeadline();
+        if (client != null && client.isDefaultDeadlineSet() && isPositive(client.getDefaultDeadline())) {
+            return client.getDefaultDeadline();
+        }
         java.time.Duration http = client != null ? client.getHttpTimeout() : null;
         return isPositive(http) ? http : java.time.Duration.ofSeconds(30);
     }
