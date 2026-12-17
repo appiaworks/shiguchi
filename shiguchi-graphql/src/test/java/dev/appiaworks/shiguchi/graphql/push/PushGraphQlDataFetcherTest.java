@@ -18,7 +18,9 @@ import dev.appiaworks.shiguchi.cursus.PushEvent;
 import dev.appiaworks.shiguchi.cursus.Topic;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import dev.appiaworks.shiguchi.serde.SerdeSelector;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -185,5 +187,78 @@ class PushGraphQlDataFetcherTest {
         PushEvent event = jsonEvent("not json", Map.of(), null);
 
         assertThatThrownBy(() -> fetcher.envelope(event)).isInstanceOf(JacksonException.class);
+        // Not cached: the next subscriber fails the same way.
+        assertThatThrownBy(() -> fetcher.envelope(event)).isInstanceOf(JacksonException.class);
+    }
+
+    @Test
+    @DisplayName("GIVEN one event instance WHEN two subscribers render it SHOULD parse the payload once")
+    void given_oneEvent_when_twoSubscribersRender_should_parsePayloadOnce() throws Exception {
+        Descriptor descriptor = orderEventFile().findMessageTypeByName("OrderEvent");
+        when(serde.serializeToMapProjected(any(DynamicMessage.class), eq(descriptor), eq(context), any()))
+                .thenReturn(Map.of("orderId", "7"));
+        PushGraphQlDataFetcher fetcher = new PushGraphQlDataFetcher(typedField(descriptor), null, serde);
+        PushEvent event = jsonEvent("{\"orderId\":\"7\"}", Map.of("region", "eu"), "k");
+
+        Map<String, Object> first = fetcher.envelope(event);
+        Map<String, Object> second = fetcher.envelope(event);
+
+        assertThat(second).isSameAs(first);
+        assertThat(second.get("payload")).isEqualTo(Map.of("orderId", "7"));
+        verify(serde).serializeToMapProjected(any(DynamicMessage.class), eq(descriptor), eq(context), any());
+    }
+
+    @Test
+    @DisplayName("GIVEN two instances with the same id WHEN their content differs SHOULD give each its own envelope")
+    void given_sameIdDifferentContent_when_envelopeBuilt_should_notShare() throws Exception {
+        PushGraphQlDataFetcher fetcher = new PushGraphQlDataFetcher(untypedField(), null, serde);
+        PushEvent first = jsonEvent("{\"n\":1}", Map.of(), null);
+        PushEvent second = jsonEvent("{\"n\":2}", Map.of("copy", "2"), null);
+
+        Map<String, Object> one = fetcher.envelope(first);
+        Map<String, Object> two = fetcher.envelope(second);
+
+        assertThat(one.get("payload")).isEqualTo(Map.of("n", 1));
+        assertThat(one.get("attributes")).isEqualTo(List.of());
+        assertThat(two.get("payload")).isEqualTo(Map.of("n", 2));
+        assertThat(two.get("attributes")).isEqualTo(List.of(Map.of("key", "copy", "value", "2")));
+    }
+
+    @Test
+    @DisplayName("GIVEN a shared envelope WHEN a subscriber tries to change it SHOULD refuse at every depth")
+    @SuppressWarnings("unchecked")
+    void given_sharedEnvelope_when_changed_should_refuse() throws Exception {
+        PushGraphQlDataFetcher fetcher = new PushGraphQlDataFetcher(untypedField(), null, serde);
+        PushEvent event = jsonEvent("{\"a\":{\"b\":[{\"c\":null}]}}", Map.of("k", "v"), null);
+
+        Map<String, Object> envelope = fetcher.envelope(event);
+
+        Map<String, Object> payload = (Map<String, Object>) envelope.get("payload");
+        Map<String, Object> a = (Map<String, Object>) payload.get("a");
+        List<Object> b = (List<Object>) a.get("b");
+        assertThatThrownBy(() -> envelope.put("id", "x")).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> payload.put("a", 1)).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> b.add(1)).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> ((Map<String, Object>) b.get(0)).clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> ((List<Object>) envelope.get("attributes")).clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    @DisplayName("GIVEN a kept event WHEN no subscriber holds its envelope any more SHOULD release the envelope")
+    void given_keptEvent_when_envelopeUnreferenced_should_releaseIt() throws Exception {
+        PushGraphQlDataFetcher fetcher = new PushGraphQlDataFetcher(untypedField(), null, serde);
+        PushEvent kept = jsonEvent("{\"n\":1}", Map.of(), null);
+
+        WeakReference<Map<String, Object>> envelope = new WeakReference<>(fetcher.envelope(kept));
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (envelope.get() != null) {
+            assertThat(System.nanoTime()).as("collected within 10 s").isLessThan(deadline);
+            System.gc();
+            Thread.onSpinWait();
+        }
+        assertThat(fetcher.envelope(kept).get("payload")).isEqualTo(Map.of("n", 1));
     }
 }
