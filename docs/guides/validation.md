@@ -43,7 +43,7 @@ reason.
 | --- | --- | --- |
 | `shiguchi.validation.gateway-enabled` | `false` | Check constraints at the gateway, after the request is deserialised and before it is dispatched |
 | `shiguchi.validation.server-enabled` | `false` | Expose a `ValidationServerInterceptor` bean for a gRPC server in the same application |
-| `shiguchi.validation.log-violations` | `true` | WARN-log each rejection with the field paths and rule messages; field values are never logged |
+| `shiguchi.validation.log-violations` | `true` | WARN-log each rejection with the field paths and rule messages; field values are never logged. [Limited](../operations/observability.md#repeated-warnings) to 10 lines a minute |
 
 ## Where the check runs
 

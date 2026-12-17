@@ -37,6 +37,6 @@ class LogThrottleTest {
 
         assertThat(appender.list)
                 .extracting(ILoggingEvent::getFormattedMessage)
-                .containsExactly("failed 0", "failed 1", "Suppressed 3 warnings like: failed {}", "failed 5");
+                .containsExactly("failed 0", "failed 1", "Suppressed 3 earlier warnings from this source", "failed 5");
     }
 }

@@ -46,7 +46,7 @@ public final class LogThrottle {
             return;
         }
         if (skipped > 0) {
-            log.warn("Suppressed {} warnings like: {}", skipped, format);
+            log.warn("Suppressed {} earlier warnings from this source", skipped);
         }
         log.warn(format, args);
     }
