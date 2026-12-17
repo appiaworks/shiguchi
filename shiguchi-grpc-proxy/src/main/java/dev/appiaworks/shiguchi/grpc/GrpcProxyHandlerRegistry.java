@@ -15,7 +15,10 @@ import io.grpc.ServerServiceDefinition;
 import io.grpc.Status;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -31,8 +34,9 @@ import org.springframework.stereotype.Component;
  * ManagedChannel.
  *
  * All four gRPC call types (UNARY, SERVER_STREAMING, CLIENT_STREAMING, BIDI_STREAMING)
- * are handled via the same async ServerCall ↔ ClientCall bridge. Flow control signals
- * (request(1)) are propagated in both directions to avoid unbounded buffering.
+ * are handled via the same async ServerCall ↔ ClientCall bridge. Flow control is propagated in both
+ * directions: the next message is requested from one side only when the other side is ready to take
+ * it, so a slow reader slows down the writer instead of filling the proxy's memory.
  *
  * Inbound Metadata is forwarded to the downstream call — authorization tokens, correlation IDs
  * and any custom headers — except {@code x-principal}, which is {@code anonymous} unless the proxy runs in
@@ -52,11 +56,10 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
 
     private final GrpcRouteRegistry registry;
     private final GrpcDescriptorCache descriptorCache;
-    // Key: System.identityHashCode(ctx) + "|" + fullMethodName.
-    // Including context identity prevents stale entries from a replaced context being served
-    // to callers that already resolved the new context from GrpcRouteRegistry.
-    private final java.util.concurrent.ConcurrentHashMap<String, ServerMethodDefinition<DynamicMessage, DynamicMessage>>
-            definitionCache = new java.util.concurrent.ConcurrentHashMap<>();
+    // Keyed by context (identity: ServiceEndpointContext does not override equals), then full method
+    // name, so that entries of a replaced context are never served for the new one.
+    private final Map<ServiceEndpointContext, Map<String, ServerMethodDefinition<DynamicMessage, DynamicMessage>>>
+            definitionCache = new ConcurrentHashMap<>();
 
     public GrpcProxyHandlerRegistry(GrpcRouteRegistry registry, GrpcDescriptorCache descriptorCache) {
         this.registry = registry;
@@ -93,8 +96,9 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
         }
 
         ServiceDescriptor sd = ctx.getServiceByFqn().get(serviceFqn);
-        String cacheKey = System.identityHashCode(ctx) + "|" + fullMethodName;
-        return definitionCache.computeIfAbsent(cacheKey, k -> buildDefinition(sd, md, ctx));
+        return definitionCache
+                .computeIfAbsent(ctx, k -> new ConcurrentHashMap<>())
+                .computeIfAbsent(fullMethodName, k -> buildDefinition(sd, md, ctx));
     }
 
     @Override
@@ -109,9 +113,8 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
      */
     public void invalidate(ServiceEndpointContext oldCtx) {
         if (oldCtx == null) return;
-        String prefix = System.identityHashCode(oldCtx) + "|";
-        definitionCache.keySet().removeIf(key -> key.startsWith(prefix));
-        log.debug("Invalidated definition cache for context {} ({})", oldCtx.target(), prefix.trim());
+        definitionCache.remove(oldCtx);
+        log.debug("Invalidated definition cache for context {}", oldCtx.target());
     }
 
     // -------------------------------------------------------------------------
@@ -135,6 +138,10 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
      *   downstream     → ClientCall.Listener.onMessage() → serverCall.sendMessage()
      *
      * Half-close / cancel signals are propagated in the direction they originate.
+     *
+     * Each direction has at most one message requested and not yet forwarded. After forwarding a
+     * message, the next one is requested at once if the receiving call is ready, and otherwise from
+     * the receiving call's onReady.
      */
     private ServerCall.Listener<DynamicMessage> startBridge(
             ServerCall<DynamicMessage, DynamicMessage> serverCall,
@@ -143,6 +150,9 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
             io.grpc.MethodDescriptor<DynamicMessage, DynamicMessage> grpcDesc) {
 
         AtomicBoolean serverCallClosed = new AtomicBoolean(false);
+        // Set when a message was forwarded and the next one has not been requested yet.
+        AtomicBoolean wantRequest = new AtomicBoolean(false);
+        AtomicBoolean wantResponse = new AtomicBoolean(false);
 
         ClientCall<DynamicMessage, DynamicMessage> clientCall = ctx.getChannel().newCall(grpcDesc, CallOptions.DEFAULT);
 
@@ -166,7 +176,13 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
                     @Override
                     public void onMessage(DynamicMessage response) {
                         serverCall.sendMessage(response);
-                        clientCall.request(1); // keep downstream flowing
+                        wantResponse.set(true);
+                        requestIfReady(wantResponse, serverCall.isReady(), clientCall::request);
+                    }
+
+                    @Override
+                    public void onReady() {
+                        requestIfReady(wantRequest, clientCall.isReady(), serverCall::request);
                     }
 
                     @Override
@@ -201,7 +217,13 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
             @Override
             public void onMessage(DynamicMessage request) {
                 clientCall.sendMessage(request);
-                serverCall.request(1); // keep inbound flowing
+                wantRequest.set(true);
+                requestIfReady(wantRequest, clientCall.isReady(), serverCall::request);
+            }
+
+            @Override
+            public void onReady() {
+                requestIfReady(wantResponse, serverCall.isReady(), clientCall::request);
             }
 
             @Override
@@ -221,6 +243,15 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
                 // Completed normally — downstream side closes via ClientCall.Listener.onClose
             }
         };
+    }
+
+    /**
+     * Requests one message if one is wanted and the receiving side is ready. Called after forwarding
+     * a message and from onReady, possibly at the same time: the compare-and-set lets one of them win,
+     * and setting the flag before reading readiness means a concurrent onReady cannot be missed.
+     */
+    private static void requestIfReady(AtomicBoolean wanted, boolean ready, IntConsumer request) {
+        if (ready && wanted.compareAndSet(true, false)) request.accept(1);
     }
 
     private static io.grpc.MethodDescriptor.MethodType resolveMethodType(MethodDescriptor md) {

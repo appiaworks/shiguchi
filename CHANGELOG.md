@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- gRPC proxy: flow control now reaches the other side of the call. The proxy requests the next
+  message only when the receiving side is ready for it, so a slow caller slows down the backend (and
+  a slow backend the caller). Before, the proxy read as fast as the sender could send and buffered
+  what the receiver had not taken, without limit.
+- gRPC proxy: cached method definitions are keyed by the service context itself instead of its
+  identity hash code, which two contexts can share.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added
