@@ -37,6 +37,7 @@ public final class PushSubscribeHandler {
     private final PushStreams streams;
     private final PushConnections connections;
     private volatile PushCookieSessions cookies;
+    private final PushFrames sseFrames = new PushFrames(PushSubscribeHandler::eventBytes);
 
     public PushSubscribeHandler(
             PushProperties properties,
@@ -171,7 +172,8 @@ public final class PushSubscribeHandler {
             }
             metrics.delivered();
             live.delivered(e);
-            return eventFrame(e);
+            // The bytes are shared between subscribers; each gets its own buffer and read position.
+            return wrap(sseFrames.of(e));
         });
         // Ends with a close frame on the instance's shutdown, and on the lifetime when there is one;
         // whichever comes first names the reason.
@@ -210,7 +212,7 @@ public final class PushSubscribeHandler {
     private static final byte[] DATA = "data: ".getBytes(StandardCharsets.UTF_8);
 
     /** {@code id:}, {@code event: <topic>}, then the JSON as {@code data:} lines (one per payload line). */
-    static DataBuffer eventFrame(PushEvent e) {
+    static byte[] eventBytes(PushEvent e) {
         byte[] payload = e.data();
         var out = new java.io.ByteArrayOutputStream(payload.length + 64);
         // A directly sent event has no place in the resume order: an id line would become the
@@ -218,7 +220,7 @@ public final class PushSubscribeHandler {
         String id = e.attributes().containsKey(PushConnections.DIRECT) ? "" : "id: " + e.id() + "\n";
         out.writeBytes((id + "event: " + e.topic() + "\n").getBytes(StandardCharsets.UTF_8));
         writeData(out, payload);
-        return wrap(out.toByteArray());
+        return out.toByteArray();
     }
 
     static DataBuffer controlFrame(String event, String json) {

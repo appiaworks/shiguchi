@@ -244,6 +244,8 @@ class PushClientProtocolFixtureTest {
             HandshakeInfo info =
                     new HandshakeInfo(URI.create("ws://gw/push/ws"), new HttpHeaders(), Mono.empty(), "push.v1.json");
             Mockito.when(session.getHandshakeInfo()).thenReturn(info);
+            Mockito.when(session.bufferFactory())
+                    .thenReturn(org.springframework.core.io.buffer.DefaultDataBufferFactory.sharedInstance);
             Mockito.when(session.receive()).thenReturn(in.asFlux());
             Mockito.when(session.textMessage(ArgumentMatchers.anyString())).thenAnswer(inv -> text(inv.getArgument(0)));
             Mockito.when(session.close()).thenReturn(Mono.empty());

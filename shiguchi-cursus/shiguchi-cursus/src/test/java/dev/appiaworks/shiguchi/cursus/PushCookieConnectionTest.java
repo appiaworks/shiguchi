@@ -228,6 +228,8 @@ class PushCookieConnectionTest {
             HandshakeInfo info = new HandshakeInfo(
                     URI.create("ws://gw/push/ws"), new HttpHeaders(), Mono.just(principal), "push.v1.json");
             org.mockito.Mockito.when(session.getHandshakeInfo()).thenReturn(info);
+            org.mockito.Mockito.when(session.bufferFactory())
+                    .thenReturn(org.springframework.core.io.buffer.DefaultDataBufferFactory.sharedInstance);
             org.mockito.Mockito.when(session.receive()).thenReturn(in.asFlux());
             org.mockito.Mockito.when(session.textMessage(org.mockito.ArgumentMatchers.anyString()))
                     .thenAnswer(inv -> text(inv.getArgument(0)));

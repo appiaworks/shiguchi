@@ -81,6 +81,7 @@ public final class PushWebSocketHandler implements WebSocketHandler {
     private final PushConnections connections;
     private final PushSessions sessions;
     private volatile PushCookieSessions cookies;
+    private final PushFrames wsFrames = new PushFrames(e -> eventFrame(e).getBytes(StandardCharsets.UTF_8));
 
     public PushWebSocketHandler(
             PushProperties properties,
@@ -283,10 +284,10 @@ public final class PushWebSocketHandler implements WebSocketHandler {
             outbound.tryEmitNext(live.direct().map(e -> {
                 metrics.delivered();
                 live.delivered(e);
-                return eventFrame(e);
+                return wsFrames.of(e);
             }));
 
-            Flux<String> frames = outbound.asFlux()
+            Flux<WebSocketMessage> frames = outbound.asFlux()
                     // Prefetch 1 per topic, so the per-topic queue is the only buffer; a larger
                     // prefetch measured no faster at a thousand sockets.
                     .<Object>flatMap(Function.identity(), Integer.MAX_VALUE, 1)
@@ -294,10 +295,10 @@ public final class PushWebSocketHandler implements WebSocketHandler {
                     .takeUntilOther(closing.asMono())
                     .concatWith(Mono.defer(() -> {
                         CloseStatus status = closeStatus.get();
-                        return status == null ? Mono.empty() : Mono.just(closeFrame(status));
+                        return status == null ? Mono.empty() : Mono.just(session.textMessage(closeFrame(status)));
                     }));
             Flux<WebSocketMessage> messages = SseKeepAlive.withKeepAlive(
-                    frames.map(session::textMessage),
+                    frames,
                     conn.getKeepalive(),
                     () -> session.pingMessage(f -> f.wrap(new byte[0])),
                     Schedulers.parallel());
@@ -348,13 +349,18 @@ public final class PushWebSocketHandler implements WebSocketHandler {
             if (outbound.tryEmitNext(Flux.just(new Control(frame))).isFailure()) pendingControl.decrementAndGet();
         }
 
-        /** The text of a frame on its way to the socket. */
-        private String written(Object frame) {
+        /** The message for a frame on its way to the socket. */
+        private WebSocketMessage written(Object frame) {
             if (frame instanceof Control control) {
                 pendingControl.decrementAndGet();
-                return control.text();
+                return session.textMessage(control.text());
             }
-            return (String) frame;
+            if (frame instanceof byte[] shared) {
+                // An event frame, shared between connections: wrapped, never written to.
+                return new WebSocketMessage(
+                        WebSocketMessage.Type.TEXT, session.bufferFactory().wrap(shared));
+            }
+            return session.textMessage((String) frame);
         }
 
         // ---- inbound frames ----
@@ -612,11 +618,12 @@ public final class PushWebSocketHandler implements WebSocketHandler {
                                 live.dropped(e, "queue_full");
                             },
                             BufferOverflowStrategy.DROP_OLDEST);
-            Flux<String> frames = events.map(e -> {
+            // byte[] for an event (shared, see written), String for the frames of this subscription.
+            Flux<Object> frames = events.<Object>map(e -> {
                         if (e.signal()) return signalFrame(e);
                         metrics.delivered();
                         live.delivered(e);
-                        return eventFrame(e);
+                        return wsFrames.of(e);
                     })
                     .onErrorResume(Exceptions::isOverflow, e -> {
                         close(topic);
@@ -796,7 +803,7 @@ public final class PushWebSocketHandler implements WebSocketHandler {
     }
 
     /**
-     * Built by hand rather than through a Jackson tree: this runs once per subscriber per event,
+     * Built by hand rather than through a Jackson tree: this runs for every event on the live path,
      * and the topic and id need no escaping (their alphabets exclude quotes and backslashes).
      */
     static String eventFrame(PushEvent e) {
