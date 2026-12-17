@@ -170,6 +170,54 @@ class PushDeliveriesTest {
         assertThat(delivery("dropped:queue_full").delivered()).isFalse();
     }
 
+    @Test
+    @DisplayName(
+            "GIVEN a store that stalls WHEN far more deliveries arrive than it takes SHOULD drop and count the excess and keep writing afterwards")
+    void given_stalled_store_when_flooded_should_drop_excess_and_keep_writing() throws InterruptedException {
+        StalledStore stalled = new StalledStore();
+        PushDeliveries slow = new PushDeliveries(properties, stalled);
+        PushConnections registry = new PushConnections();
+        registry.setDeliveries(slow);
+        PushConnections.Live live = registry.open("sse", null);
+        try {
+            for (int i = 0; i < 100_000; i++) live.delivered(event(ORDERS, "f" + i));
+            // Let the batch timeout fire with the store still stalled.
+            Thread.sleep(PushDeliveries.BATCH_WAIT.toMillis() * 3);
+
+            stalled.release();
+            Thread.sleep(PushDeliveries.BATCH_WAIT.toMillis() * 3);
+            live.delivered(event(ORDERS, "after"));
+
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (!stalled.written.contains("after") && System.nanoTime() < deadline) Thread.sleep(20);
+            assertThat(stalled.written).contains("after");
+            assertThat(stalled.written.size()).isLessThan(PushDeliveries.PENDING + 33 * PushDeliveries.BATCH);
+            assertThat(stalled.written.size() + slow.droppedRecords()).isEqualTo(100_001);
+        } finally {
+            slow.destroy();
+        }
+    }
+
+    /** A store whose writes do not complete until {@link #release}. */
+    private static final class StalledStore extends NoDeliveryLogStore {
+        private final reactor.core.publisher.Sinks.One<Void> gate = reactor.core.publisher.Sinks.one();
+        final java.util.Set<String> written = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        void release() {
+            gate.tryEmitEmpty();
+        }
+
+        @Override
+        public boolean deliveryLog() {
+            return true;
+        }
+
+        @Override
+        public Mono<Void> recordDeliveries(List<PushDelivery> batch) {
+            return gate.asMono().then(Mono.fromRunnable(() -> batch.forEach(d -> written.add(d.eventId()))));
+        }
+    }
+
     private static PushDelivery delivery(String outcome) {
         return new PushDelivery(Topic.parse(ORDERS), "o1", "c1", "alice", "sse", Instant.now(), outcome);
     }
@@ -199,7 +247,7 @@ class PushDeliveriesTest {
     }
 
     /** A store that keeps no delivery log, as the default {@link PushStore} does. */
-    private static final class NoDeliveryLogStore implements PushStore {
+    private static class NoDeliveryLogStore implements PushStore {
         @Override
         public Mono<PushEvent> append(PushEvent event, int historySize, Duration historyTtl) {
             return Mono.error(new UnsupportedOperationException());

@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,6 +32,8 @@ public final class PushDeliveries implements DisposableBean {
     static final int RECENT_EVENTS = 10_000;
     static final int BATCH = 500;
     static final Duration BATCH_WAIT = Duration.ofMillis(500);
+    /** Records waiting for the writer; past this the store is too slow and new ones are dropped. */
+    static final int PENDING = 10_000;
 
     private static final class Counts {
         final AtomicLong delivered = new AtomicLong();
@@ -45,7 +48,9 @@ public final class PushDeliveries implements DisposableBean {
             return size() > RECENT_EVENTS;
         }
     });
-    private final Sinks.Many<PushDelivery> pending = Sinks.many().unicast().onBackpressureBuffer();
+    private final Sinks.Many<PushDelivery> pending =
+            Sinks.many().unicast().onBackpressureBuffer(new LinkedBlockingQueue<>(PENDING));
+    private final AtomicLong droppedRecords = new AtomicLong();
     private final Disposable writer;
 
     public PushDeliveries(PushProperties properties, PushStore store) {
@@ -90,7 +95,30 @@ public final class PushDeliveries implements DisposableBean {
         if (!logged(event.topic())) return;
         PushDelivery delivery = new PushDelivery(
                 event.topic(), event.id(), live.id(), live.principal(), live.transport(), Instant.now(), outcome);
-        pending.emitNext(delivery, Sinks.EmitFailureHandler.busyLooping(Duration.ofSeconds(1)));
+        enqueue(delivery);
+    }
+
+    /** Never blocks on the store: a record the full queue refuses is counted and lost. */
+    private void enqueue(PushDelivery delivery) {
+        Sinks.EmitResult result = pending.tryEmitNext(delivery);
+        if (result == Sinks.EmitResult.FAIL_NON_SERIALIZED) {
+            long deadline = System.nanoTime() + Duration.ofSeconds(1).toNanos();
+            do {
+                Thread.onSpinWait();
+                result = pending.tryEmitNext(delivery);
+            } while (result == Sinks.EmitResult.FAIL_NON_SERIALIZED && System.nanoTime() < deadline);
+        }
+        if (result.isFailure()) {
+            long total = droppedRecords.incrementAndGet();
+            if (total % PENDING == 1) {
+                log.warn("Push: delivery log cannot keep up, {} record(s) dropped so far", total);
+            }
+        }
+    }
+
+    /** Delivery-log records this instance dropped because the store was not taking them fast enough. */
+    public long droppedRecords() {
+        return droppedRecords.get();
     }
 
     /**

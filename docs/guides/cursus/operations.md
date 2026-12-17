@@ -19,7 +19,7 @@ Metrics (Micrometer): `shiguchi.cursus.connections{transport=sse|ws|grpc}` and `
 `.events.published`, `.events.delivered`, `.events.dropped{reason}` (counters), `.publish`
 (timer), `.upstreams` and `.sources` (gauges: streams and sources this instance owns),
 `.sources.events{source, outcome}`, `.hooks{hook, outcome}`, `.sessions.acks`,
-`.groups.deliveries{outcome}`, `.groups.acks` (counters), `.dlq` (gauge). Scale on connections, not CPU.
+`.groups.deliveries{outcome}`, `.groups.acks`, `.delivery.log.dropped` (counters), `.dlq` (gauge). Scale on connections, not CPU.
 
 Startup fails with a plain message when a namespace is misconfigured: `AT_LEAST_ONCE` without
 history, `ROLE` without roles, `AUTHORIZER` without a `GatewayAuthorizer` bean of your own,
@@ -147,6 +147,8 @@ shiguchi:
   table, swept with the event; `REDIS` keeps none, so the setting is refused at startup), and the
   call answers from the store across the cluster. One row per subscriber per event: turn it on for
   the namespaces where "did alice get order 42?" is a question operators ask, not for a ticker.
+  When the store cannot keep up, at most 10 000 records wait for it; further ones are dropped,
+  logged and counted by `shiguchi.cursus.delivery.log.dropped`, so the log has holes then.
 - **Export.** `GET <cursus.path>/export` streams a query's worth of archived events as NDJSON for
   a replay elsewhere, an incident file or a spreadsheet; `admin.payload-visibility` applies to
   the lines exactly as to the message views. The console's **export NDJSON** button downloads the
