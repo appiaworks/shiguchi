@@ -361,6 +361,42 @@ public final class RedisPushStore implements PushStore {
             return out
             """;
 
+    /**
+     * The non-KEY reclaim: takes over pending entries idle past the deadline, and creates the group
+     * when it is missing, so a wake-up does not spend a round trip on that. The reply is the same as
+     * {@link #CLAIM_KEY}'s. Fresh entries are read afterwards: a script may not call XREADGROUP.
+     */
+    private static final String RECLAIM = """
+            local stream, group, member = KEYS[1], ARGV[1], ARGV[2]
+            local pending = redis.pcall('XPENDING', stream, group, '-', '+', ARGV[3])
+            if pending.err then
+              if string.find(pending.err, 'NOGROUP') then
+                local made = redis.pcall('XGROUP', 'CREATE', stream, group, '$', 'MKSTREAM')
+                if made.err and not string.find(made.err, 'BUSYGROUP') then return redis.error_reply(made.err) end
+              end
+              return {}
+            end
+            local out, deadline = {}, tonumber(ARGV[4])
+            for _, p in ipairs(pending) do
+              if p[3] >= deadline then
+                local got = redis.call('XCLAIM', stream, group, member, ARGV[4], p[1])
+                if got[1] and got[1][2] then
+                  local fields = got[1][2]
+                  out[#out + 1] = p[1]
+                  out[#out + 1] = tostring(p[4] + 1)
+                  out[#out + 1] = tostring(#fields)
+                  for i = 1, #fields do out[#out + 1] = fields[i] end
+                elseif got[1] ~= nil then
+                  redis.call('XACK', stream, group, p[1])
+                end
+              end
+            end
+            return out
+            """;
+
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript<List> RECLAIM_SCRIPT = new DefaultRedisScript<>(RECLAIM, List.class);
+
     @SuppressWarnings("rawtypes")
     private static final RedisScript<List> CLAIM_KEY_SCRIPT = new DefaultRedisScript<>(CLAIM_KEY, List.class);
 
@@ -663,47 +699,45 @@ public final class RedisPushStore implements PushStore {
         String key = key(topic);
         org.springframework.data.redis.connection.stream.Consumer consumer =
                 org.springframework.data.redis.connection.stream.Consumer.from(group, member);
-        Flux<Claimed> reclaimed = redis.opsForStream()
-                .pending(key, group, Range.unbounded(), max)
-                .flatMapMany(pending -> {
-                    Map<String, Long> counts = new java.util.HashMap<>();
-                    List<org.springframework.data.redis.connection.stream.RecordId> ids = new ArrayList<>();
-                    for (org.springframework.data.redis.connection.stream.PendingMessage p : pending) {
-                        if (p.getElapsedTimeSinceLastDelivery().compareTo(ackDeadline) < 0) continue;
-                        counts.put(p.getIdAsString(), p.getTotalDeliveryCount());
-                        ids.add(p.getId());
-                    }
-                    if (ids.isEmpty()) return Flux.empty();
-                    return redis.opsForStream()
-                            .claim(
-                                    key,
-                                    group,
-                                    member,
-                                    org.springframework.data.redis.connection.RedisStreamCommands.XClaimOptions.minIdle(
-                                                    ackDeadline)
-                                            .ids(ids))
-                            .map(r -> new Claimed(
-                                    PushEventCodec.fromFields(r.getId().getValue(), topic, strings(r.getValue())),
-                                    (int) (counts.getOrDefault(r.getId().getValue(), 0L) + 1)));
-                })
-                .onErrorResume(e -> Flux.empty());
-        return ensureGroup(key, group).thenMany(reclaimed.collectList().flatMapMany(first -> {
+        List<String> args = List.of(group, member, Integer.toString(max), Long.toString(millis(ackDeadline)));
+        return redis.execute(RECLAIM_SCRIPT, List.of(key), args).collectList().flatMapMany(flat -> {
+            List<Claimed> first;
+            try {
+                first = parseReply(topic, flat);
+            } catch (RuntimeException e) {
+                first = List.of();
+            }
             int room = max - first.size();
             Flux<Claimed> fresh = room <= 0
                     ? Flux.empty()
-                    : redis.opsForStream()
-                            .read(
-                                    consumer,
-                                    org.springframework.data.redis.connection.stream.StreamReadOptions.empty()
-                                            .count(room),
-                                    org.springframework.data.redis.connection.stream.StreamOffset.create(
-                                            key,
-                                            org.springframework.data.redis.connection.stream.ReadOffset.lastConsumed()))
+                    : readFresh(key, consumer, room)
                             .map(r -> new Claimed(
                                     PushEventCodec.fromFields(r.getId().getValue(), topic, strings(r.getValue())), 1))
                             .onErrorResume(e -> Flux.empty());
             return Flux.concat(Flux.fromIterable(first), fresh);
-        }));
+        });
+    }
+
+    private static long millis(Duration ackDeadline) {
+        return ackDeadline == null ? Long.MAX_VALUE / 4 : ackDeadline.toMillis();
+    }
+
+    private Flux<org.springframework.data.redis.connection.stream.MapRecord<String, Object, Object>> readFresh(
+            String key, org.springframework.data.redis.connection.stream.Consumer consumer, int count) {
+        return redis.opsForStream()
+                .read(
+                        consumer,
+                        org.springframework.data.redis.connection.stream.StreamReadOptions.empty()
+                                .count(count),
+                        org.springframework.data.redis.connection.stream.StreamOffset.create(
+                                key, org.springframework.data.redis.connection.stream.ReadOffset.lastConsumed()));
+    }
+
+    private static boolean noGroup(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t.getMessage() != null && t.getMessage().contains("NOGROUP")) return true;
+        }
+        return false;
     }
 
     @Override
@@ -724,11 +758,10 @@ public final class RedisPushStore implements PushStore {
             return claim(group, topic, member, max, ackDeadline, expiry);
         if (max <= 0) return Flux.empty();
         String key = key(topic);
-        long deadlineMs = ackDeadline == null ? Long.MAX_VALUE / 4 : ackDeadline.toMillis();
+        long deadlineMs = millis(ackDeadline);
         org.springframework.data.redis.connection.stream.Consumer consumer =
                 org.springframework.data.redis.connection.stream.Consumer.from(group, member);
-        return ensureGroup(key, group)
-                .then(Mono.defer(() -> claimKeyRound(key, topic, group, member, consumer, max, deadlineMs, 0)))
+        return claimKeyRound(key, topic, group, member, consumer, max, deadlineMs, 0)
                 .flatMapMany(Flux::fromIterable)
                 .onErrorResume(e -> Flux.empty());
     }
@@ -743,13 +776,10 @@ public final class RedisPushStore implements PushStore {
             int room,
             long deadlineMs,
             int round) {
-        return redis.opsForStream()
-                .read(
-                        consumer,
-                        org.springframework.data.redis.connection.stream.StreamReadOptions.empty()
-                                .count(room),
-                        org.springframework.data.redis.connection.stream.StreamOffset.create(
-                                key, org.springframework.data.redis.connection.stream.ReadOffset.lastConsumed()))
+        // The group almost always exists: create it only when the read says it does not.
+        return readFresh(key, consumer, room)
+                .onErrorResume(
+                        RedisPushStore::noGroup, e -> ensureGroup(key, group).thenMany(readFresh(key, consumer, room)))
                 .map(r -> r.getId().getValue())
                 .collectList()
                 .flatMap(fresh -> {
@@ -758,11 +788,7 @@ public final class RedisPushStore implements PushStore {
                     args.addAll(fresh);
                     return redis.execute(CLAIM_KEY_SCRIPT, List.of(key), args)
                             .collectList()
-                            .map(flat -> {
-                                // A MULTI reply arrives either as the elements or as one list of them.
-                                List<?> items = flat.size() == 1 && flat.get(0) instanceof List<?> l ? l : flat;
-                                return parseClaimed(topic, items);
-                            })
+                            .map(flat -> parseReply(topic, flat))
                             .flatMap(taken -> {
                                 int left = room - taken.size();
                                 if (left <= 0 || fresh.size() < room || round >= 4) return Mono.just(taken);
@@ -774,6 +800,11 @@ public final class RedisPushStore implements PushStore {
                                         });
                             });
                 });
+    }
+
+    private static List<Claimed> parseReply(Topic topic, List<?> flat) {
+        // A MULTI reply arrives either as the elements or as one list of them.
+        return parseClaimed(topic, flat.size() == 1 && flat.get(0) instanceof List<?> l ? l : flat);
     }
 
     private static List<Claimed> parseClaimed(Topic topic, List<?> items) {
