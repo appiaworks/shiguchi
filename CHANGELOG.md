@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Merge row cap:** `shiguchi.merge.max-rows-per-source` limits the rows a source that is read whole (unsorted, or HTTP) may return to a merge. One row more fails the request, under either failure policy. The default, 0, is no limit, as before.
 
+### Changed
+
+- **BFF decoded-token cache:** still bounded at 10,000 entries, but past that it now evicts single entries instead of emptying itself, and an entry is dropped when its token expires.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

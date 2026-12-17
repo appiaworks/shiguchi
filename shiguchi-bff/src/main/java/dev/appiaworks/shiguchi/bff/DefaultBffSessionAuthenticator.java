@@ -1,5 +1,8 @@
 package dev.appiaworks.shiguchi.bff;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import dev.appiaworks.shiguchi.bff.session.BffSession;
 import dev.appiaworks.shiguchi.bff.session.BffSessionKeys;
 import dev.appiaworks.shiguchi.bff.session.BffSessionStore;
@@ -8,7 +11,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,7 +44,8 @@ final class DefaultBffSessionAuthenticator implements BffSessionAuthenticator {
     private final Function<Jwt, Mono<AbstractAuthenticationToken>> converter;
     private final Clock clock;
     private final BffTokenRefresher refresher;
-    private final ConcurrentHashMap<String, Jwt> decoded = new ConcurrentHashMap<>();
+    /** Session key to its decoded token: bounded, and no entry outlives the token's {@code exp}. */
+    private final Cache<String, Jwt> decoded;
 
     DefaultBffSessionAuthenticator(
             BffSessionStore store,
@@ -72,6 +75,16 @@ final class DefaultBffSessionAuthenticator implements BffSessionAuthenticator {
         this.converter = converter;
         this.clock = clock;
         this.refresher = refresher;
+        this.decoded = Caffeine.newBuilder()
+                .maximumSize(DECODED_CACHE_CAP)
+                .expireAfter(Expiry.<String, Jwt>writing((key, jwt) -> lifetime(jwt, clock.instant())))
+                .build();
+    }
+
+    private static Duration lifetime(Jwt jwt, Instant now) {
+        Instant expiresAt = jwt.getExpiresAt();
+        if (expiresAt == null || !expiresAt.isAfter(now)) return Duration.ZERO;
+        return Duration.between(now, expiresAt);
     }
 
     @Override
@@ -132,7 +145,7 @@ final class DefaultBffSessionAuthenticator implements BffSessionAuthenticator {
     }
 
     private Mono<Jwt> decode(BffSession session, Instant now) {
-        Jwt cached = decoded.get(session.key());
+        Jwt cached = decoded.getIfPresent(session.key());
         if (cached != null
                 && cached.getTokenValue().equals(session.accessToken())
                 && cached.getExpiresAt() != null
@@ -141,10 +154,7 @@ final class DefaultBffSessionAuthenticator implements BffSessionAuthenticator {
         }
         return decoders.apply(session.provider())
                 .flatMap(decoder -> decoder.decode(session.accessToken()))
-                .doOnNext(jwt -> {
-                    if (decoded.size() >= DECODED_CACHE_CAP) decoded.clear();
-                    decoded.put(session.key(), jwt);
-                });
+                .doOnNext(jwt -> decoded.put(session.key(), jwt));
     }
 
     private Mono<Void> touch(BffSession session, Instant now) {
@@ -158,7 +168,7 @@ final class DefaultBffSessionAuthenticator implements BffSessionAuthenticator {
     }
 
     private Mono<Authentication> expire(ServerWebExchange exchange, String key, boolean delete) {
-        decoded.remove(key);
+        decoded.invalidate(key);
         Mono<Void> deletion = delete ? store.delete(key) : Mono.empty();
         return deletion.then(Mono.fromRunnable(() -> clearCookie(exchange))).then(Mono.empty());
     }
