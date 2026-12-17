@@ -8,6 +8,7 @@ import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.function.IntFunction;
 import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericDatumReader;
 import org.apache.avro.generic.GenericDatumWriter;
@@ -92,6 +93,16 @@ public final class AvroFraming {
             Schema reader,
             LongFunction<Optional<Schema>> writerLookup,
             IntFunction<Optional<Schema>> registryLookup) {
+        return decode(bytes, reader, () -> AvroSchemaRegistry.fingerprint(reader), writerLookup, registryLookup);
+    }
+
+    /** As the public {@code decode}, for a caller that already holds the reader's fingerprint. */
+    static Object decode(
+            byte[] bytes,
+            Schema reader,
+            LongSupplier readerFingerprint,
+            LongFunction<Optional<Schema>> writerLookup,
+            IntFunction<Optional<Schema>> registryLookup) {
         Schema writer = reader;
         int offset = 0;
         OptionalInt registryId = confluentIdOf(bytes);
@@ -105,8 +116,7 @@ public final class AvroFraming {
         OptionalLong fp = offset == 0 ? fingerprintOf(bytes) : OptionalLong.empty();
         if (fp.isPresent()) {
             offset = HEADER_LENGTH;
-            long readerFp = AvroSchemaRegistry.fingerprint(reader);
-            if (fp.getAsLong() != readerFp) {
+            if (fp.getAsLong() != readerFingerprint.getAsLong()) {
                 writer = writerLookup
                         .apply(fp.getAsLong())
                         .orElseThrow(() -> new IllegalArgumentException(String.format(
@@ -148,13 +158,22 @@ public final class AvroFraming {
         if (format == AvroWireFormat.CONFLUENT) {
             throw new IllegalArgumentException("CONFLUENT framing needs a registry id: use encodeConfluent");
         }
+        if (format == AvroWireFormat.SINGLE_OBJECT) {
+            return encodeSingleObject(datum, schema, AvroSchemaRegistry.fingerprint(schema));
+        }
+        return write(datum, schema, new ByteArrayOutputStream());
+    }
+
+    /** Single-object framing with the schema's fingerprint already computed. */
+    static byte[] encodeSingleObject(Object datum, Schema schema, long fingerprint) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.writeBytes(SINGLE_OBJECT_MARKER);
+        for (int i = 0; i < 8; i++) out.write((int) (fingerprint >>> (8 * i)) & 0xFF);
+        return write(datum, schema, out);
+    }
+
+    private static byte[] write(Object datum, Schema schema, ByteArrayOutputStream out) {
         try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            if (format == AvroWireFormat.SINGLE_OBJECT) {
-                out.write(SINGLE_OBJECT_MARKER);
-                long fp = AvroSchemaRegistry.fingerprint(schema);
-                for (int i = 0; i < 8; i++) out.write((int) (fp >>> (8 * i)) & 0xFF);
-            }
             BinaryEncoder encoder = EncoderFactory.get().binaryEncoder(out, null);
             new GenericDatumWriter<>(schema).write(datum, encoder);
             encoder.flush();
