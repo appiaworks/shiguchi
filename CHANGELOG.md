@@ -46,6 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cursus `store: MEMORY`: topic histories were never removed and lapsed session cursors never swept, so memory grew with the number of topics seen. A sweep now runs once a minute, applies the history ttl to idle topics, forgets the emptied ones and drops lapsed cursors. A client resuming on a forgotten topic is still told of the gap (exactly for the last 10 000 forgotten topics, conservatively beyond). If you declare `MemoryPushStore` as your own bean, add `initMethod = "start"` to get the sweep.
 - Cursus delivery log: records waiting for a store slower than the deliveries queued without limit. The queue now holds at most 10 000, besides up to 32 batches of 500 handed to the writer; the excess is dropped, logged and counted (`shiguchi.cursus.delivery.log.dropped`, `PushDeliveries.droppedRecords()`).
 - Cursus delivery log: a store that stalled while deliveries trickled in ended the batch writer (`Could not emit buffer due to lack of requests`), after which nothing more was logged until restart.
+||||||| 386f02e5
+### Fixed
+
+- **Pooled buffers were leaked when a slow SSE client disconnected.** With keepalives on, the
+  frames already written for the client were dropped without being released, and the cancellation
+  could read further ahead on the backend stream while doing so.
+- **Descriptors of a replaced schema are released:** caches keyed by message descriptor kept every earlier schema version of a reloaded service in memory. The gateway's call marshallers and compiled-class registry, and `protobuf-java-extras`' mapping caches, now hold them weakly and let them go once the old context is gone. The compiled programs and serializers of `ProtoJson`, `WireJsonTranscoder` and `JsonWireTranscoder` refer back to their descriptors, so they are held softly: unused ones are reclaimed when the heap needs the room, not at the next collection.
 
 ## [1.1.0] - 2026-12-13
 

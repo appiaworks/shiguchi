@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.serde;
 
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Message;
 import dev.appiaworks.protobuf.extras.JsonWritable;
@@ -10,7 +11,6 @@ import dev.appiaworks.protobuf.extras.serde.TypedWriters;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -46,18 +46,23 @@ public class StaticSerdeDetector {
     private static final Logger log = LoggerFactory.getLogger(StaticSerdeDetector.class);
 
     /** The compiled default instance of every served type, across every scanned context. */
-    private final Map<Descriptor, Message> defaultInstances = new ConcurrentHashMap<>();
+    private final Map<Descriptor, Message> defaultInstances = weakKeyed();
 
     /** The writer of every served type. */
-    private final Map<Descriptor, TypedMessageWriter> writers = new ConcurrentHashMap<>();
+    private final Map<Descriptor, TypedMessageWriter> writers = weakKeyed();
 
-    private final Map<Descriptor, Boolean> probed = new ConcurrentHashMap<>();
+    private final Map<Descriptor, Boolean> probed = weakKeyed();
 
     /** Said once per JVM, not once per type. */
     private static volatile boolean unavailableLogged;
 
     /** Writers by generated class, shared across types so a nested class is compiled once. Guarded by scan(). */
     private final Map<Class<? extends Message>, TypedMessageWriter> writersByClass = new HashMap<>();
+
+    /** Keyed weakly by identity: the descriptors of a replaced schema must not outlive its context. */
+    private static <V> Map<Descriptor, V> weakKeyed() {
+        return Caffeine.newBuilder().weakKeys().<Descriptor, V>build().asMap();
+    }
 
     public synchronized void scan(ServiceEndpointContext ctx) {
         for (var fd : ctx.getFileDescriptors().values()) {
