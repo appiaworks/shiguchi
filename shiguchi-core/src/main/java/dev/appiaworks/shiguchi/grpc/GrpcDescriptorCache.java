@@ -186,7 +186,7 @@ public class GrpcDescriptorCache {
         return (io.grpc.MethodDescriptor<byte[], byte[]>) (io.grpc.MethodDescriptor<?, ?>) raw;
     }
 
-    /** Client-side response marshaller that captures the wire bytes without parsing them. */
+    /** Marshaller that passes the wire bytes through without parsing them. */
     enum RawBytesMarshaller implements io.grpc.MethodDescriptor.Marshaller<byte[]> {
         INSTANCE;
 

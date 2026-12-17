@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - gRPC proxy: cached method definitions are keyed by the service context itself instead of its
   identity hash code, which two contexts can share.
 
+### Changed
+
+- gRPC proxy: messages are forwarded as raw bytes instead of being parsed and serialized again. A
+  payload that is not valid protobuf is no longer rejected by the proxy; it reaches the other side
+  unchanged and is rejected there.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

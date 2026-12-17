@@ -150,6 +150,26 @@ class GrpcProxyBridgeFlowControlTest {
     }
 
     @Test
+    @DisplayName("GIVEN payloads the proxy's descriptors cannot parse WHEN proxied SHOULD forward them byte for byte")
+    void GIVEN_unparseablePayload_WHEN_proxied_SHOULD_forwardBytesUnchanged() throws Exception {
+        // Field 1 announces five bytes and carries one.
+        byte[] payload = {0x0A, 0x05, 0x61};
+        ManagedChannel caller = inProcess(ServerServiceDefinition.builder(SERVICE)
+                .addMethod(UNARY, ServerCalls.asyncUnaryCall((request, response) -> {
+                    response.onNext(request);
+                    response.onCompleted();
+                }))
+                .build());
+        Caller call = new Caller(caller, UNARY);
+        call.request(2);
+        call.send(payload);
+        call.halfClose();
+
+        assertThat(call.await().getCode()).isEqualTo(Status.Code.OK);
+        assertThat(call.messages).containsExactly(payload);
+    }
+
+    @Test
     @DisplayName("GIVEN a caller that half-closes without a message WHEN client streaming SHOULD reach the backend")
     void GIVEN_emptyClientStream_WHEN_halfClosed_SHOULD_completeBackend() throws Exception {
         Sink sink = new Sink();

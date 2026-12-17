@@ -2,7 +2,6 @@ package dev.appiaworks.shiguchi.grpc;
 
 import com.google.protobuf.Descriptors.MethodDescriptor;
 import com.google.protobuf.Descriptors.ServiceDescriptor;
-import com.google.protobuf.DynamicMessage;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import io.grpc.CallOptions;
@@ -38,6 +37,9 @@ import org.springframework.stereotype.Component;
  * directions: the next message is requested from one side only when the other side is ready to take
  * it, so a slow reader slows down the writer instead of filling the proxy's memory.
  *
+ * Messages are forwarded as the bytes received: the proxy does not parse them, so whether a payload is
+ * valid protobuf is for the backend and the caller to decide.
+ *
  * Inbound Metadata is forwarded to the downstream call — authorization tokens, correlation IDs
  * and any custom headers — except {@code x-principal}, which is {@code anonymous} unless the proxy runs in
  * ENFORCE mode, where it is the authenticated caller. In PASSTHROUGH this listener authenticates
@@ -58,8 +60,8 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
     private final GrpcDescriptorCache descriptorCache;
     // Keyed by context (identity: ServiceEndpointContext does not override equals), then full method
     // name, so that entries of a replaced context are never served for the new one.
-    private final Map<ServiceEndpointContext, Map<String, ServerMethodDefinition<DynamicMessage, DynamicMessage>>>
-            definitionCache = new ConcurrentHashMap<>();
+    private final Map<ServiceEndpointContext, Map<String, ServerMethodDefinition<byte[], byte[]>>> definitionCache =
+            new ConcurrentHashMap<>();
 
     public GrpcProxyHandlerRegistry(GrpcRouteRegistry registry, GrpcDescriptorCache descriptorCache) {
         this.registry = registry;
@@ -119,11 +121,11 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
 
     // -------------------------------------------------------------------------
 
-    private ServerMethodDefinition<DynamicMessage, DynamicMessage> buildDefinition(
+    private ServerMethodDefinition<byte[], byte[]> buildDefinition(
             ServiceDescriptor sd, MethodDescriptor md, ServiceEndpointContext ctx) {
 
-        io.grpc.MethodDescriptor<DynamicMessage, DynamicMessage> grpcDesc =
-                descriptorCache.resolve(ctx, sd, md, resolveMethodType(md));
+        io.grpc.MethodDescriptor<byte[], byte[]> grpcDesc =
+                descriptorCache.resolveRaw(ctx, sd, md, resolveMethodType(md));
 
         return ServerMethodDefinition.create(
                 grpcDesc, (serverCall, inboundHeaders) -> startBridge(serverCall, inboundHeaders, ctx, grpcDesc));
@@ -143,18 +145,18 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
      * message, the next one is requested at once if the receiving call is ready, and otherwise from
      * the receiving call's onReady.
      */
-    private ServerCall.Listener<DynamicMessage> startBridge(
-            ServerCall<DynamicMessage, DynamicMessage> serverCall,
+    private ServerCall.Listener<byte[]> startBridge(
+            ServerCall<byte[], byte[]> serverCall,
             Metadata inboundHeaders,
             ServiceEndpointContext ctx,
-            io.grpc.MethodDescriptor<DynamicMessage, DynamicMessage> grpcDesc) {
+            io.grpc.MethodDescriptor<byte[], byte[]> grpcDesc) {
 
         AtomicBoolean serverCallClosed = new AtomicBoolean(false);
         // Set when a message was forwarded and the next one has not been requested yet.
         AtomicBoolean wantRequest = new AtomicBoolean(false);
         AtomicBoolean wantResponse = new AtomicBoolean(false);
 
-        ClientCall<DynamicMessage, DynamicMessage> clientCall = ctx.getChannel().newCall(grpcDesc, CallOptions.DEFAULT);
+        ClientCall<byte[], byte[]> clientCall = ctx.getChannel().newCall(grpcDesc, CallOptions.DEFAULT);
 
         // Forward all inbound metadata to downstream (auth tokens, correlation IDs, etc.), except
         // x-principal: this listener authenticates nobody, so the caller's own claim is replaced.
@@ -174,7 +176,7 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
                     }
 
                     @Override
-                    public void onMessage(DynamicMessage response) {
+                    public void onMessage(byte[] response) {
                         serverCall.sendMessage(response);
                         wantResponse.set(true);
                         requestIfReady(wantResponse, serverCall.isReady(), clientCall::request);
@@ -215,7 +217,7 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
 
         return new ServerCall.Listener<>() {
             @Override
-            public void onMessage(DynamicMessage request) {
+            public void onMessage(byte[] request) {
                 clientCall.sendMessage(request);
                 wantRequest.set(true);
                 requestIfReady(wantRequest, clientCall.isReady(), serverCall::request);
