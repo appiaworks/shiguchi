@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Push: the in-memory store takes an event's id under the topic's lock, so concurrent publishes to one topic can no longer land in its history out of order.
 - Push: the in-memory store's sweep drops lapsed connection registry rows. They were only dropped when something listed the connections, so an idle gateway kept them.
 - Push: a session resuming with more pending events than the store's history window keeps the newest `max-queued` and drops every older one. It used to drop only the first window's worth and replay from there, which skipped the newest events, and a later ack lost them.
 - Refreshing every service (`refreshAll`, the refresh endpoint without a name) probes each gRPC service's schema first and builds a new context only when it changed, instead of building one per service to compare.

@@ -117,16 +117,17 @@ public final class MemoryPushStore implements PushStore, AutoCloseable {
 
     @Override
     public Mono<PushEvent> append(PushEvent event, int historySize, Duration historyTtl) {
-        PushEvent stored = event.withId(formatId(sequence.incrementAndGet()));
-        if (historySize > 0) {
-            // Under compute, so a concurrent sweep cannot drop the history between lookup and add.
-            histories.compute(event.topic(), (t, current) -> {
-                History history = current == null ? new History(sweptThrough(t)) : current;
-                history.add(stored, historySize, historyTtl, clock.instant());
-                return history;
-            });
-        }
-        return Mono.just(stored);
+        if (historySize <= 0) return Mono.just(event.withId(formatId(sequence.incrementAndGet())));
+        PushEvent[] stored = new PushEvent[1];
+        // Under compute, so a concurrent sweep cannot drop the history between lookup and add, and
+        // the id is taken under the topic's lock: two appends cannot land in the deque out of order.
+        histories.compute(event.topic(), (t, current) -> {
+            History history = current == null ? new History(sweptThrough(t)) : current;
+            stored[0] = event.withId(formatId(sequence.incrementAndGet()));
+            history.add(stored[0], historySize, historyTtl, clock.instant());
+            return history;
+        });
+        return Mono.just(stored[0]);
     }
 
     @Override
