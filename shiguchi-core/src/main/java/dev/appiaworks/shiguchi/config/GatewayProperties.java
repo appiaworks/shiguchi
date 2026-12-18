@@ -29,6 +29,7 @@ public class GatewayProperties {
     private UiConfig ui = new UiConfig();
     private SecurityConfig security = new SecurityConfig();
     private AccessLogConfig accessLog = new AccessLogConfig();
+    private WarnThrottleConfig warnThrottle = new WarnThrottleConfig();
     private CorsConfig cors = new CorsConfig();
 
     /** Security response headers on the browser surfaces. */

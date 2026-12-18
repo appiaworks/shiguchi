@@ -15,6 +15,26 @@ public final class LogThrottle {
     private static final int DEFAULT_BURST = 10;
     private static final Duration DEFAULT_WINDOW = Duration.ofMinutes(1);
 
+    /** Process-wide setting that instances made with the no-arg constructor follow. Replaced whole, never mutated. */
+    private record Settings(boolean enabled, int burst, long windowNanos) {}
+
+    private static volatile Settings shared = new Settings(true, DEFAULT_BURST, DEFAULT_WINDOW.toNanos());
+
+    /**
+     * Sets the limit that every {@code new LogThrottle()} follows, existing instances included. {@code enabled=false}
+     * logs every WARN. Instances made with an explicit burst and window keep their own values.
+     */
+    public static void configure(boolean enabled, int burst, Duration window) {
+        if (burst < 1) {
+            throw new IllegalArgumentException("burst must be at least 1");
+        }
+        if (window == null || window.isZero() || window.isNegative()) {
+            throw new IllegalArgumentException("window must be positive");
+        }
+        shared = new Settings(enabled, burst, TimeUnit.NANOSECONDS.convert(window));
+    }
+
+    private final boolean followsShared;
     private final int burst;
     private final long windowNanos;
     private final LongSupplier nanoTime;
@@ -22,9 +42,13 @@ public final class LogThrottle {
     private int admitted;
     private long suppressed;
 
-    /** Ten lines a minute. */
+    /** Follows the process-wide setting: ten lines a minute unless {@link #configure} changed it. */
     public LogThrottle() {
-        this(DEFAULT_BURST, DEFAULT_WINDOW);
+        this.followsShared = true;
+        this.burst = DEFAULT_BURST;
+        this.windowNanos = DEFAULT_WINDOW.toNanos();
+        this.nanoTime = System::nanoTime;
+        this.windowStart = nanoTime.getAsLong();
     }
 
     public LogThrottle(int burst, Duration window) {
@@ -32,6 +56,7 @@ public final class LogThrottle {
     }
 
     LogThrottle(int burst, Duration window, LongSupplier nanoTime) {
+        this.followsShared = false;
         this.burst = burst;
         this.windowNanos = TimeUnit.NANOSECONDS.convert(window);
         this.nanoTime = nanoTime;
@@ -40,7 +65,13 @@ public final class LogThrottle {
 
     /** Logs at WARN while within the limit, else at DEBUG. A trailing throwable in {@code args} is kept. */
     public void warn(Logger log, String format, Object... args) {
-        long skipped = acquire();
+        Settings settings = followsShared ? shared : null;
+        if (settings != null && !settings.enabled()) {
+            log.warn(format, args);
+            return;
+        }
+        long skipped =
+                settings != null ? acquire(settings.burst(), settings.windowNanos()) : acquire(burst, windowNanos);
         if (skipped < 0) {
             log.debug(format, args);
             return;
@@ -52,7 +83,7 @@ public final class LogThrottle {
     }
 
     /** -1 to suppress, else the number suppressed and not yet reported. */
-    private synchronized long acquire() {
+    private synchronized long acquire(int burst, long windowNanos) {
         long now = nanoTime.getAsLong();
         if (now - windowStart >= windowNanos) {
             windowStart = now;

@@ -911,4 +911,24 @@ class GatewayPropertiesValidatorTest {
 
         assertThat(problems(svc)).anySatisfy(p -> assertThat(p).contains("needs discovery-name"));
     }
+
+    @Test
+    @DisplayName("GIVEN a warn-throttle burst below 1 WHEN validated SHOULD reject it")
+    void given_zeroWarnThrottleBurst_when_validated_should_reject() {
+        var props = new GatewayProperties();
+        props.getWarnThrottle().setBurst(0);
+
+        assertThat(GatewayPropertiesValidator.problems(props)).anyMatch(p -> p.contains("warn-throttle.burst"));
+    }
+
+    @Test
+    @DisplayName("GIVEN a zero or negative warn-throttle window WHEN validated SHOULD reject it")
+    void given_nonPositiveWarnThrottleWindow_when_validated_should_reject() {
+        for (Duration bad : List.of(Duration.ZERO, Duration.ofSeconds(-1))) {
+            var props = new GatewayProperties();
+            props.getWarnThrottle().setWindow(bad);
+
+            assertThat(GatewayPropertiesValidator.problems(props)).anyMatch(p -> p.contains("warn-throttle.window"));
+        }
+    }
 }
