@@ -1,5 +1,6 @@
 package dev.appiaworks.protobuf.extras.serde;
 
+import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import java.lang.ref.Reference;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.SoftReference;
@@ -16,6 +17,7 @@ import java.util.function.Function;
  * keep its own key reachable. {@link #softValues()} is for those: the entry goes when the heap needs
  * the room and nothing else uses it. {@link #strongValues()} is for values that do not.
  */
+@ApiStatus(ApiStatus.Status.INTERNAL)
 public final class WeakKeyCache<K, V> {
 
     private final ConcurrentHashMap<Object, Object> entries = new ConcurrentHashMap<>();
