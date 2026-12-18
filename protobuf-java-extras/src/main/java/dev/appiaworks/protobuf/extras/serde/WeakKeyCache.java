@@ -72,9 +72,16 @@ public final class WeakKeyCache<K, V> {
         entries.clear();
     }
 
-    /** The number of entries whose key is still reachable, as far as the collector has reported. */
+    /**
+     * The number of entries whose key is still reachable, as far as the collector has reported, and
+     * whose value is still held: an entry whose soft value the collector cleared counts for nothing
+     * and is dropped here.
+     */
     public int size() {
         expunge();
+        if (soft) {
+            entries.entrySet().removeIf(entry -> ((SoftReference<?>) entry.getValue()).get() == null);
+        }
         return entries.size();
     }
 

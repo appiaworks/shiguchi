@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- ProtoJson: the cap of 2 000 compiled types no longer counts serializers the collector already reclaimed, so a long-running process that loads many schemas does not hit it with garbage.
 - Console: a request that fails for a reason other than a gRPC status (a malformed payload, for one) answers a generic message instead of the exception text, which could name Java classes. The detail is logged at DEBUG.
 - gRPC channels are shut down when the application context closes (gracefully, up to 5 s, then forced). They were left to the JVM exit.
 - gRPC proxy: a lookup racing a context refresh could cache the replaced context's method definitions again, and nothing evicted them. Such an entry is now dropped.
