@@ -10,7 +10,7 @@ import java.util.Map;
 
 /**
  * Turns the fields a caller sent into the request message. A value the field cannot take (a word
- * for a number, an object for a scalar) is the caller's mistake: {@code INVALID_ARGUMENT} (400).
+ * for a number, an object for a scalar, a string for a message or a list) is the caller's mistake: {@code INVALID_ARGUMENT} (400).
  *
  * <p>Only for client input; a backend's response that does not fit its schema is not the caller's
  * fault. The converter's own message names Java classes, so it stays in the cause.
@@ -30,6 +30,10 @@ public final class ClientInput {
             Descriptor type,
             ServiceEndpointContext ctx,
             String prefix) {
+        String mismatch = RequestShape.firstMismatch(fields, type);
+        if (mismatch != null) {
+            throw new Rejected(Status.INVALID_ARGUMENT.withDescription(prefix + mismatch));
+        }
         try {
             return serde.deserializeFromMap(fields, type, ctx);
         } catch (StatusRuntimeException e) {

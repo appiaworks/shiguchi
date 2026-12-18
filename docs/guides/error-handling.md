@@ -89,6 +89,11 @@ answers 400 `INVALID_ARGUMENT` with a message starting `Request body: `. The bac
 A value its field cannot take, such as `"abc"` for an integer, whether it arrives in the body, a path
 variable or a query parameter, also answers 400 `INVALID_ARGUMENT`.
 
+A value of the wrong shape answers 400 as well, with a message naming the field: a string or number where
+a message, a `repeated` field or a `map` is expected, or an object or array where an enum is expected
+(`field 'tags' takes an object, not a string`). Before, the value was dropped and the backend saw a request
+without it. An enum name the type does not declare is still ignored, as in the JSON types guide.
+
 ## Default error body
 
 ```json
