@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- gRPC proxy: a lookup racing a context refresh could cache the replaced context's method definitions again, and nothing evicted them. Such an entry is now dropped.
 - GraphQL federation: a `__typename` with no `@key` is logged with control characters escaped and cut to 128
   characters; a client could forge log lines with it.
 - A `COMMON` access log line could be broken or forged by a caller: a quote in `User-Agent` ended the `ua` field early, and control characters in the principal name were written as they were. Quotes and backslashes in `ua` are now escaped with `\`, and control characters are written as `\uXXXX`.

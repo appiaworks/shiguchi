@@ -220,6 +220,20 @@ class GrpcProxyHandlerRegistryTest {
     // -------------------------------------------------------------------------
 
     @Test
+    @DisplayName("Given invalidate racing a lookup, when lookup finishes, should not leave the old context cached")
+    void GIVEN_invalidateRacingLookup_WHEN_lookupFinishes_SHOULD_notRecacheOldContext() {
+        ServiceEndpointContext ctx = buildContextWithMethod(SERVICE_FQN, testServiceDescriptor, testMethodDescriptor);
+        when(routeRegistry.contextByServiceFqn(SERVICE_FQN)).thenAnswer(inv -> {
+            registry.invalidate(ctx); // lands between the context lookup and the cache write
+            return Optional.of(ctx);
+        });
+
+        registry.lookupMethod(FULL_METHOD, "authority");
+
+        assertThat(registry.cachedContextCount()).isZero();
+    }
+
+    @Test
     @DisplayName("Given invalidate called with null, should not throw")
     void GIVEN_invalidateCalledWithNull_SHOULD_notThrow() {
         assertThatCode(() -> registry.invalidate(null)).doesNotThrowAnyException();
