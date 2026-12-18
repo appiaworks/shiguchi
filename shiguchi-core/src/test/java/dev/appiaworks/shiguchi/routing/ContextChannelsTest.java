@@ -129,4 +129,25 @@ class ContextChannelsTest {
         ContextChannels.releaseUnused(context("orders", null));
         ContextChannels.releaseUnused(null);
     }
+
+    @Test
+    @DisplayName("GIVEN registered contexts WHEN the registry is destroyed "
+            + "SHOULD shut every channel down and force the ones that do not terminate in time")
+    void given_registeredContexts_when_registryDestroyed_should_shutDownChannels() throws Exception {
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ManagedChannel graceful = mock(ManagedChannel.class);
+        ManagedChannel stuck = mock(ManagedChannel.class);
+        org.mockito.Mockito.when(graceful.awaitTermination(
+                        org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(true);
+        registry.registerContext(context("orders", graceful));
+        registry.registerContext(context("billing", stuck));
+
+        registry.destroy();
+
+        verify(graceful).shutdown();
+        verify(graceful, never()).shutdownNow();
+        verify(stuck).shutdown();
+        verify(stuck).shutdownNow();
+    }
 }

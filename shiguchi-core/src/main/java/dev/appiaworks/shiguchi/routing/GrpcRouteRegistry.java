@@ -7,8 +7,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.stereotype.Component;
 
 /**
@@ -38,7 +40,7 @@ import org.springframework.stereotype.Component;
  * winner keeps the gateway serving while making the misconfiguration impossible to miss.
  */
 @Component
-public class GrpcRouteRegistry {
+public class GrpcRouteRegistry implements DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(GrpcRouteRegistry.class);
 
@@ -381,6 +383,33 @@ public class GrpcRouteRegistry {
 
     public List<ServiceEndpointContext> allContexts() {
         return List.copyOf(contextByServiceName.values());
+    }
+
+    /**
+     * Shuts down every registered channel when the application context closes: new calls are
+     * refused and in-flight ones get up to five seconds in total to finish, then the rest are
+     * cancelled.
+     */
+    @Override
+    public void destroy() {
+        List<io.grpc.ManagedChannel> channels = new ArrayList<>();
+        for (ServiceEndpointContext ctx : contextByServiceName.values()) {
+            io.grpc.ManagedChannel channel = ctx.getChannel();
+            if (channel != null && !channels.contains(channel)) channels.add(channel);
+        }
+        channels.forEach(io.grpc.ManagedChannel::shutdown);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        boolean interrupted = false;
+        for (io.grpc.ManagedChannel channel : channels) {
+            try {
+                long left = Math.max(0, deadline - System.nanoTime());
+                if (!channel.awaitTermination(left, TimeUnit.NANOSECONDS)) channel.shutdownNow();
+            } catch (InterruptedException e) {
+                interrupted = true;
+                channel.shutdownNow();
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     private static String restKey(String method, String path) {
