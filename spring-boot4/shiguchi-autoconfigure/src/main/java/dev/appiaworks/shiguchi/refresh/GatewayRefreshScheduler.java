@@ -122,9 +122,17 @@ public class GatewayRefreshScheduler {
         for (ServiceDefinition svcDef : allServices()) {
             if (!isRefreshable(svcDef)) continue;
             try {
-                ServiceEndpointContext newCtx = buildContext(svcDef);
                 ServiceEndpointContext oldCtx =
                         registry.contextByServiceName(svcDef.getName()).orElse(null);
+                // The same cheap probe the scheduled check uses: an unchanged schema costs one
+                // reflection read, not a context (descriptors, serializers, channel) built to be dropped.
+                if (oldCtx != null
+                        && !svcDef.isRestDownstream()
+                        && oldCtx.getChannel() != null
+                        && Arrays.equals(oldCtx.getDescriptorHash(), routeLoader.probeHash(svcDef, oldCtx))) {
+                    continue;
+                }
+                ServiceEndpointContext newCtx = buildContext(svcDef);
                 if (oldCtx == null || !Arrays.equals(oldCtx.getDescriptorHash(), newCtx.getDescriptorHash())) {
                     applyReload(svcDef.getName(), oldCtx, newCtx);
                     changed.add(svcDef.getName());

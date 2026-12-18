@@ -247,8 +247,8 @@ class PushStreamsSessionTest {
 
     @Test
     @DisplayName(
-            "GIVEN more pending events than the history holds WHEN a session resumes SHOULD drop from the first window and replay history-size events")
-    void given_pending_events_beyond_history_when_session_resumes_should_replay_history_size_events() {
+            "GIVEN more pending events than the history holds WHEN a session resumes SHOULD drop all but the newest history-size events and replay those")
+    void given_pending_events_beyond_history_when_session_resumes_should_replayNewestHistorySizeEvents() {
         PushEvent e1 = publish("{\"n\":1}");
         store.ack("alice", topic, e1.id(), Duration.ofHours(1)).block();
         for (int n = 2; n <= 8; n++) {
@@ -259,9 +259,9 @@ class PushStreamsSessionTest {
 
         StepVerifier.create(streams.topicStream(topic, namespace(), Qos.AT_LEAST_ONCE, null, "alice"))
                 .assertNext(e -> assertThat(e.signal()).isTrue())
-                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":3}"))
-                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":4}"))
-                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":5}"))
+                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":6}"))
+                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":7}"))
+                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":8}"))
                 .thenCancel()
                 .verify(Duration.ofSeconds(5));
     }

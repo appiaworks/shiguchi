@@ -78,6 +78,14 @@ class GatewayRefreshSchedulerTest {
         }
 
         @Override
+        public byte[] probeHash(ServiceDefinition svcDef, ServiceEndpointContext current) throws Exception {
+            if (failing.contains(svcDef.getName())) {
+                throw new java.io.IOException("simulated backend failure for " + svcDef.getName());
+            }
+            return byName.get(svcDef.getName()).getDescriptorHash();
+        }
+
+        @Override
         public ServiceEndpointContext buildContext(ServiceDefinition svcDef) throws Exception {
             buildCalls.incrementAndGet();
             if (failing.contains(svcDef.getName())) {
@@ -215,7 +223,8 @@ class GatewayRefreshSchedulerTest {
         // Act
         List<String> changed = scheduler.refreshAll();
 
-        // Assert — the ORIGINAL context instance is still the one registered
+        // Assert — the ORIGINAL context instance is still the one registered, and nothing was rebuilt
+        assertThat(((FakeDynamicRouteLoader) dynamicLoader).buildCalls.get()).isZero();
         assertThat(changed).isEmpty();
         assertThat(registry.contextByServiceName("orders")).contains(oldCtx);
         verify(scgRegistrar, never()).register(any());
@@ -523,9 +532,9 @@ class GatewayRefreshSchedulerTest {
     }
 
     @Test
-    @DisplayName("GIVEN a service whose schema is unchanged WHEN refreshAll builds a context to compare "
-            + "SHOULD shut down the discarded context's channel and leave the serving one open")
-    void given_schemaUnchanged_when_refreshAll_should_shutDownDiscardedChannel() {
+    @DisplayName("GIVEN a service whose schema is unchanged WHEN refreshAll probes it "
+            + "SHOULD not build a context and leave the serving channel untouched")
+    void given_schemaUnchanged_when_refreshAll_should_notBuildContext() {
         // Arrange
         ServiceDefinition svcDef = dynamicServiceDef("orders");
         GatewayProperties props = propsWith(svcDef);
@@ -533,11 +542,12 @@ class GatewayRefreshSchedulerTest {
         ServiceEndpointContext oldCtx = contextWithHash(svcDef, (byte) 7);
         registry.registerContext(oldCtx);
         ServiceEndpointContext sameHashCtx = contextWithHash(svcDef, (byte) 7);
+        FakeDynamicRouteLoader loader = new FakeDynamicRouteLoader(
+                props, registry, java.util.Map.of("orders", sameHashCtx), java.util.Set.of());
         GatewayRefreshScheduler scheduler = buildScheduler(
                 props,
                 registry,
-                new FakeDynamicRouteLoader(
-                        props, registry, java.util.Map.of("orders", sameHashCtx), java.util.Set.of()),
+                loader,
                 new FakeRestDownstreamRouteLoader(props, registry, java.util.Map.of()),
                 mock(ScgRouteRegistrar.class),
                 List.of());
@@ -546,7 +556,7 @@ class GatewayRefreshSchedulerTest {
         scheduler.refreshAll();
 
         // Assert
-        verify(sameHashCtx.getChannel()).shutdownNow();
+        assertThat(loader.buildCalls.get()).isZero();
         verifyNoInteractions(oldCtx.getChannel());
     }
 

@@ -179,4 +179,51 @@ class GrpcRouteRegistryTemplateTest {
                 .isEqualTo("Get");
         assertThat(registry.findByHttpKey("GET", "/v1/x/tail")).isEmpty();
     }
+
+    @Test
+    @DisplayName(
+            "GIVEN a template with a literal segment WHEN the request percent-encodes that segment SHOULD resolve it")
+    void given_encodedLiteralSegment_when_lookup_should_resolve() {
+        var registry = new GrpcRouteRegistry();
+        registry.registerContext(context("svc", route("GET", "/v1/items/{id}", "GetItem")));
+
+        assertThat(registry.findByHttpKey("GET", "/v1/it%65ms/i1"))
+                .map(RouteDefinition::getMethodName)
+                .contains("GetItem");
+    }
+
+    @Test
+    @DisplayName("GIVEN an exact path WHEN the request percent-encodes a segment SHOULD resolve it")
+    void given_encodedExactPath_when_lookup_should_resolve() {
+        var registry = new GrpcRouteRegistry();
+        registry.registerContext(context("svc", route("GET", "/v1/items", "List")));
+
+        assertThat(registry.findByHttpKey("GET", "/v1/it%65ms"))
+                .map(RouteDefinition::getMethodName)
+                .contains("List");
+    }
+
+    @Test
+    @DisplayName("GIVEN an encoded literal segment that names no route WHEN looked up SHOULD find nothing")
+    void given_encodedLiteralNoRoute_when_lookup_should_beEmpty() {
+        var registry = new GrpcRouteRegistry();
+        registry.registerContext(context("svc", route("GET", "/v1/items/{id}", "GetItem")));
+
+        assertThat(registry.findByHttpKey("GET", "/v1/it%66ms/i1")).isEmpty();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a variable holding %2F WHEN looked up SHOULD still resolve and keep the slash inside the segment")
+    void given_encodedSlashInVariable_when_lookup_should_resolve() {
+        var registry = new GrpcRouteRegistry();
+        registry.registerContext(context("svc", route("GET", "/v1/items/{id}", "GetItem")));
+
+        assertThat(registry.findByHttpKey("GET", "/v1/it%65ms/a%2Fb"))
+                .map(RouteDefinition::getMethodName)
+                .contains("GetItem");
+        assertThat(registry.findByHttpKey("GET", "/v1/items/a%2Fb%20c"))
+                .map(RouteDefinition::getMethodName)
+                .contains("GetItem");
+    }
 }

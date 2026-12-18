@@ -153,6 +153,33 @@ class PushSessionsTest {
 
     @Test
     @DisplayName(
+            "GIVEN a store holding more pending events than the history window WHEN a session resumes SHOULD keep the newest max-queued, drop every older one and not skip any newer event")
+    void given_moreEventsThanHistoryWindow_when_resumed_should_keepNewestAndDropAllOlder() {
+        PushProperties.Namespace alerts = props.getNamespaces().get("alerts");
+        PushEvent acknowledged = publish("alerts:x");
+        sessions.ack(null, "dev1", "alerts:x", acknowledged.id(), authorizer).block();
+        List<PushEvent> later = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            PushEvent event =
+                    new PushEvent(ALERTS_X, null, "{}".getBytes(StandardCharsets.UTF_8), Map.of(), null, Instant.now());
+            later.add(store.append(event, 100, null).block());
+        }
+
+        PushSessions.Backlog backlog = sessions.backlog(alerts, "dev1@-", ALERTS_X, acknowledged.id(), null, null)
+                .block();
+
+        assertThat(backlog.dropped()).isEqualTo(27);
+        assertThat(backlog.afterId()).isEqualTo(later.get(26).id());
+        assertThat(backlog.events())
+                .extracting(PushEvent::id)
+                .containsExactly(
+                        later.get(27).id(), later.get(28).id(), later.get(29).id());
+        assertThat(store.cursor("dev1@-", ALERTS_X).block())
+                .isEqualTo(later.get(26).id());
+    }
+
+    @Test
+    @DisplayName(
             "GIVEN a new session on a topic with no history yet WHEN it starts and events are then published SHOULD start from the first id and replay every later event")
     void given_new_session_on_topic_without_history_when_started_should_replay_every_later_event() {
         PushProperties.Namespace inbox = props.getNamespaces().get("inbox");

@@ -108,6 +108,15 @@ public final class ResponseCache implements SchemaReloadListener {
     private final LongSupplier clock;
     private final Cache<Key, Entry> entries;
     private final Map<Key, Flight> inFlight = new ConcurrentHashMap<>();
+
+    /**
+     * Bumped by every invalidation on the local provider. A call remembers the value it started
+     * under and its answer is stored only if it is unchanged: an answer fetched before a write or
+     * an eviction must not be kept after it. (On {@code SPRING} the epochs read before the call do
+     * this.)
+     */
+    private final AtomicLong generation = new AtomicLong();
+
     private final RemoteCacheStore<RenderedResponse> remote;
     private final LongSupplier millis;
     private final Supplier<String> fingerprint;
@@ -416,9 +425,12 @@ public final class ResponseCache implements SchemaReloadListener {
         Flight mine = new Flight(new CompletableFuture<>(), new AtomicBoolean());
         Flight existing = inFlight.putIfAbsent(key, mine);
         if (existing != null) return new Joined(existing, false);
+        long startedUnder = generation.get();
         loader.subscribe(
                 response -> {
-                    if (store && storable(response)) mine.stored().set(put(key, policy, response, lookup));
+                    if (store && storable(response) && generation.get() == startedUnder) {
+                        mine.stored().set(put(key, policy, response, lookup));
+                    }
                     inFlight.remove(key, mine);
                     mine.future().complete(response);
                 },
@@ -502,6 +514,10 @@ public final class ResponseCache implements SchemaReloadListener {
             if (anyServerCached.getAsBoolean()) remote.bump(pathEpoch(path));
             return;
         }
+        // Before the entries are dropped, so a call finishing in between cannot store its answer.
+        generation.incrementAndGet();
+        // A caller arriving after the write must not join a call that began before it.
+        inFlight.keySet().removeIf(k -> k.path().equals(path));
         if (entries.estimatedSize() == 0) return;
         entries.asMap().keySet().removeIf(k -> k.path().equals(path));
     }
@@ -512,6 +528,8 @@ public final class ResponseCache implements SchemaReloadListener {
             remote.bump(GLOBAL_EPOCH);
             return -1;
         }
+        generation.incrementAndGet();
+        inFlight.clear();
         long size = entries.estimatedSize();
         entries.invalidateAll();
         return size;
@@ -526,6 +544,8 @@ public final class ResponseCache implements SchemaReloadListener {
             remote.bump(SERVICE_EPOCH + serviceName);
             return -1;
         }
+        generation.incrementAndGet();
+        inFlight.keySet().removeIf(k -> k.service().equals(serviceName));
         long before = entries.estimatedSize();
         entries.asMap().keySet().removeIf(k -> k.service().equals(serviceName));
         return before - entries.estimatedSize();
@@ -563,6 +583,8 @@ public final class ResponseCache implements SchemaReloadListener {
      */
     @Override
     public void onSchemaReloaded() {
+        generation.incrementAndGet();
+        inFlight.clear();
         entries.invalidateAll();
     }
 }

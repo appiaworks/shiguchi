@@ -318,4 +318,40 @@ class MemoryPushStoreTest {
             return this;
         }
     }
+
+    @Test
+    @DisplayName(
+            "GIVEN concurrent appends to one topic WHEN the history is read SHOULD hold the ids in ascending order")
+    void given_concurrentAppends_when_read_should_keepHistoryOrdered() throws Exception {
+        Topic topic = Topic.parse("chat:ordered");
+        MemoryPushStore ordered = new MemoryPushStore();
+        int threads = 8;
+        int perThread = 500;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        for (int t = 0; t < threads; t++) {
+            pool.submit(() -> {
+                go.await();
+                for (int i = 0; i < perThread; i++) {
+                    ordered.append(
+                                    new PushEvent(topic, null, "{}".getBytes(), null, null, null),
+                                    100_000,
+                                    Duration.ZERO)
+                            .block();
+                }
+                return null;
+            });
+        }
+        go.countDown();
+        pool.shutdown();
+        assertThat(pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS))
+                .isTrue();
+
+        List<String> ids = ordered.range(topic, null, Integer.MAX_VALUE)
+                .map(PushEvent::id)
+                .collectList()
+                .block();
+
+        assertThat(ids).hasSize(threads * perThread).isSorted();
+    }
 }

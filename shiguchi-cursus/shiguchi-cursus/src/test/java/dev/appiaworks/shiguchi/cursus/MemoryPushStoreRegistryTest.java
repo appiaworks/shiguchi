@@ -146,4 +146,19 @@ class MemoryPushStoreRegistryTest {
                 .extracting(ConnectionRecord::peerAddress)
                 .containsExactly("10.0.0.7:9090");
     }
+
+    @Test
+    @DisplayName("GIVEN lapsed rows nobody reads WHEN the store sweeps SHOULD drop them from memory")
+    void given_lapsedRowsNobodyReads_when_sweep_should_dropThem() throws InterruptedException {
+        store.registerConnections(List.of(rec("gone", "ann", 1, List.of())), Duration.ofMillis(50))
+                .block();
+        store.registerConnections(List.of(rec("kept", "ann", 2, List.of())), TTL)
+                .block();
+        Thread.sleep(150);
+        assertThat(store.connectionRowCount()).isEqualTo(2);
+
+        store.sweep();
+
+        assertThat(store.connectionRowCount()).isEqualTo(1);
+    }
 }

@@ -310,7 +310,15 @@ class ShiguchiFilterMalformedBodyTest {
                 "merge! /merged! {\"count\":\"abc\",\"sortFields\":[{\"field\":\"count\"}]}",
                 "best-effort merge! /merged-best-effort! {\"count\":\"abc\",\"sortFields\":[{\"field\":\"count\"}]}",
                 "codec path (response_body)! /response-body! {\"count\":\"abc\"}",
-                "upload line! /upload! {\"count\":{}}"
+                "upload line! /upload! {\"count\":{}}",
+                "scalar for message! /direct! {\"child\":\"x\"}",
+                "scalar for nested message! /direct! {\"child\":{\"child\":5}}",
+                "scalar for repeated! /direct! {\"nums\":5}",
+                "scalar for map! /direct! {\"tags\":\"x\"}",
+                "object for enum! /direct! {\"color\":{}}",
+                "array for enum! /direct! {\"color\":[1]}",
+                "scalar for message, server stream! /watch! {\"child\":\"x\"}",
+                "scalar for message, merge! /merged! {\"child\":\"x\",\"sortFields\":[{\"field\":\"count\"}]}"
             })
     @DisplayName("GIVEN a value of the wrong type WHEN posted SHOULD answer 400 without class names or an ERROR log")
     void GIVEN_wrongTypedValue_WHEN_posted_SHOULD_answer400(String path, String uri, String body) {
@@ -333,6 +341,45 @@ class ShiguchiFilterMalformedBodyTest {
         assertThat(logs.list)
                 .filteredOn(e -> e.getLevel().isGreaterOrEqual(Level.ERROR))
                 .isEmpty();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(
+            delimiter = '!',
+            quoteCharacter = '`',
+            value = {
+                "scalar for message! {\"child\":\"x\"}! child",
+                "scalar for repeated! {\"nums\":5}! nums",
+                "scalar for map! {\"tags\":\"x\"}! tags",
+                "object for enum! {\"color\":{}}! color",
+                "nested! {\"child\":{\"nums\":true}}! nums"
+            })
+    @DisplayName("GIVEN a value of the wrong shape WHEN posted SHOULD answer 400 naming the field")
+    void GIVEN_wrongShape_WHEN_posted_SHOULD_nameTheField(String what, String body, String field) {
+        var result = client.post()
+                .uri("/direct")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .exchange()
+                .expectBody()
+                .returnResult();
+        String answer =
+                result.getResponseBody() == null ? "" : new String(result.getResponseBody(), StandardCharsets.UTF_8);
+
+        assertThat(result.getStatus().value()).as(answer).isEqualTo(400);
+        assertThat(answer).startsWith("{\"code\":\"INVALID_ARGUMENT\"").contains(field);
+    }
+
+    @Test
+    @DisplayName("GIVEN an unknown enum name WHEN posted SHOULD answer 200: unknown names are ignored, as documented")
+    void GIVEN_unknownEnumName_WHEN_posted_SHOULD_beIgnored() {
+        client.post()
+                .uri("/direct")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{\"color\":\"PURPLE\",\"note\":\"a\"}")
+                .exchange()
+                .expectStatus()
+                .isOk();
     }
 
     @Test

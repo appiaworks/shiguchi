@@ -326,4 +326,89 @@ class ResponseCacheTest {
                 .assertNext(served -> assertThat(served.outcome()).isEqualTo(ResponseCache.Outcome.MISS))
                 .verifyComplete();
     }
+
+    private static final CachePolicy RACE_POLICY =
+            new CachePolicy(Duration.ofSeconds(60), CacheVisibility.AUTO, null, Duration.ZERO, true);
+    private static final ResponseCache.Key RACE_KEY = new ResponseCache.Key("test.Service", "/v1/test", "rest");
+
+    private static void assertNotKept(ResponseCache cache) {
+        var calls = new AtomicInteger();
+        var next = cache.get(RACE_KEY, RACE_POLICY, Mono.fromCallable(() -> {
+                    calls.incrementAndGet();
+                    return response("new");
+                }))
+                .block();
+        assertThat(next.outcome()).isEqualTo(ResponseCache.Outcome.MISS);
+        assertThat(calls.get()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("GIVEN a load in flight WHEN its path is invalidated before it answers SHOULD NOT store the answer")
+    void given_loadInFlight_when_pathInvalidated_should_notStore() {
+        var cache = new ResponseCache(restConfig(true), new SimpleMeterRegistry(), new AtomicLong()::get);
+        reactor.core.publisher.Sinks.One<RenderedResponse> pending = reactor.core.publisher.Sinks.one();
+        cache.get(RACE_KEY, RACE_POLICY, pending.asMono()).subscribe();
+        cache.invalidatePath("/v1/test");
+        pending.tryEmitValue(response("old"));
+
+        assertNotKept(cache);
+    }
+
+    @Test
+    @DisplayName("GIVEN a load in flight WHEN the cache is cleared before it answers SHOULD NOT store the answer")
+    void given_loadInFlight_when_cleared_should_notStore() {
+        var cache = new ResponseCache(restConfig(true), new SimpleMeterRegistry(), new AtomicLong()::get);
+        reactor.core.publisher.Sinks.One<RenderedResponse> pending = reactor.core.publisher.Sinks.one();
+        cache.get(RACE_KEY, RACE_POLICY, pending.asMono()).subscribe();
+        cache.clear();
+        pending.tryEmitValue(response("old"));
+
+        assertNotKept(cache);
+    }
+
+    @Test
+    @DisplayName("GIVEN a load in flight WHEN its service is evicted before it answers SHOULD NOT store the answer")
+    void given_loadInFlight_when_serviceEvicted_should_notStore() {
+        var cache = new ResponseCache(restConfig(true), new SimpleMeterRegistry(), new AtomicLong()::get);
+        reactor.core.publisher.Sinks.One<RenderedResponse> pending = reactor.core.publisher.Sinks.one();
+        cache.get(RACE_KEY, RACE_POLICY, pending.asMono()).subscribe();
+        cache.evictService("test.Service");
+        pending.tryEmitValue(response("old"));
+
+        assertNotKept(cache);
+    }
+
+    @Test
+    @DisplayName("GIVEN a load in flight WHEN the schema reloads before it answers SHOULD NOT store the answer")
+    void given_loadInFlight_when_schemaReloaded_should_notStore() {
+        var cache = new ResponseCache(restConfig(true), new SimpleMeterRegistry(), new AtomicLong()::get);
+        reactor.core.publisher.Sinks.One<RenderedResponse> pending = reactor.core.publisher.Sinks.one();
+        cache.get(RACE_KEY, RACE_POLICY, pending.asMono()).subscribe();
+        cache.onSchemaReloaded();
+        pending.tryEmitValue(response("old"));
+
+        assertNotKept(cache);
+    }
+
+    @Test
+    @DisplayName("GIVEN a load in flight WHEN its path is invalidated SHOULD NOT let a later caller join it")
+    void given_loadInFlight_when_pathInvalidated_should_notCoalesceLaterCaller() {
+        var cache = new ResponseCache(restConfig(true), new SimpleMeterRegistry(), new AtomicLong()::get);
+        reactor.core.publisher.Sinks.One<RenderedResponse> pending = reactor.core.publisher.Sinks.one();
+        cache.get(RACE_KEY, RACE_POLICY, pending.asMono()).subscribe();
+        cache.invalidatePath("/v1/test");
+
+        var later = cache.get(RACE_KEY, RACE_POLICY, Mono.fromCallable(() -> response("new")))
+                .block();
+
+        assertThat(later.outcome()).isEqualTo(ResponseCache.Outcome.MISS);
+        assertThat(new String(later.response().body(), StandardCharsets.UTF_8)).isEqualTo("new");
+        pending.tryEmitValue(response("old"));
+        assertThat(cache.get(RACE_KEY, RACE_POLICY, Mono.just(response("never")))
+                        .block()
+                        .response()
+                        .body())
+                .as("the entry is the post-invalidation answer")
+                .isEqualTo("new".getBytes(StandardCharsets.UTF_8));
+    }
 }

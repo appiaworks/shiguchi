@@ -131,6 +131,12 @@ public class MergeDispatcher {
         try {
             responseType = responseTypeOf(route, spec);
             comparator = SortComparator.build(responseType, sortKeys, spec.tieBreakField());
+        } catch (IllegalArgumentException e) {
+            // An unknown or unsortable field comes from the caller's ?sort=: a 400, not a gateway fault.
+            return Mono.error(io.grpc.Status.INVALID_ARGUMENT
+                    .withDescription(e.getMessage())
+                    .withCause(e)
+                    .asRuntimeException());
         } catch (Exception e) {
             return Mono.error(e);
         }
@@ -180,7 +186,7 @@ public class MergeDispatcher {
                                     e.toString());
                             return Flux.empty();
                         }
-                        return Flux.error(new IllegalStateException("merge source failed: " + source.label(), e));
+                        return Flux.error(sourceFailure(source, e));
                     });
 
             // A pre-sorted source only needs enough records to fill the window; an unsorted one has
@@ -202,6 +208,23 @@ public class MergeDispatcher {
                     return perSource;
                 })
                 .map(perSource -> assemble(perSource, comparator, pageSize, resumeFrom, spec));
+    }
+
+    /**
+     * A source's failure as the merge reports it. A backend's gRPC status is kept, so it maps to the
+     * HTTP status it would on a route of its own (UNAVAILABLE 503, DEADLINE_EXCEEDED 504, ...); the
+     * original exception stays as the cause. Anything else is the gateway's own fault.
+     */
+    private static RuntimeException sourceFailure(dev.appiaworks.shiguchi.merge.MergeSource source, Throwable e) {
+        String message = "merge source failed: " + source.label();
+        if (e instanceof io.grpc.StatusRuntimeException || e instanceof io.grpc.StatusException) {
+            io.grpc.Status status = io.grpc.Status.fromThrowable(e);
+            String detail = status.getDescription();
+            return status.withDescription(detail == null ? message : message + " (" + detail + ")")
+                    .withCause(e)
+                    .asRuntimeException();
+        }
+        return new IllegalStateException(message, e);
     }
 
     /**

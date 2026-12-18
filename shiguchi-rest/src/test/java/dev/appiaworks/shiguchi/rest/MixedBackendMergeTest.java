@@ -78,6 +78,8 @@ class MixedBackendMergeTest {
     private static ManagedChannel grpcChannel;
     private static DisposableServer httpStub;
     private static final AtomicInteger HTTP_STATUS = new AtomicInteger(200);
+    private static final java.util.concurrent.atomic.AtomicReference<io.grpc.Status> GRPC_FAILURE =
+            new java.util.concurrent.atomic.AtomicReference<>();
     private static final List<String> HTTP_CALLS = new CopyOnWriteArrayList<>();
 
     private GrpcRouteRegistry registry;
@@ -103,6 +105,11 @@ class MixedBackendMergeTest {
                 .build();
         var service = ServerServiceDefinition.builder("test.merge.grpcside.OrderService")
                 .addMethod(method, ServerCalls.asyncServerStreamingCall((req, obs) -> {
+                    io.grpc.Status failure = GRPC_FAILURE.get();
+                    if (failure != null) {
+                        obs.onError(failure.asRuntimeException());
+                        return;
+                    }
                     rows.forEach(obs::onNext);
                     obs.onCompleted();
                 }))
@@ -152,6 +159,7 @@ class MixedBackendMergeTest {
     @BeforeEach
     void wireGateway() throws Exception {
         HTTP_STATUS.set(200);
+        GRPC_FAILURE.set(null);
         HTTP_CALLS.clear();
         registry = new GrpcRouteRegistry();
         var serde = new SerdeSelector(new StaticSerdeDetector(), new DynamicProtoSerde(new GrpcDescriptorCache()));
@@ -278,6 +286,58 @@ class MixedBackendMergeTest {
         assertThatThrownBy(() -> merge.dispatch(route, args(PAGE, null), null).block())
                 .hasMessageContaining("merge source failed")
                 .hasMessageContaining("orders-http");
+    }
+
+    @Test
+    @DisplayName("GIVEN a gRPC source answers UNAVAILABLE WHEN the policy is FAIL_FAST SHOULD fail with that status"
+            + " and keep the source's error as the cause")
+    void given_grpcSourceUnavailable_when_failFast_should_keepStatus() {
+        GRPC_FAILURE.set(io.grpc.Status.UNAVAILABLE.withDescription("backend down"));
+        RouteDefinition route =
+                mergeRoute(List.of(grpcSource(true), httpSource(false)), MergeSpec.FailurePolicy.FAIL_FAST);
+
+        assertThatThrownBy(() -> merge.dispatch(route, args(PAGE, null), null).block())
+                .isInstanceOfSatisfying(io.grpc.StatusRuntimeException.class, e -> {
+                    assertThat(e.getStatus().getCode()).isEqualTo(io.grpc.Status.Code.UNAVAILABLE);
+                    assertThat(e.getStatus().getDescription())
+                            .contains("merge source failed")
+                            .contains("orders-grpc");
+                    assertThat(e.getCause()).isInstanceOf(io.grpc.StatusRuntimeException.class);
+                });
+    }
+
+    @Test
+    @DisplayName("GIVEN a gRPC source answers NOT_FOUND or DEADLINE_EXCEEDED WHEN merging SHOULD keep each code")
+    void given_grpcSourceStatus_when_failFast_should_keepEachCode() {
+        RouteDefinition route =
+                mergeRoute(List.of(grpcSource(true), httpSource(false)), MergeSpec.FailurePolicy.FAIL_FAST);
+        for (io.grpc.Status status : List.of(io.grpc.Status.NOT_FOUND, io.grpc.Status.DEADLINE_EXCEEDED)) {
+            GRPC_FAILURE.set(status);
+            assertThatThrownBy(
+                            () -> merge.dispatch(route, args(PAGE, null), null).block())
+                    .isInstanceOfSatisfying(
+                            io.grpc.StatusRuntimeException.class,
+                            e -> assertThat(e.getStatus().getCode()).isEqualTo(status.getCode()));
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN a sort field the rows do not have WHEN merging SHOULD fail INVALID_ARGUMENT naming the field")
+    void given_unknownSortField_when_merging_should_failInvalidArgument() {
+        RouteDefinition route =
+                mergeRoute(List.of(grpcSource(true), httpSource(false)), MergeSpec.FailurePolicy.FAIL_FAST);
+        Map<String, Object> args = Map.of(
+                "sortFields",
+                List.of(Map.of("field", "nope", "sortOrder", "SORT_ORDER_ASC")),
+                "pageRequest",
+                Map.of("pageSize", PAGE));
+
+        assertThatThrownBy(() -> merge.dispatch(route, args, null).block())
+                .isInstanceOfSatisfying(io.grpc.StatusRuntimeException.class, e -> {
+                    assertThat(e.getStatus().getCode()).isEqualTo(io.grpc.Status.Code.INVALID_ARGUMENT);
+                    assertThat(e.getMessage()).contains("nope");
+                    assertThat(e.getCause()).isInstanceOf(IllegalArgumentException.class);
+                });
     }
 
     @Test

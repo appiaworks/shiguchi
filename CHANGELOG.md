@@ -42,12 +42,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- REST response cache (`SHIGUCHI` provider): an answer fetched before a write, eviction, clear or schema reload is no longer stored after it, and a caller arriving after the invalidation no longer joins the older call.
+- Merge routes: a source that fails with a gRPC status now fails the page with that status (503 for `UNAVAILABLE`, 504 for `DEADLINE_EXCEEDED`, ...) instead of a 500, and a `sort` field the rows do not have is a 400.
+- Push: the in-memory store takes an event's id under the topic's lock, so concurrent publishes to one topic can no longer land in its history out of order.
+- Push: the in-memory store's sweep drops lapsed connection registry rows. They were only dropped when something listed the connections, so an idle gateway kept them.
+- Push: a session resuming with more pending events than the store's history window keeps the newest `max-queued` and drops every older one. It used to drop only the first window's worth and replay from there, which skipped the newest events, and a later ack lost them.
+- Refreshing every service (`refreshAll`, the refresh endpoint without a name) probes each gRPC service's schema first and builds a new context only when it changed, instead of building one per service to compare.
+- ProtoJson: the cap of 2 000 compiled types no longer counts serializers the collector already reclaimed, so a long-running process that loads many schemas does not hit it with garbage.
+- Console: a request that fails for a reason other than a gRPC status (a malformed payload, for one) answers a generic message instead of the exception text, which could name Java classes. The detail is logged at DEBUG.
+- gRPC channels are shut down when the application context closes (gracefully, up to 5 s, then forced). They were left to the JVM exit.
+- gRPC proxy: a lookup racing a context refresh could cache the replaced context's method definitions again, and nothing evicted them. Such an entry is now dropped.
 - GraphQL federation: a `__typename` with no `@key` is logged with control characters escaped and cut to 128
   characters; a client could forge log lines with it.
 - A `COMMON` access log line could be broken or forged by a caller: a quote in `User-Agent` ended the `ua` field early, and control characters in the principal name were written as they were. Quotes and backslashes in `ua` are now escaped with `\`, and control characters are written as `\uXXXX`.
 - The request id in SLF4J's MDC could be missing or belong to another request: it stayed on the thread that started a request and was removed on the thread that finished it. It is now set only while handling starts, on that thread. Log lines written from backend callbacks have no id instead of a wrong one; `docs/operations/observability.md` shows how to have it everywhere.
 - A malformed JSON request body on a unary, merge or server-streaming route answered HTTP 500 with an `ERROR` stack trace; it now answers 400 `INVALID_ARGUMENT` (`Request body: ...`).
 - A value of the wrong type in a request body, path variable or query parameter (`{"count":"abc"}` for an integer) answered HTTP 500; it now answers 400 `INVALID_ARGUMENT`, merge routes included. The upload line error no longer names Java classes.
+- A request value of the wrong shape was dropped without an error and the backend got the request without it: a string or number for a message, a `repeated` field or a `map`, or an object or array for an enum. It now answers 400 `INVALID_ARGUMENT` naming the field. An unknown enum name is still ignored, as documented.
+- A request whose literal path segment was percent-encoded (`/v1/it%65ms/i1` for `/v1/items/{id}`) matched the Spring Cloud Gateway route but not the gateway's own, so it answered 200 with an empty body. Literal parts are now compared decoded, as the router does; `%2F` stays inside its segment and variables are captured as before.
 - A unary gRPC call kept running on the backend after its HTTP caller disconnected or cancelled; the gateway now cancels it. A call shared by coalesced requests (response cache) keeps running for the callers that remain.
 - gRPC proxy: flow control now reaches the other side of the call. The proxy requests the next
   message only when the receiving side is ready for it, so a slow caller slows down the backend (and

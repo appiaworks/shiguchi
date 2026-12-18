@@ -7,8 +7,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.stereotype.Component;
 
 /**
@@ -38,7 +40,7 @@ import org.springframework.stereotype.Component;
  * winner keeps the gateway serving while making the misconfiguration impossible to miss.
  */
 @Component
-public class GrpcRouteRegistry {
+public class GrpcRouteRegistry implements DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(GrpcRouteRegistry.class);
 
@@ -237,29 +239,41 @@ public class GrpcRouteRegistry {
      * Finds a REST route whose path template matches the actual request path.
      * Tries exact key first (O(1)), then the parsed templates sharing a static prefix with the path.
      *
+     * <p>The literal parts of a path are compared decoded, as the router that sent the request
+     * here compares them: {@code /v1/it%65ms} reaches the route bound to {@code /v1/items}. An
+     * encoded {@code %2F} stays encoded, so it never becomes a separator. Variable values are
+     * still taken from the raw path by {@link HttpPathTemplate}, which decodes them itself.
+     *
      * @param actualPath the raw request path, still percent-encoded
      */
     public Optional<RouteDefinition> findByHttpKey(String httpMethod, String actualPath) {
         // Fast path: exact HashMap lookup (covers paths without template variables)
         RouteDefinition exact = restRouteIndex.get(restKey(httpMethod, actualPath));
         if (exact != null) return Optional.of(exact);
+        // Keys are literal text; look them up with the escapes undone (only paths that have any)
+        String lookup = actualPath.indexOf('%') < 0 ? actualPath : HttpPathTemplate.decode(actualPath, false);
+        if (lookup != actualPath) {
+            exact = restRouteIndex.get(restKey(httpMethod, lookup));
+            if (exact != null) return Optional.of(exact);
+        }
 
         // Template path: only the patterns sharing a static prefix with the request are tried,
         // longest prefix first, so a more specific template wins over a catch-all.
         Map<String, List<Map.Entry<HttpPathTemplate, RouteDefinition>>> templates = templateRoutes;
         if (templates.isEmpty()) return Optional.empty();
         String path = actualPath.startsWith("/") ? actualPath : "/" + actualPath;
-        int end = path.length();
+        String keyed = lookup.startsWith("/") ? lookup : "/" + lookup;
+        int end = keyed.length();
         while (true) {
             List<Map.Entry<HttpPathTemplate, RouteDefinition>> candidates =
-                    templates.get(templateKey(httpMethod, path.substring(0, end)));
+                    templates.get(templateKey(httpMethod, keyed.substring(0, end)));
             if (candidates != null) {
                 for (Map.Entry<HttpPathTemplate, RouteDefinition> e : candidates) {
                     if (e.getKey().matches(path)) return Optional.of(e.getValue());
                 }
             }
             if (end == 0) return Optional.empty();
-            int slash = path.lastIndexOf('/', end - 1);
+            int slash = keyed.lastIndexOf('/', end - 1);
             end = Math.max(slash, 0);
         }
     }
@@ -381,6 +395,33 @@ public class GrpcRouteRegistry {
 
     public List<ServiceEndpointContext> allContexts() {
         return List.copyOf(contextByServiceName.values());
+    }
+
+    /**
+     * Shuts down every registered channel when the application context closes: new calls are
+     * refused and in-flight ones get up to five seconds in total to finish, then the rest are
+     * cancelled.
+     */
+    @Override
+    public void destroy() {
+        List<io.grpc.ManagedChannel> channels = new ArrayList<>();
+        for (ServiceEndpointContext ctx : contextByServiceName.values()) {
+            io.grpc.ManagedChannel channel = ctx.getChannel();
+            if (channel != null && !channels.contains(channel)) channels.add(channel);
+        }
+        channels.forEach(io.grpc.ManagedChannel::shutdown);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        boolean interrupted = false;
+        for (io.grpc.ManagedChannel channel : channels) {
+            try {
+                long left = Math.max(0, deadline - System.nanoTime());
+                if (!channel.awaitTermination(left, TimeUnit.NANOSECONDS)) channel.shutdownNow();
+            } catch (InterruptedException e) {
+                interrupted = true;
+                channel.shutdownNow();
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     private static String restKey(String method, String path) {
