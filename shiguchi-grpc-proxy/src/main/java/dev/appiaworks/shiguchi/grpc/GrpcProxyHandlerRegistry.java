@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,6 +64,9 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
     private final Map<ServiceEndpointContext, Map<String, ServerMethodDefinition<byte[], byte[]>>> definitionCache =
             new ConcurrentHashMap<>();
 
+    // Bumped by every invalidate(): a lookup that straddles one must not leave its entry behind.
+    private final AtomicLong generation = new AtomicLong();
+
     public GrpcProxyHandlerRegistry(GrpcRouteRegistry registry, GrpcDescriptorCache descriptorCache) {
         this.registry = registry;
         this.descriptorCache = descriptorCache;
@@ -77,6 +81,7 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
         String serviceFqn = fullMethodName.substring(0, slash);
         String methodName = fullMethodName.substring(slash + 1);
 
+        long startGeneration = generation.get();
         ServiceEndpointContext ctx = registry.contextByServiceFqn(serviceFqn).orElse(null);
         // A REST_DOWNSTREAM context carries synthetic descriptors for GraphQL but has no channel:
         // there is no gRPC backend to proxy to, so the service is not exposed on the proxy port.
@@ -98,9 +103,17 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
         }
 
         ServiceDescriptor sd = ctx.getServiceByFqn().get(serviceFqn);
-        return definitionCache
+        ServerMethodDefinition<byte[], byte[]> definition = definitionCache
                 .computeIfAbsent(ctx, k -> new ConcurrentHashMap<>())
                 .computeIfAbsent(fullMethodName, k -> buildDefinition(sd, md, ctx));
+        // An invalidate() ran since this lookup began: ctx may be the replaced one, and nothing would
+        // evict its entry again. Drop it; a still-current context is simply rebuilt on the next call.
+        if (generation.get() != startGeneration) definitionCache.remove(ctx);
+        return definition;
+    }
+
+    int cachedContextCount() {
+        return definitionCache.size();
     }
 
     @Override
@@ -115,6 +128,7 @@ public class GrpcProxyHandlerRegistry extends HandlerRegistry {
      */
     public void invalidate(ServiceEndpointContext oldCtx) {
         if (oldCtx == null) return;
+        generation.incrementAndGet();
         definitionCache.remove(oldCtx);
         log.debug("Invalidated definition cache for context {}", oldCtx.target());
     }

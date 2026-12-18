@@ -427,6 +427,27 @@ class GrpcUiControllerTest {
                 .value(String.class, v -> assertThat(v).contains("solo"));
     }
 
+    @Test
+    @DisplayName("GIVEN a malformed payload WHEN invoking SHOULD answer a generic message without Java class names")
+    void given_malformedPayload_when_invoking_should_notExposeClassNames() {
+        client.post()
+                .uri("/api/invoke")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .bodyValue(invokeRequestJson("test.ui.EchoService", "Echo", "{\"text\": [1, {"))
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody()
+                .jsonPath("$.grpcStatus")
+                .isEqualTo("INTERNAL")
+                .jsonPath("$.errorMessage")
+                .value(
+                        String.class,
+                        v -> assertThat(v)
+                                .isEqualTo(GrpcUiService.GENERIC_ERROR_MESSAGE)
+                                .doesNotContain("java.", "tools.jackson", "dev.appiaworks", "Exception"));
+    }
+
     private static String invokeRequestJson(String serviceName, String methodName, String payload) {
         String escapedPayload = payload.replace("\"", "\\\"");
         return "{\"serviceName\":\"" + serviceName + "\",\"methodName\":\"" + methodName + "\",\"payload\":\""

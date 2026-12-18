@@ -2,6 +2,7 @@ package dev.appiaworks.shiguchi.cursus;
 
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -229,8 +230,25 @@ public final class PushSessions {
             Duration expiry) {
         int max = maxQueued(ns);
         if (read.size() <= max) return Mono.just(new Backlog(cursor, 0, read));
-        boolean complete = complete(ns, read);
-        int pending = complete ? read.size() : window(ns);
+        if (!complete(ns, read)) {
+            // The store holds more than one read shows (its history can outgrow history-size): page
+            // to the end, keeping the newest max-queued, so no newer event is skipped and a later ack
+            // cannot move the cursor over one the subscriber never saw.
+            return tail(ns, topic, read, new java.util.ArrayDeque<>(), 0, max).flatMap(t -> {
+                String newCursor = t.last();
+                metrics.droppedSessionOverflow(t.dropped());
+                log.info(
+                        "Push: session {} on {} had {} events pending, {} oldest dropped (max-queued {})",
+                        session,
+                        topic,
+                        t.dropped() + t.kept().size(),
+                        t.dropped(),
+                        max);
+                return store.ack(session, topic, newCursor, expiry)
+                        .thenReturn(new Backlog(newCursor, t.dropped(), t.kept()));
+            });
+        }
+        int pending = read.size();
         int drop = pending - max;
         String newCursor = read.get(drop - 1).id();
         metrics.droppedSessionOverflow(drop);
@@ -241,8 +259,36 @@ public final class PushSessions {
                 pending,
                 drop,
                 max);
-        List<PushEvent> kept = complete ? read.subList(drop, read.size()) : null;
-        return store.ack(session, topic, newCursor, expiry).thenReturn(new Backlog(newCursor, drop, kept));
+        return store.ack(session, topic, newCursor, expiry)
+                .thenReturn(new Backlog(newCursor, drop, read.subList(drop, read.size())));
+    }
+
+    /** The newest {@code max} events of a read-to-the-end, the id of the last one dropped and how many were. */
+    private record Tail(List<PushEvent> kept, String last, long dropped) {}
+
+    private Mono<Tail> tail(
+            PushProperties.Namespace ns,
+            Topic topic,
+            List<PushEvent> page,
+            java.util.ArrayDeque<PushEvent> kept,
+            long dropped,
+            int max) {
+        String last = null;
+        for (PushEvent e : page) {
+            kept.addLast(e);
+            if (kept.size() > max) {
+                last = kept.pollFirst().id();
+                dropped++;
+            }
+        }
+        String lastDropped = last;
+        long total = dropped;
+        if (complete(ns, page)) {
+            return Mono.just(new Tail(new ArrayList<>(kept), lastDropped, total));
+        }
+        return pending(ns, topic, page.get(page.size() - 1).id())
+                .flatMap(next -> tail(ns, topic, next, kept, total, max))
+                .map(t -> t.last() == null ? new Tail(t.kept(), lastDropped, t.dropped()) : t);
     }
 
     /** {@code max-queued}, bounded by the history. */

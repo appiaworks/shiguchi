@@ -245,13 +245,21 @@ public class GrpcUiService {
                 })
                 .onErrorResume(Exception.class, ex -> {
                     log.warn(
-                            "UI invoke {}/{} -> error: {}",
+                            "UI invoke {}/{} -> error ({})",
                             invokeReq.serviceName(),
                             invokeReq.methodName(),
-                            ex.getMessage());
+                            ex.getClass().getSimpleName());
+                    log.debug("UI invoke error detail", ex);
                     return Mono.just(new GrpcUiSchemaDto.InvokeResponse(
-                            null, "INTERNAL", ex.getMessage(), System.currentTimeMillis() - start));
+                            null, "INTERNAL", GENERIC_ERROR_MESSAGE, System.currentTimeMillis() - start));
                 });
+    }
+
+    /** What the console shows for a failure that is not a gRPC status: no class names or internals. */
+    static final String GENERIC_ERROR_MESSAGE = "The request could not be processed. See the gateway log for details.";
+
+    static String genericErrorEvent() {
+        return "{\"code\":\"INTERNAL\",\"message\":" + jsonStr(GENERIC_ERROR_MESSAGE) + "}";
     }
 
     /**
@@ -282,12 +290,12 @@ public class GrpcUiService {
                 })
                 .onErrorResume(Exception.class, ex -> {
                     log.warn(
-                            "UI stream {}/{} -> error: {}",
+                            "UI stream {}/{} -> error ({})",
                             invokeReq.serviceName(),
                             invokeReq.methodName(),
-                            ex.getMessage());
-                    return Flux.just(new StreamEvent(
-                            "error", "{\"code\":\"INTERNAL\",\"message\":" + jsonStr(ex.getMessage()) + "}"));
+                            ex.getClass().getSimpleName());
+                    log.debug("UI stream error detail", ex);
+                    return Flux.just(new StreamEvent("error", genericErrorEvent()));
                 })
                 .concatWith(Flux.defer(() -> Flux.just(
                         new StreamEvent("done", "{\"durationMs\":" + (System.currentTimeMillis() - start) + "}"))));

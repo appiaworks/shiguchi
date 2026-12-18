@@ -44,6 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - REST response cache (`SHIGUCHI` provider): an answer fetched before a write, eviction, clear or schema reload is no longer stored after it, and a caller arriving after the invalidation no longer joins the older call.
 - Merge routes: a source that fails with a gRPC status now fails the page with that status (503 for `UNAVAILABLE`, 504 for `DEADLINE_EXCEEDED`, ...) instead of a 500, and a `sort` field the rows do not have is a 400.
+- Push: the in-memory store takes an event's id under the topic's lock, so concurrent publishes to one topic can no longer land in its history out of order.
+- Push: the in-memory store's sweep drops lapsed connection registry rows. They were only dropped when something listed the connections, so an idle gateway kept them.
+- Push: a session resuming with more pending events than the store's history window keeps the newest `max-queued` and drops every older one. It used to drop only the first window's worth and replay from there, which skipped the newest events, and a later ack lost them.
+- Refreshing every service (`refreshAll`, the refresh endpoint without a name) probes each gRPC service's schema first and builds a new context only when it changed, instead of building one per service to compare.
+- ProtoJson: the cap of 2 000 compiled types no longer counts serializers the collector already reclaimed, so a long-running process that loads many schemas does not hit it with garbage.
+- Console: a request that fails for a reason other than a gRPC status (a malformed payload, for one) answers a generic message instead of the exception text, which could name Java classes. The detail is logged at DEBUG.
+- gRPC channels are shut down when the application context closes (gracefully, up to 5 s, then forced). They were left to the JVM exit.
+- gRPC proxy: a lookup racing a context refresh could cache the replaced context's method definitions again, and nothing evicted them. Such an entry is now dropped.
 - GraphQL federation: a `__typename` with no `@key` is logged with control characters escaped and cut to 128
   characters; a client could forge log lines with it.
 - A `COMMON` access log line could be broken or forged by a caller: a quote in `User-Agent` ended the `ua` field early, and control characters in the principal name were written as they were. Quotes and backslashes in `ua` are now escaped with `\`, and control characters are written as `\uXXXX`.
