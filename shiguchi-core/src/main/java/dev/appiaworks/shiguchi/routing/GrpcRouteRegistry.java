@@ -237,29 +237,41 @@ public class GrpcRouteRegistry {
      * Finds a REST route whose path template matches the actual request path.
      * Tries exact key first (O(1)), then the parsed templates sharing a static prefix with the path.
      *
+     * <p>The literal parts of a path are compared decoded, as the router that sent the request
+     * here compares them: {@code /v1/it%65ms} reaches the route bound to {@code /v1/items}. An
+     * encoded {@code %2F} stays encoded, so it never becomes a separator. Variable values are
+     * still taken from the raw path by {@link HttpPathTemplate}, which decodes them itself.
+     *
      * @param actualPath the raw request path, still percent-encoded
      */
     public Optional<RouteDefinition> findByHttpKey(String httpMethod, String actualPath) {
         // Fast path: exact HashMap lookup (covers paths without template variables)
         RouteDefinition exact = restRouteIndex.get(restKey(httpMethod, actualPath));
         if (exact != null) return Optional.of(exact);
+        // Keys are literal text; look them up with the escapes undone (only paths that have any)
+        String lookup = actualPath.indexOf('%') < 0 ? actualPath : HttpPathTemplate.decode(actualPath, false);
+        if (lookup != actualPath) {
+            exact = restRouteIndex.get(restKey(httpMethod, lookup));
+            if (exact != null) return Optional.of(exact);
+        }
 
         // Template path: only the patterns sharing a static prefix with the request are tried,
         // longest prefix first, so a more specific template wins over a catch-all.
         Map<String, List<Map.Entry<HttpPathTemplate, RouteDefinition>>> templates = templateRoutes;
         if (templates.isEmpty()) return Optional.empty();
         String path = actualPath.startsWith("/") ? actualPath : "/" + actualPath;
-        int end = path.length();
+        String keyed = lookup.startsWith("/") ? lookup : "/" + lookup;
+        int end = keyed.length();
         while (true) {
             List<Map.Entry<HttpPathTemplate, RouteDefinition>> candidates =
-                    templates.get(templateKey(httpMethod, path.substring(0, end)));
+                    templates.get(templateKey(httpMethod, keyed.substring(0, end)));
             if (candidates != null) {
                 for (Map.Entry<HttpPathTemplate, RouteDefinition> e : candidates) {
                     if (e.getKey().matches(path)) return Optional.of(e.getValue());
                 }
             }
             if (end == 0) return Optional.empty();
-            int slash = path.lastIndexOf('/', end - 1);
+            int slash = keyed.lastIndexOf('/', end - 1);
             end = Math.max(slash, 0);
         }
     }
