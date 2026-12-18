@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Console: a request that fails for a reason other than a gRPC status (a malformed payload, for one) answers a generic message instead of the exception text, which could name Java classes. The detail is logged at DEBUG.
 - gRPC channels are shut down when the application context closes (gracefully, up to 5 s, then forced). They were left to the JVM exit.
 - gRPC proxy: a lookup racing a context refresh could cache the replaced context's method definitions again, and nothing evicted them. Such an entry is now dropped.
 - GraphQL federation: a `__typename` with no `@key` is logged with control characters escaped and cut to 128
