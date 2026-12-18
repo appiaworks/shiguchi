@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Push: the in-memory store's sweep drops lapsed connection registry rows. They were only dropped when something listed the connections, so an idle gateway kept them.
 - Push: a session resuming with more pending events than the store's history window keeps the newest `max-queued` and drops every older one. It used to drop only the first window's worth and replay from there, which skipped the newest events, and a later ack lost them.
 - Refreshing every service (`refreshAll`, the refresh endpoint without a name) probes each gRPC service's schema first and builds a new context only when it changed, instead of building one per service to compare.
 - ProtoJson: the cap of 2 000 compiled types no longer counts serializers the collector already reclaimed, so a long-running process that loads many schemas does not hit it with garbage.

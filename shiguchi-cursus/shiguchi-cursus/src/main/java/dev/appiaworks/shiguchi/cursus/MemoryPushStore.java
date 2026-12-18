@@ -95,6 +95,14 @@ public final class MemoryPushStore implements PushStore, AutoCloseable {
             });
         }
         sweepSessions();
+        long now = System.nanoTime();
+        connectionRows.forEach((id, row) -> {
+            if (row.expiresAtNanos() < now) connectionRows.remove(id, row);
+        });
+    }
+
+    int connectionRowCount() {
+        return connectionRows.size();
     }
 
     /** What a topic without a history has lost: its own trimmed id, else the shared watermark; -1 for none. */
