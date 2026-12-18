@@ -250,6 +250,13 @@ public class GatewayPropertiesValidator implements Validator {
             }
             positive(errors, "client.httpTimeout", client.getHttpTimeout());
         }
+        WarnThrottleConfig warnThrottle = props.getWarnThrottle();
+        if (warnThrottle != null) {
+            if (warnThrottle.getBurst() < 1) {
+                reject(errors, "warnThrottle.burst", "must be at least 1");
+            }
+            positive(errors, "warnThrottle.window", warnThrottle.getWindow());
+        }
         SecurityConfig security = props.getSecurity();
         if (security != null
                 && (security.getSessionCheckInterval() == null

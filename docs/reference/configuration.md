@@ -239,6 +239,9 @@ spring:
 | `shiguchi.access-log.redact-query-params` | `[]` | Query parameters whose values are logged as `***`; names match ignoring case |
 | `shiguchi.access-log.structured-fields` | `false` | Also attach the fields as SLF4J key-values, for structured log formats |
 | `shiguchi.access-log.connection-details` | `false` | Add `peerAddress` (when the remote IP came from `X-Forwarded-For`) and `aborted` |
+| `shiguchi.warn-throttle.enabled` | `true` | Limit the WARN lines a request can trigger (rate limiter and policy failures, merge sources, GraphQL upstream errors, proto validation, BFF session lookups). `false` logs every one at WARN. Process-wide. See [observability.md](../operations/observability.md#repeated-warnings) |
+| `shiguchi.warn-throttle.burst` | `10` | WARN lines allowed per window and source, at least 1; the rest are logged at DEBUG |
+| `shiguchi.warn-throttle.window` | `1m` | Length of the window; positive. The first WARN of a later window says how many were suppressed |
 | `shiguchi.cors.enabled` | `false` | CORS for the browser surfaces, processed inside the security chain |
 | `shiguchi.cors.allowed-origins` | `[]` | Origins allowed to call the browser surfaces |
 | `shiguchi.cors.allowed-methods` / `allowed-headers` | `GET,POST,OPTIONS` / `*` | Preflight response values |

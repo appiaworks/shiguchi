@@ -397,11 +397,11 @@ For structured output with this file, include
 
 ### Repeated warnings
 
-A WARN that any request can trigger is logged at most 10 times a minute for each source: rate limiter and
+A WARN that any request can trigger is logged at most 10 times a minute (`shiguchi.warn-throttle.burst` and `window`) for each source: rate limiter and
 authorization policy failures, merge source failures, GraphQL upstream errors, federation representations, proto
 validation violations and BFF session lookups. Lines over the limit are logged at DEBUG, and the first WARN of a
 later minute is preceded by `Suppressed N earlier warnings from this source`. To see every line, set the logger of the class to
-`DEBUG`. Do not alert on the number of these lines.
+`DEBUG`, or set `shiguchi.warn-throttle.enabled=false` to log every WARN with no limit. Do not alert on the number of these lines.
 
 ## Health and readiness
 
