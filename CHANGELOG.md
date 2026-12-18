@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- REST response cache (`SHIGUCHI` provider): an answer fetched before a write, eviction, clear or schema reload is no longer stored after it, and a caller arriving after the invalidation no longer joins the older call.
+- Merge routes: a source that fails with a gRPC status now fails the page with that status (503 for `UNAVAILABLE`, 504 for `DEADLINE_EXCEEDED`, ...) instead of a 500, and a `sort` field the rows do not have is a 400.
 - GraphQL federation: a `__typename` with no `@key` is logged with control characters escaped and cut to 128
   characters; a client could forge log lines with it.
 - A `COMMON` access log line could be broken or forged by a caller: a quote in `User-Agent` ended the `ua` field early, and control characters in the principal name were written as they were. Quotes and backslashes in `ua` are now escaped with `\`, and control characters are written as `\uXXXX`.

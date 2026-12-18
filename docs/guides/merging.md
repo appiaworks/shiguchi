@@ -240,6 +240,9 @@ With N backends, the odds one fails approach certainty.
 
 - **`FAIL_FAST`** (default) — any source erroring fails the page. A merge that quietly drops a
   source returns a page that looks right and is missing rows, with nothing to tell the caller.
+  A source that fails with a gRPC status fails the page with that status, mapped to HTTP as on
+  any other route (`UNAVAILABLE` 503, `DEADLINE_EXCEEDED` 504, `NOT_FOUND` 404), and the message
+  names the source. A `sort` field the rows do not have is a 400.
 - **`BEST_EFFORT`** — serve the surviving sources and name the failed ones. Opt in for routes
   where a degraded page genuinely beats an error.
 
