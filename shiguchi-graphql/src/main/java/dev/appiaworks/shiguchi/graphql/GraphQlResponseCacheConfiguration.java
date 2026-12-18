@@ -11,6 +11,7 @@ import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import graphql.ExecutionResult;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
+import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
@@ -21,6 +22,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
+import org.springframework.util.unit.DataSize;
 
 /**
  * Registers the GraphQL response cache when {@code shiguchi.graphql.response-cache.enabled} is
@@ -36,6 +38,7 @@ public class GraphQlResponseCacheConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(GraphQlResponseCacheConfiguration.class);
     private static final long DEFAULT_MAX_ENTRIES = new GraphQlConfig.ResponseCacheConfig().getMaxEntries();
+    private static final DataSize DEFAULT_MAX_SIZE = new GraphQlConfig.ResponseCacheConfig().getMaxSize();
 
     @Bean
     @ConditionalOnProperty(prefix = "shiguchi.graphql.response-cache", name = "enabled")
@@ -66,6 +69,12 @@ public class GraphQlResponseCacheConfiguration {
                         "shiguchi.graphql.response-cache.max-entries={} bounds only the parsed documents with"
                                 + " provider SPRING; the cache manager bounds the cached responses",
                         config.getMaxEntries());
+            }
+            if (!Objects.equals(config.getMaxSize(), DEFAULT_MAX_SIZE)) {
+                log.warn(
+                        "shiguchi.graphql.response-cache.max-size={} does not apply with provider SPRING; the cache"
+                                + " manager bounds the cached responses",
+                        config.getMaxSize());
             }
         }
         return new GraphQlResponseCache(

@@ -32,7 +32,7 @@ final class GrpcWebFrames {
     /** A request body that is not a single well-formed data frame. */
     static final class MalformedFrameException extends RuntimeException {
         MalformedFrameException(String message) {
-            super(message);
+            super(message, null, true, false); // no stack trace: a client's mistake
         }
     }
 

@@ -10,6 +10,7 @@ import com.google.protobuf.DescriptorProtos.ServiceDescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.InvalidProtocolBufferException;
 import dev.appiaworks.protobuf.extras.serde.WireJsonTranscoder;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.grpc.GrpcDescriptorCache;
@@ -25,6 +26,10 @@ import io.grpc.ServerServiceDefinition;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.ServerCalls;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
@@ -125,23 +130,28 @@ class ReactiveGrpcDispatcherStreamingFramesTest {
                 new GrpcRequestBuilder(), serde, new GrpcDescriptorCache(), new WireJsonTranscoder(), props);
 
         ctx = new ServiceEndpointContext(new dev.appiaworks.shiguchi.config.ServiceDefinition(), channel);
-        ctx.setFileDescriptors(Map.of(file.getName(), file));
-        var service_desc = file.findServiceByName("ItemList");
-        ctx.setServiceByFqn(Map.of(service_desc.getFullName(), service_desc));
-        Map<String, com.google.protobuf.Descriptors.MethodDescriptor> byKey = new HashMap<>();
-        for (var md : service_desc.getMethods()) {
-            byKey.put(service_desc.getFullName() + "/" + md.getName(), md);
-        }
-        ctx.setMethodByKey(byKey);
-        var types = com.google.protobuf.util.JsonFormat.TypeRegistry.newBuilder();
-        types.add(itemDescriptor);
-        types.add(requestDescriptor);
-        ctx.setTypeRegistry(types.build());
+        describe(ctx);
 
         route = RouteDefinition.builder("frames.ItemList", "List", MethodType.SERVER_STREAMING, "items")
                 .httpBinding("GET", "/v1/items")
                 .build();
         ctx.addRoute(route);
+    }
+
+    private static void describe(ServiceEndpointContext context) {
+        FileDescriptor file = itemDescriptor.getFile();
+        context.setFileDescriptors(Map.of(file.getName(), file));
+        var service = file.findServiceByName("ItemList");
+        context.setServiceByFqn(Map.of(service.getFullName(), service));
+        Map<String, com.google.protobuf.Descriptors.MethodDescriptor> byKey = new HashMap<>();
+        for (var md : service.getMethods()) {
+            byKey.put(service.getFullName() + "/" + md.getName(), md);
+        }
+        context.setMethodByKey(byKey);
+        var types = com.google.protobuf.util.JsonFormat.TypeRegistry.newBuilder();
+        types.add(itemDescriptor);
+        types.add(requestDescriptor);
+        context.setTypeRegistry(types.build());
     }
 
     @AfterAll
@@ -338,6 +348,79 @@ class ReactiveGrpcDispatcherStreamingFramesTest {
             var tree = MAPPER.readTree(jsonStr);
             assertThat(tree.has("id")).isTrue();
             assertThat(tree.has("n")).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("Given a stream whose second item is truncated on the wire, when dispatched as bytes and as frames, "
+            + "should emit the first item and then fail with the parse error itself")
+    void given_truncatedSecondItem_when_streamed_should_emitFirstThenFailWithParseError() throws Exception {
+        var bytes = new io.grpc.MethodDescriptor.Marshaller<byte[]>() {
+            @Override
+            public InputStream stream(byte[] value) {
+                return new ByteArrayInputStream(value);
+            }
+
+            @Override
+            public byte[] parse(InputStream stream) {
+                try {
+                    return stream.readAllBytes();
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        };
+        var rawMethod = grpcMethod.toBuilder(bytes, bytes).build();
+        String name = InProcessServerBuilder.generateName();
+        Server broken = InProcessServerBuilder.forName(name)
+                .directExecutor()
+                .addService(ServerServiceDefinition.builder("frames.ItemList")
+                        .addMethod(rawMethod, ServerCalls.asyncServerStreamingCall((request, responseObserver) -> {
+                            // field 1, "ok"; then field 1 announcing 5 bytes and carrying 1
+                            responseObserver.onNext(new byte[] {10, 2, 'o', 'k'});
+                            responseObserver.onNext(new byte[] {10, 5, 'a'});
+                            responseObserver.onCompleted();
+                        }))
+                        .build())
+                .build()
+                .start();
+        ManagedChannel brokenChannel =
+                InProcessChannelBuilder.forName(name).directExecutor().build();
+        try {
+            var brokenCtx =
+                    new ServiceEndpointContext(new dev.appiaworks.shiguchi.config.ServiceDefinition(), brokenChannel);
+            describe(brokenCtx);
+
+            var items = dispatcher
+                    .dispatchStreaming(route, brokenCtx, Map.of(), Map.of(), "{}", new io.grpc.Metadata())
+                    .materialize()
+                    .collectList()
+                    .block(Duration.ofSeconds(10));
+            var frames = dispatcher
+                    .dispatchStreamingFrames(
+                            route,
+                            brokenCtx,
+                            Map.of(),
+                            Map.of(),
+                            "{}",
+                            new io.grpc.Metadata(),
+                            BUFFER_FACTORY,
+                            new byte[0],
+                            new byte[] {10},
+                            64)
+                    .materialize()
+                    .collectList()
+                    .block(Duration.ofSeconds(10));
+
+            assertThat(items).hasSize(2);
+            assertThat(MAPPER.readTree(items.get(0).get()).get("id").asString()).isEqualTo("ok");
+            assertThat(items.get(1).getThrowable()).isInstanceOf(InvalidProtocolBufferException.class);
+            assertThat(frames).hasSize(2);
+            DataBufferUtils.release(frames.get(0).get());
+            assertThat(frames.get(1).getThrowable()).isInstanceOf(InvalidProtocolBufferException.class);
+        } finally {
+            brokenChannel.shutdownNow();
+            broken.shutdownNow();
         }
     }
 

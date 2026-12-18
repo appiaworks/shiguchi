@@ -79,6 +79,10 @@ jvm:
   # Heap as a share of the container memory limit. The rest holds Netty's direct buffers,
   # metaspace, the code cache and thread stacks; 75%+ risks an off-heap OOMKill at 512Mi.
   maxRamPercentage: 65
+  # Cap on direct (off-heap) buffers, e.g. 96m. Empty leaves the JVM's limit, which equals the
+  # maximum heap, so heap plus buffers can exceed the memory limit and get the pod OOMKilled.
+  # Too low a cap fails requests with OutOfDirectMemoryError: load-test before setting it.
+  maxDirectMemorySize: ""
   # CPUs the JVM assumes. Below 2 it picks SerialGC and sizes Netty's event loops and the
   # common pool for one core. Set it to the CPU limit rounded up (minimum 2).
   activeProcessorCount: 2
@@ -149,6 +153,14 @@ applicationConfig:
       web:
         exposure:
           include: health,info,gateway-refresh
+  # The chart's application.yml replaces the one inside the image, including its metrics
+  # settings. To scrape Prometheus, add "prometheus" to the exposure list above (the endpoint
+  # is on the service port, so check who can reach it) and, for latency quantiles:
+  #   metrics:
+  #     distribution:
+  #       percentiles-histogram:
+  #         grpc.client.call.duration: true
+  #         http.server.requests: true
 
 # Extra environment variables (e.g. for secrets injected from a SecretKeyRef)
 extraEnv: []

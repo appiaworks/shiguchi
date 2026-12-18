@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Helm: `jvm.maxDirectMemorySize` sets `-XX:MaxDirectMemorySize`. Empty by default.
+- Access log settings, all off by default: `shiguchi.access-log.redact-query-params` masks the named query parameters, `structured-fields` attaches the fields as SLF4J key-values so structured log formats write them one by one, and `connection-details` adds `peerAddress` (when the remote IP came from `X-Forwarded-For`) and `aborted`. The observability guide now covers structured and asynchronous log output.
+
+### Changed
+
+- Refusing a request for its size, media type or gRPC-Web framing no longer fills an exception stack trace.
+- WARN lines that every request can trigger are now limited to 10 a minute per source: rate limiter and
+  authorization policy failures, merge source failures, GraphQL upstream errors, federation representations,
+  proto validation violations and BFF session lookups. Lines over the limit go to DEBUG, and the next WARN
+  says how many were suppressed. Count errors from metrics, not from these lines. `shiguchi.warn-throttle.burst`
+  and `window` change the limit, and `shiguchi.warn-throttle.enabled=false` turns it off.
+- A `text/csv` response reuses the column layout built for its message type and options
+  instead of walking the descriptor again for every response.
+- Streamed responses no longer restore the thread-local context for every item. Server streams
+  over REST, gRPC-Web and GraphQL and `google.api.HttpBody` downloads run their per-item step in
+  `map`, so it costs less when Micrometer context propagation is on the classpath.
+- Faster route lookup with many REST routes: the gateway replaces Spring Cloud Gateway's `RoutePredicateHandlerMapping` bean with a subclass that tests the path of its own routes before building their predicate chain. Routes are matched in the same order with the same results, lookup still grows with the number of routes, and a handler mapping you define yourself is kept. The gateway's route definitions now carry the metadata key `shiguchi.path-first`.
+- **Behaviour change: unary gRPC calls now have a 30 s deadline by default.** `shiguchi.client.default-deadline` was `0` (disabled); a unary call that runs longer than 30 s now fails with `DEADLINE_EXCEEDED` (HTTP 504), including the ones push hooks make. If you have slower methods, set a longer `services[].deadline`, raise the default, or set `0` to get the old behaviour. A caller's `grpc-timeout` cannot extend it. Server streams, SSE, gRPC-Web streams, push `GRPC_STREAM` sources and the gRPC proxy are not affected. Client-streaming uploads and the `REST_DOWNSTREAM` timeout (`client.http-timeout`) change only if you set `default-deadline` yourself.
+- gRPC proxy: messages are forwarded as raw bytes instead of being parsed and serialized again. A
+  payload that is not valid protobuf is no longer rejected by the proxy; it reaches the other side
+  unchanged and is rejected there.
+- Cursus: recording a delivery or drop no longer takes one instance-wide lock or builds key strings; the per-event counts are kept in a concurrent map.
+- Cursus Redis: publishing to a topic with history is one round trip instead of two when the store and the broker use the same Redis connection, the server is not a cluster and no archive is configured; the append script publishes the event. The channel message is unchanged. `PushStore` gains `appendAndPublish` and `appendWithIdAndPublish` default methods.
+- Cursus Redis consumer groups: an idle wake-up is two round trips (one script, one read) instead of three; a missing group is created inside them. A pending entry whose event was trimmed or deleted is acknowledged and dropped, as under `ordering: KEY`.
+- Cursus persistent sessions: a resuming subscriber's pending events are read from the store once and replayed from that read, instead of being counted and then read again.
+- Cursus SSE and WebSocket: a live event is encoded once per instance and the bytes are shared by its subscribers, instead of once per subscriber. Frames on the wire are unchanged. Replayed events and consumer group deliveries are still encoded per connection.
+- GraphQL push subscriptions: a live event is decoded once per subscription field and the envelope is shared by its subscribers, instead of once per subscriber. Responses are unchanged. The envelope a subscription fetcher returns is now read-only.
+- **The GraphQL response cache is bounded by size:** new `shiguchi.graphql.response-cache.max-size` (default `64MB`) and `max-entry-size` (default `1MB`), measured as the approximate JSON size of a response. A response over `max-entry-size`, stored before, is now returned and not cached (both providers). With the default provider an entry is also dropped once past its TTL and stale window instead of staying until the `max-entries` bound evicts it.
+- **Identical concurrent GraphQL queries share one execution:** with the response cache on, requests that miss on a key already being executed wait for that execution and answer `Cache-Status: shiguchi; fwd=miss; collapsed` (counter tag `result=coalesced`) instead of calling the backends again. Waiting requests skip the authorizer and policies, as hits do. Errors and failures are not shared.
+- **BFF decoded-token cache:** still bounded at 10,000 entries, but past that it now evicts single entries instead of emptying itself, and an entry is dropped when its token expires.
+
+### Fixed
+
+- GraphQL federation: a `__typename` with no `@key` is logged with control characters escaped and cut to 128
+  characters; a client could forge log lines with it.
+- A `COMMON` access log line could be broken or forged by a caller: a quote in `User-Agent` ended the `ua` field early, and control characters in the principal name were written as they were. Quotes and backslashes in `ua` are now escaped with `\`, and control characters are written as `\uXXXX`.
+- The request id in SLF4J's MDC could be missing or belong to another request: it stayed on the thread that started a request and was removed on the thread that finished it. It is now set only while handling starts, on that thread. Log lines written from backend callbacks have no id instead of a wrong one; `docs/operations/observability.md` shows how to have it everywhere.
+- A malformed JSON request body on a unary, merge or server-streaming route answered HTTP 500 with an `ERROR` stack trace; it now answers 400 `INVALID_ARGUMENT` (`Request body: ...`).
+- A value of the wrong type in a request body, path variable or query parameter (`{"count":"abc"}` for an integer) answered HTTP 500; it now answers 400 `INVALID_ARGUMENT`, merge routes included. The upload line error no longer names Java classes.
+- A unary gRPC call kept running on the backend after its HTTP caller disconnected or cancelled; the gateway now cancels it. A call shared by coalesced requests (response cache) keeps running for the callers that remain.
+- gRPC proxy: flow control now reaches the other side of the call. The proxy requests the next
+  message only when the receiving side is ready for it, so a slow caller slows down the backend (and
+  a slow backend the caller). Before, the proxy read as fast as the sender could send and buffered
+  what the receiver had not taken, without limit.
+- gRPC proxy: cached method definitions are keyed by the service context itself instead of its
+  identity hash code, which two contexts can share.
+- Cursus Redis and Postgres brokers: a live event's payload was parsed and written again between instances, so number text (`1.10` to `1.1`, large decimals rounded to a double), escapes and whitespace could differ from what was published and from what a replay returned. The payload now arrives byte for byte. The wire format is unchanged, so instances of either version read each other.
+- Cursus WebSocket: control frames (`pong`, `published`, `subscribed`, errors) queued without limit for a client that wrote but did not read. A connection with more than 1024 plus `connection.max-subscriptions` of them unread is now closed with 1008.
+- Cursus `store: MEMORY`: topic histories were never removed and lapsed session cursors never swept, so memory grew with the number of topics seen. A sweep now runs once a minute, applies the history ttl to idle topics, forgets the emptied ones and drops lapsed cursors. A client resuming on a forgotten topic is still told of the gap (exactly for the last 10 000 forgotten topics, conservatively beyond). If you declare `MemoryPushStore` as your own bean, add `initMethod = "start"` to get the sweep.
+- Cursus delivery log: records waiting for a store slower than the deliveries queued without limit. The queue now holds at most 10 000, besides up to 32 batches of 500 handed to the writer; the excess is dropped, logged and counted (`shiguchi.cursus.delivery.log.dropped`, `PushDeliveries.droppedRecords()`).
+- Cursus delivery log: a store that stalled while deliveries trickled in ended the batch writer (`Could not emit buffer due to lack of requests`), after which nothing more was logged until restart.
+- **Pooled buffers were leaked when a slow SSE client disconnected.** With keepalives on, the
+  frames already written for the client were dropped without being released, and the cancellation
+  could read further ahead on the backend stream while doing so.
+- **Descriptors of a replaced schema are released:** caches keyed by message descriptor kept every earlier schema version of a reloaded service in memory. The gateway's call marshallers and compiled-class registry, and `protobuf-java-extras`' mapping caches, now hold them weakly and let them go once the old context is gone. The compiled programs and serializers of `ProtoJson`, `WireJsonTranscoder` and `JsonWireTranscoder` refer back to their descriptors, so they are held softly: unused ones are reclaimed when the heap needs the room, not at the next collection.
+- With the default provider, the GraphQL response cache could store a query result that was in flight while a mutation evicted its service (or a schema reload emptied the cache), and serve it until its TTL ran out. Such a result is now returned to the callers already waiting and not stored.
+- **Merge row cap:** `shiguchi.merge.max-rows-per-source` limits the rows a source that is read whole (unsorted, or HTTP) may return to a merge. One row more fails the request, under either failure policy. The default, 0, is no limit, as before.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

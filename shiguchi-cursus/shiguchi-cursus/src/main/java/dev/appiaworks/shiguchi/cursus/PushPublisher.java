@@ -106,42 +106,53 @@ public final class PushPublisher {
         if (problem != null) return Mono.error(PushException.badRequest("data is not a JSON value: " + problem));
         long start = System.nanoTime();
         PushEvent event = new PushEvent(topic, null, data, attributes, key, null, typeUrl, proto);
-        return appended(event, ns, explicitId)
-                .flatMap(stored -> archive.append(stored).thenReturn(stored))
-                .flatMap(stored -> broker.publish(stored).thenReturn(stored))
-                .doOnSuccess(stored -> {
-                    metrics.published();
-                    metrics.publishTimer().record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
-                });
+        // An archive has to hold the event before anyone sees it, so only without one may the store publish.
+        boolean together = archive == PushArchive.none();
+        Mono<PushEvent> appended = appended(event, ns, explicitId, together);
+        if (!together) {
+            appended = appended.flatMap(stored -> archive.append(stored).thenReturn(stored))
+                    .flatMap(stored -> broker.publish(stored).thenReturn(stored));
+        }
+        return appended.doOnSuccess(stored -> {
+            metrics.published();
+            metrics.publishTimer().record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
+        });
     }
 
-    private Mono<PushEvent> appended(PushEvent event, PushProperties.Namespace ns, Long explicitId) {
-        if (explicitId == null) return store.append(event, ns.getHistorySize(), ns.getHistoryTtl());
+    private Mono<PushEvent> append(PushEvent event, PushProperties.Namespace ns, boolean publish) {
+        return publish
+                ? store.appendAndPublish(event, broker, ns.getHistorySize(), ns.getHistoryTtl())
+                : store.append(event, ns.getHistorySize(), ns.getHistoryTtl());
+    }
+
+    private Mono<PushEvent> appended(PushEvent event, PushProperties.Namespace ns, Long explicitId, boolean publish) {
+        if (explicitId == null) return append(event, ns, publish);
         if (!store.explicitIds()) {
             metrics.upstreamId("attribute");
-            return store.append(event, ns.getHistorySize(), ns.getHistoryTtl());
+            return append(event, ns, publish);
         }
-        return store.appendWithId(event, explicitId, ns.getHistorySize(), ns.getHistoryTtl())
-                .doOnSuccess(stored -> metrics.upstreamId("kept"))
-                .onErrorResume(PushException.class, e -> {
-                    if (e.status() != org.springframework.http.HttpStatus.CONFLICT) return Mono.error(e);
-                    metrics.upstreamId("rejected");
-                    Map<String, String> marked =
-                            new java.util.LinkedHashMap<>(event.attributes() == null ? Map.of() : event.attributes());
-                    marked.put("upstream.id-rejected", "true");
-                    return store.append(
-                            new PushEvent(
-                                    event.topic(),
-                                    null,
-                                    event.data(),
-                                    marked,
-                                    event.key(),
-                                    null,
-                                    event.typeUrl(),
-                                    event.proto()),
-                            ns.getHistorySize(),
-                            ns.getHistoryTtl());
-                });
+        Mono<PushEvent> withId = publish
+                ? store.appendWithIdAndPublish(event, explicitId, broker, ns.getHistorySize(), ns.getHistoryTtl())
+                : store.appendWithId(event, explicitId, ns.getHistorySize(), ns.getHistoryTtl());
+        return withId.doOnSuccess(stored -> metrics.upstreamId("kept")).onErrorResume(PushException.class, e -> {
+            if (e.status() != org.springframework.http.HttpStatus.CONFLICT) return Mono.error(e);
+            metrics.upstreamId("rejected");
+            Map<String, String> marked =
+                    new java.util.LinkedHashMap<>(event.attributes() == null ? Map.of() : event.attributes());
+            marked.put("upstream.id-rejected", "true");
+            return append(
+                    new PushEvent(
+                            event.topic(),
+                            null,
+                            event.data(),
+                            marked,
+                            event.key(),
+                            null,
+                            event.typeUrl(),
+                            event.proto()),
+                    ns,
+                    publish);
+        });
     }
 
     /** Null when {@code data} is exactly one JSON value, else what is wrong with it. */

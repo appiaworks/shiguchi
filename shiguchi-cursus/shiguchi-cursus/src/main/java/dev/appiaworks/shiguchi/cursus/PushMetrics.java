@@ -1,6 +1,7 @@
 package dev.appiaworks.shiguchi.cursus;
 
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -151,6 +152,13 @@ public final class PushMetrics {
     public void registerDlq(PushDlq dlq) {
         Gauge.builder("shiguchi.cursus.dlq", dlq, PushDlq::size)
                 .description("Dead-lettered records held on this instance")
+                .register(registry);
+    }
+
+    /** The delivery-log records dropped on a store that cannot keep up, as a counter. */
+    void registerDeliveries(PushDeliveries deliveries) {
+        FunctionCounter.builder("shiguchi.cursus.delivery.log.dropped", deliveries, PushDeliveries::droppedRecords)
+                .description("Delivery-log records dropped because the store was not taking them fast enough")
                 .register(registry);
     }
 

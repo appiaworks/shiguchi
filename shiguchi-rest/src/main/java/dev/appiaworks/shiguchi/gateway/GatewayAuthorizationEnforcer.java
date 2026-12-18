@@ -5,6 +5,7 @@ import dev.appiaworks.shiguchi.authz.GatewayAuthorizer;
 import dev.appiaworks.shiguchi.authz.GatewayPolicy;
 import dev.appiaworks.shiguchi.authz.ScopeGatewayAuthorizer;
 import dev.appiaworks.shiguchi.authz.ThrottledException;
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,7 @@ public class GatewayAuthorizationEnforcer {
     private static final Authentication NO_AUTH = new UsernamePasswordAuthenticationToken("anon", null);
 
     private static final Logger log = LoggerFactory.getLogger(GatewayAuthorizationEnforcer.class);
+    private static final LogThrottle warnings = new LogThrottle();
 
     private final GatewayAuthorizer authorizer;
     private final ObjectProvider<GatewayPolicy> policies;
@@ -143,7 +145,8 @@ public class GatewayAuthorizationEnforcer {
         if (cause instanceof AccessDeniedException || cause instanceof ThrottledException) {
             return Mono.error(cause);
         }
-        log.warn(
+        warnings.warn(
+                log,
                 "GatewayPolicy {} failed; denying the request",
                 policy.getClass().getName(),
                 cause);

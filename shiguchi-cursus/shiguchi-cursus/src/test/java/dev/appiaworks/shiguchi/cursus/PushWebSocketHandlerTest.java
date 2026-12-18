@@ -379,6 +379,8 @@ class PushWebSocketHandlerTest {
                             Mono.empty(),
                             "push.v1.json");
             org.mockito.Mockito.when(session.getHandshakeInfo()).thenReturn(info);
+            org.mockito.Mockito.when(session.bufferFactory())
+                    .thenReturn(org.springframework.core.io.buffer.DefaultDataBufferFactory.sharedInstance);
             org.mockito.Mockito.when(session.receive()).thenReturn(in.asFlux());
             org.mockito.Mockito.when(session.textMessage(org.mockito.ArgumentMatchers.anyString()))
                     .thenAnswer(inv -> text(inv.getArgument(0)));
@@ -431,6 +433,78 @@ class PushWebSocketHandlerTest {
             } catch (tools.jackson.core.JacksonException e) {
                 throw new IllegalStateException(e);
             }
+        }
+    }
+
+    // ---- a client that writes and does not read ----
+
+    @Test
+    @DisplayName(
+            "GIVEN a client that writes but does not read WHEN its control frames pile up SHOULD close the socket with 1008 and end the connection")
+    void given_client_not_reading_when_control_frames_pile_up_should_close_the_session() throws Exception {
+        properties.getConnection().setKeepalive(java.time.Duration.ZERO);
+        Sinks.Many<WebSocketMessage> in = Sinks.many().unicast().onBackpressureBuffer();
+        java.util.concurrent.CompletableFuture<CloseStatus> closed = new java.util.concurrent.CompletableFuture<>();
+        java.util.concurrent.CountDownLatch ended = new java.util.concurrent.CountDownLatch(1);
+        WebSocketSession session = org.mockito.Mockito.mock(WebSocketSession.class);
+        org.mockito.Mockito.when(session.getHandshakeInfo())
+                .thenReturn(new org.springframework.web.reactive.socket.HandshakeInfo(
+                        java.net.URI.create("ws://gw/push/ws"),
+                        new org.springframework.http.HttpHeaders(),
+                        Mono.empty(),
+                        "push.v1.json"));
+        org.mockito.Mockito.when(session.bufferFactory())
+                .thenReturn(org.springframework.core.io.buffer.DefaultDataBufferFactory.sharedInstance);
+        org.mockito.Mockito.when(session.receive()).thenReturn(in.asFlux());
+        org.mockito.Mockito.when(session.textMessage(org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(inv -> new WebSocketMessage(
+                        WebSocketMessage.Type.TEXT,
+                        org.springframework.core.io.buffer.DefaultDataBufferFactory.sharedInstance.wrap(
+                                ((String) inv.getArgument(0)).getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        org.mockito.Mockito.when(session.close()).thenReturn(Mono.empty());
+        org.mockito.Mockito.when(session.close(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> {
+                    closed.complete(inv.getArgument(0));
+                    return Mono.empty();
+                });
+        // Takes one message and never asks for another, as a socket whose peer stopped reading.
+        org.mockito.Mockito.when(session.send(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> {
+                    reactor.core.publisher.BaseSubscriber<WebSocketMessage> stalled =
+                            new reactor.core.publisher.BaseSubscriber<>() {
+                                @Override
+                                protected void hookOnSubscribe(org.reactivestreams.Subscription subscription) {
+                                    subscription.request(1);
+                                }
+                            };
+                    Flux.from((org.reactivestreams.Publisher<WebSocketMessage>) inv.getArgument(0))
+                            .subscribe(stalled);
+                    return Mono.never().doOnCancel(stalled::cancel);
+                });
+        reactor.core.Disposable running =
+                handler.handle(session).doFinally(s -> ended.countDown()).subscribe();
+        try {
+            for (int i = 0; i < 10_000; i++) {
+                in.tryEmitNext(session.textMessage("{\"type\":\"ping\"}"));
+            }
+
+            assertThat(closed.get(5, java.util.concurrent.TimeUnit.SECONDS).getCode())
+                    .isEqualTo(1008);
+            assertThat(ended.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        } finally {
+            running.dispose();
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN a client that reads WHEN it sends far more pings than the queue holds SHOULD answer every one")
+    void given_reading_client_when_many_pings_sent_should_answer_every_one() throws Exception {
+        try (FakeSocket socket = new FakeSocket()) {
+            for (int i = 0; i < 5_000; i++) {
+                socket.send("{\"type\":\"ping\"}");
+            }
+
+            assertThat(socket.frames("pong")).hasSize(5_000);
         }
     }
 

@@ -12,7 +12,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.json.JsonFactory;
@@ -48,7 +47,7 @@ public final class JsonWireTranscoder {
     private static final BigInteger UINT64_MAX = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
     private static final Base64.Decoder BASE64 = Base64.getDecoder();
 
-    private final ConcurrentHashMap<Descriptor, ProgramHolder> programs = new ConcurrentHashMap<>();
+    private final WeakKeyCache<Descriptor, ProgramHolder> programs = WeakKeyCache.softValues();
 
     /** An input the transcoder does not take; caught in {@link #transcode}. */
     private static final class Bail extends RuntimeException {

@@ -662,6 +662,35 @@ class GatewayPropertiesValidatorTest {
     }
 
     @Test
+    @DisplayName("GIVEN graphql.response-cache enabled with non-positive max-size WHEN validated SHOULD reject it")
+    void given_graphQlResponseCacheWithNonPositiveMaxSize_when_validated_should_reject() {
+        var props = new GatewayProperties();
+        props.getGraphql().getResponseCache().setEnabled(true);
+        props.getGraphql().getResponseCache().setMaxSize(org.springframework.util.unit.DataSize.ofBytes(0));
+
+        assertThat(GatewayPropertiesValidator.problems(props))
+                .singleElement()
+                .asString()
+                .startsWith("shiguchi.graphql.response-cache.max-size: ")
+                .contains("positive size");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN graphql.response-cache enabled with non-positive max-entry-size WHEN validated SHOULD reject it")
+    void given_graphQlResponseCacheWithNonPositiveMaxEntrySize_when_validated_should_reject() {
+        var props = new GatewayProperties();
+        props.getGraphql().getResponseCache().setEnabled(true);
+        props.getGraphql().getResponseCache().setMaxEntrySize(org.springframework.util.unit.DataSize.ofBytes(-1));
+
+        assertThat(GatewayPropertiesValidator.problems(props))
+                .singleElement()
+                .asString()
+                .startsWith("shiguchi.graphql.response-cache.max-entry-size: ")
+                .contains("positive size");
+    }
+
+    @Test
     @DisplayName("GIVEN graphql.response-cache vary-headers with a non-token name WHEN validated SHOULD reject it")
     void GIVEN_graphql_response_cache_bad_vary_header_WHEN_validated_SHOULD_reject() {
         var props = new GatewayProperties();
@@ -881,5 +910,25 @@ class GatewayPropertiesValidatorTest {
         svc.getVersions().getRollout().setEnabled(true);
 
         assertThat(problems(svc)).anySatisfy(p -> assertThat(p).contains("needs discovery-name"));
+    }
+
+    @Test
+    @DisplayName("GIVEN a warn-throttle burst below 1 WHEN validated SHOULD reject it")
+    void given_zeroWarnThrottleBurst_when_validated_should_reject() {
+        var props = new GatewayProperties();
+        props.getWarnThrottle().setBurst(0);
+
+        assertThat(GatewayPropertiesValidator.problems(props)).anyMatch(p -> p.contains("warn-throttle.burst"));
+    }
+
+    @Test
+    @DisplayName("GIVEN a zero or negative warn-throttle window WHEN validated SHOULD reject it")
+    void given_nonPositiveWarnThrottleWindow_when_validated_should_reject() {
+        for (Duration bad : List.of(Duration.ZERO, Duration.ofSeconds(-1))) {
+            var props = new GatewayProperties();
+            props.getWarnThrottle().setWindow(bad);
+
+            assertThat(GatewayPropertiesValidator.problems(props)).anyMatch(p -> p.contains("warn-throttle.window"));
+        }
     }
 }

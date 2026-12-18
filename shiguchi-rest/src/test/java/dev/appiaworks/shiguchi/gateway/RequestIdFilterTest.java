@@ -3,6 +3,8 @@ package dev.appiaworks.shiguchi.gateway;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.appiaworks.shiguchi.config.GatewayProperties;
+import io.micrometer.context.ContextRegistry;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
@@ -12,7 +14,10 @@ import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilterChain;
+import reactor.core.Disposable;
+import reactor.core.publisher.Hooks;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 @DisplayName("RequestIdFilter")
 class RequestIdFilterTest {
@@ -134,6 +139,79 @@ class RequestIdFilterTest {
         assertThat(MDC.get(RequestIdFilter.REQUEST_ID_KEY))
                 .as("MDC must not survive the request that set it")
                 .isNull();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a request still waiting on its backend WHEN the thread moves on SHOULD not leave the id on the thread")
+    void given_pendingRequest_when_threadMovesOn_should_notHoldItsId() {
+        Sinks.Empty<Void> backend = Sinks.empty();
+
+        Disposable request = new RequestIdFilter(properties)
+                .filter(get("X-Request-Id", "pending"), e -> backend.asMono())
+                .subscribe();
+
+        try {
+            assertThat(MDC.get(RequestIdFilter.REQUEST_ID_KEY))
+                    .as("the thread now serves other requests")
+                    .isNull();
+        } finally {
+            request.dispose();
+            MDC.remove(RequestIdFilter.REQUEST_ID_KEY);
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a request that completes on another thread WHEN that thread has its own id SHOULD leave it alone")
+    void given_completionOnAnotherThread_when_thatThreadHasAnId_should_notWipeIt() throws Exception {
+        Sinks.Empty<Void> backend = Sinks.empty();
+        new RequestIdFilter(properties)
+                .filter(get("X-Request-Id", "first"), e -> backend.asMono())
+                .subscribe();
+        AtomicReference<String> afterwards = new AtomicReference<>();
+
+        Thread other = new Thread(() -> {
+            MDC.put(RequestIdFilter.REQUEST_ID_KEY, "second");
+            backend.tryEmitEmpty();
+            afterwards.set(MDC.get(RequestIdFilter.REQUEST_ID_KEY));
+            MDC.remove(RequestIdFilter.REQUEST_ID_KEY);
+        });
+        other.start();
+        other.join();
+        MDC.remove(RequestIdFilter.REQUEST_ID_KEY);
+
+        assertThat(afterwards.get()).isEqualTo("second");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN context propagation is auto with a requestId accessor WHEN a callback runs on another thread SHOULD see the id")
+    void given_autoContextPropagation_when_callbackHopsThreads_should_seeTheId() {
+        // The opt-in recipe in docs/operations/observability.md.
+        ContextRegistry.getInstance()
+                .registerThreadLocalAccessor(
+                        "requestId",
+                        () -> MDC.get("requestId"),
+                        id -> MDC.put("requestId", id),
+                        () -> MDC.remove("requestId"));
+        Hooks.enableAutomaticContextPropagation();
+        try {
+            AtomicReference<String> seen = new AtomicReference<>();
+            WebFilterChain chain = e -> Mono.delay(Duration.ofMillis(5))
+                    .doOnNext(tick -> seen.set(MDC.get("requestId")))
+                    .then();
+
+            new RequestIdFilter(properties)
+                    .filter(get("X-Request-Id", "auto-1"), chain)
+                    .block();
+
+            assertThat(seen.get()).isEqualTo("auto-1");
+            assertThat(MDC.get("requestId")).isNull();
+        } finally {
+            Hooks.disableAutomaticContextPropagation();
+            ContextRegistry.getInstance().removeThreadLocalAccessor("requestId");
+        }
     }
 
     @Test

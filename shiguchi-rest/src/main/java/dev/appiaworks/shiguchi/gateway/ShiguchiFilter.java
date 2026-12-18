@@ -1,6 +1,7 @@
 package dev.appiaworks.shiguchi.gateway;
 
 import dev.appiaworks.shiguchi.authz.ThrottledException;
+import dev.appiaworks.shiguchi.rest.ClientInput;
 import dev.appiaworks.shiguchi.rest.GrpcPathMatcher;
 import dev.appiaworks.shiguchi.rest.GrpcRequestBuilder;
 import dev.appiaworks.shiguchi.rest.GrpcResponsePaginationExtractor;
@@ -28,6 +29,7 @@ import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.core.io.buffer.PooledDataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -608,7 +610,10 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             super(
                     declared >= 0
                             ? "Request body of " + declared + " bytes exceeds the limit of " + limit + " bytes"
-                            : "Request body exceeds the limit of " + limit + " bytes");
+                            : "Request body exceeds the limit of " + limit + " bytes",
+                    null,
+                    true,
+                    false); // no stack trace: a client's mistake, and it is never logged
         }
     }
 
@@ -626,13 +631,13 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
 
     static final class UnsupportedMediaType extends RuntimeException {
         UnsupportedMediaType(String message) {
-            super(message);
+            super(message, null, true, false);
         }
     }
 
     static final class NotAcceptable extends RuntimeException {
         NotAcceptable(String message) {
-            super(message);
+            super(message, null, true, false);
         }
     }
 
@@ -908,14 +913,15 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                             MediaType contentType =
                                     exchange.getRequest().getHeaders().getContentType();
                             request = HttpBodySupport.withBody(
-                                    serdeSelector.deserializeFromMap(rest, md.getInputType(), ctx),
+                                    ClientInput.toMessage(serdeSelector, rest, md.getInputType(), ctx),
                                     route.getHttpBody(),
                                     contentType == null ? "" : contentType.toString(),
                                     bytes);
                             bodyForAuth = null;
                         } else {
                             String body = new String(bytes, StandardCharsets.UTF_8);
-                            request = serdeSelector.deserializeFromMap(
+                            request = ClientInput.toMessage(
+                                    serdeSelector,
                                     requestBuilder.buildRequestMap(
                                             md.getInputType(), pathVars, queryParams, body, route.getHttpBody()),
                                     md.getInputType(),
@@ -1002,7 +1008,8 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                             bodyForAuth = null;
                         } else {
                             bodyForAuth = new String(bytes, StandardCharsets.UTF_8);
-                            request = serdeSelector.deserializeFromMap(
+                            request = ClientInput.toMessage(
+                                    serdeSelector,
                                     requestBuilder.buildRequestMap(
                                             md.getInputType(), pathVars, queryParams, bodyForAuth, route.getHttpBody()),
                                     md.getInputType(),
@@ -1057,13 +1064,9 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .map(message -> HttpBodySupport.payload(message, null).data())
                 // The cap counts the download as written: over it before the first chunk is a 502,
                 // after it the transfer is aborted like any other mid-download failure.
-                .handle((byte[] data, reactor.core.publisher.SynchronousSink<byte[]> sink) -> {
-                    long total = written.addAndGet(data.length);
-                    if (total > maxResponseBody) {
-                        sink.error(responseTooLarge(-1));
-                    } else {
-                        sink.next(data);
-                    }
+                .map(data -> {
+                    if (written.addAndGet(data.length) > maxResponseBody) throw responseTooLarge(-1);
+                    return data;
                 })
                 .map(factory::wrap)
                 .doOnComplete(() -> exchange.getAttributes().put(GatewayAccessLogFilter.GRPC_STATUS_ATTR, "OK"));
@@ -1152,7 +1155,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             throws Exception {
         Map<String, Object> rest =
                 requestBuilder.buildRequestMapFromDecoded(md.getInputType(), pathVars, queryParams, Map.of(), null);
-        return serdeSelector.deserializeFromMap(rest, md.getInputType(), ctx);
+        return ClientInput.toMessage(serdeSelector, rest, md.getInputType(), ctx);
     }
 
     /** An {@code HttpBody} answer: its {@code data} with its {@code content_type}. */
@@ -1884,7 +1887,14 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .lookupMethod(first.fullServiceName(), first.methodName())
                 .orElseThrow(() -> new IllegalStateException("merge source method not found: " + first.label()));
 
-        return requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
+        try {
+            return requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
+        } catch (tools.jackson.core.JacksonException e) {
+            throw io.grpc.Status.INVALID_ARGUMENT
+                    .withDescription("Request body: " + e.getMessage())
+                    .withCause(e)
+                    .asRuntimeException();
+        }
     }
 
     private byte[] renderMergedPage(MergeDispatcher.MergePage page, ServiceEndpointContext ctx) throws Exception {
@@ -1948,15 +1958,14 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                         suffix,
                         STREAM_ITEM_SIZE_HINT)
                 .transform(source -> sessionBound(source, end))
-                .handle((DataBuffer frame, reactor.core.publisher.SynchronousSink<DataBuffer> sink) -> {
+                .map(frame -> {
                     // The cap is per message on a stream (see above): the JSON plus its newline.
                     long size = frame.readableByteCount() - framing + 1L;
                     if (size > maxResponseBody) {
                         DataBufferUtils.release(frame);
-                        sink.error(responseTooLarge(size));
-                    } else {
-                        sink.next(frame);
+                        throw responseTooLarge(size);
                     }
+                    return frame;
                 });
         if (sse) {
             // A keepalive counts as the first item below: once one is out the 200 is committed and
@@ -1967,6 +1976,8 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     () -> exchange.getResponse().bufferFactory().wrap(SSE_KEEPALIVE.clone()),
                     reactor.core.scheduler.Schedulers.parallel());
         }
+        // Frames already written into buffers but not sent when the client goes away.
+        frames = frames.doOnDiscard(PooledDataBuffer.class, DataBufferUtils::release);
         return exchange.getResponse()
                 .writeWith(frames.switchOnFirst((signal, all) -> signal.hasValue()
                         ? all.onErrorResume(

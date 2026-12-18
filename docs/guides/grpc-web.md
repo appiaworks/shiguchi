@@ -65,8 +65,8 @@ load balancing, retries and hedging, TLS, forwarded headers and outbound metrics
 - **Exposure.** A method hidden by the service's `include-methods` / `exclude-methods` is
   `UNIMPLEMENTED`, as is one the gateway has not loaded.
 - **Deadline.** The client's `grpc-timeout` header is honoured. On a unary call the service's
-  `deadline` (else `shiguchi.client.default-deadline`) caps it; a stream has only the
-  client's.
+  `deadline` (else `shiguchi.client.default-deadline`, 30 s unless changed) caps it; a stream has
+  only the client's.
 - **Request size.** `shiguchi.rest.max-request-body` bounds the request body; a larger one
   is `RESOURCE_EXHAUSTED`.
 - **Response size.** `shiguchi.rest.max-response-body` bounds a unary response's message,

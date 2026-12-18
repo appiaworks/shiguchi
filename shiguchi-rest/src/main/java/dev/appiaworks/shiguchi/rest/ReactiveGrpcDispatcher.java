@@ -24,6 +24,7 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferFactory;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
+import reactor.core.Exceptions;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.MonoSink;
@@ -60,6 +61,8 @@ public class ReactiveGrpcDispatcher {
     private final dev.appiaworks.protobuf.extras.serde.WireJsonTranscoder wireTranscoder;
 
     private final java.time.Duration defaultDeadline;
+    /** {@link #defaultDeadline} for client-streaming calls: null unless configured explicitly. */
+    private final java.time.Duration uploadDeadline;
 
     public ReactiveGrpcDispatcher(
             GrpcRequestBuilder requestBuilder,
@@ -72,6 +75,7 @@ public class ReactiveGrpcDispatcher {
         this.descriptorCache = descriptorCache;
         this.wireTranscoder = wireTranscoder;
         this.defaultDeadline = properties.getClient().getDefaultDeadline();
+        this.uploadDeadline = properties.getClient().isDefaultDeadlineSet() ? this.defaultDeadline : null;
         // Conflict rejection compares against the body as a Map, which the direct encoder never builds.
         this.directRequests = requestBuilder.rejectsConflictingValues()
                 ? null
@@ -133,6 +137,7 @@ public class ReactiveGrpcDispatcher {
         }
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(rawMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, requestWire, new StreamObserver<>() {
                 @Override
                 public void onNext(byte[] wire) {
@@ -196,9 +201,8 @@ public class ReactiveGrpcDispatcher {
 
             // Body is parsed once into a Map; path/query params overlay it, and the serde
             // consumes the Map directly — no JSON re-serialization + re-parse round trip.
-            requestMap =
-                    requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
-            request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
+            requestMap = requestMap(md, route, pathVars, queryParams, body);
+            request = ClientInput.toMessage(serdeSelector, requestMap, md.getInputType(), ctx);
             if (validationHook != null) {
                 validationHook.validate(request, md);
             }
@@ -218,6 +222,7 @@ public class ReactiveGrpcDispatcher {
             final DynamicMessage finalRequest = request;
             return Mono.create(sink -> {
                 var call = ctx.getChannel().newCall(rawMethod, callScoped(callOpts, sink.contextView()));
+                sink.onCancel(() -> call.cancel("caller cancelled", null));
                 ClientCalls.asyncUnaryCall(call, finalRequest, new StreamObserver<>() {
                     @Override
                     public void onNext(byte[] wire) {
@@ -249,6 +254,7 @@ public class ReactiveGrpcDispatcher {
                 serdeSelector.tier1ResponseInstance(md.getOutputType(), ctx));
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(grpcMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, request, new StreamObserver<>() {
                 @Override
                 public void onNext(com.google.protobuf.Message value) {
@@ -314,9 +320,8 @@ public class ReactiveGrpcDispatcher {
                     streamingResponses(ctx.getChannel(), rawMethod, callOptions(grpcMetadata), requestWire), tier0, md);
         }
 
-        Map<String, Object> requestMap =
-                requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
-        DynamicMessage request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
+        Map<String, Object> requestMap = requestMap(md, route, pathVars, queryParams, body);
+        DynamicMessage request = ClientInput.toMessage(serdeSelector, requestMap, md.getInputType(), ctx);
         if (validationHook != null) {
             validationHook.validate(request, md);
         }
@@ -342,11 +347,13 @@ public class ReactiveGrpcDispatcher {
         try {
             StreamingTier0 tier0 = streamingTier0(route, ctx, pathVars, queryParams, body, grpcMetadata);
             if (tier0 != null) {
-                return tier0.wire().handle((wire, sink) -> {
+                // map, not handle, on every per-item stage of a stream: with context propagation on
+                // the classpath, handle restores the thread locals around each call.
+                return tier0.wire().map(wire -> {
                     try {
-                        sink.next(transcodeOrFallback(tier0.program(), wire, tier0.md(), ctx));
+                        return transcodeOrFallback(tier0.program(), wire, tier0.md(), ctx);
                     } catch (Exception e) {
-                        sink.error(e);
+                        throw Exceptions.propagate(e);
                     }
                 });
             }
@@ -354,9 +361,8 @@ public class ReactiveGrpcDispatcher {
             md = ctx.lookupMethod(route.getFullServiceName(), route.getMethodName())
                     .orElseThrow();
             sd = ctx.getServiceByFqn().get(route.getFullServiceName());
-            Map<String, Object> requestMap =
-                    requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
-            request = serdeSelector.deserializeFromMap(requestMap, md.getInputType(), ctx);
+            Map<String, Object> requestMap = requestMap(md, route, pathVars, queryParams, body);
+            request = ClientInput.toMessage(serdeSelector, requestMap, md.getInputType(), ctx);
             if (validationHook != null) {
                 validationHook.validate(request, md);
             }
@@ -376,12 +382,12 @@ public class ReactiveGrpcDispatcher {
                 io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING,
                 serdeSelector.tier1ResponseInstance(md.getOutputType(), ctx));
         return streamingResponses(ctx.getChannel(), grpcMethod, callOpts, request)
-                .handle((value, sink) -> {
+                .map(value -> {
                     try {
-                        sink.next(serdeSelector.serializeToBytes(
-                                value, finalMd.getOutputType(), ctx, ctx.getTypeRegistry()));
+                        return serdeSelector.serializeToBytes(
+                                value, finalMd.getOutputType(), ctx, ctx.getTypeRegistry());
                     } catch (Exception e) {
-                        sink.error(e);
+                        throw Exceptions.propagate(e);
                     }
                 });
     }
@@ -424,7 +430,7 @@ public class ReactiveGrpcDispatcher {
                     });
         }
         var printOptions = ctx.getPrintOptions();
-        return tier0.wire().handle((wire, sink) -> {
+        return tier0.wire().map(wire -> {
             DataBuffer buffer =
                     buffers.allocateBuffer(prefix.length + suffix.length + Math.max(sizeHint, wire.length * 3));
             try {
@@ -437,10 +443,10 @@ public class ReactiveGrpcDispatcher {
                             parsed, tier0.md().getOutputType(), ctx, ctx.getTypeRegistry()));
                 }
                 buffer.write(suffix);
-                sink.next(buffer);
+                return buffer;
             } catch (Exception e) {
                 org.springframework.core.io.buffer.DataBufferUtils.release(buffer);
-                sink.error(e);
+                throw Exceptions.propagate(e);
             }
         });
     }
@@ -468,7 +474,7 @@ public class ReactiveGrpcDispatcher {
                     .orElseThrow(() -> new IllegalStateException(
                             "Method not found: " + route.getFullServiceName() + "/" + route.getMethodName()));
             ServiceDescriptor sd = ctx.getServiceByFqn().get(route.getFullServiceName());
-            request = serdeSelector.deserializeFromMap(requestArgs, md.getInputType(), ctx);
+            request = ClientInput.toMessage(serdeSelector, requestArgs, md.getInputType(), ctx);
             if (validationHook != null) {
                 validationHook.validate(request, md);
             }
@@ -502,6 +508,7 @@ public class ReactiveGrpcDispatcher {
         var unaryOpts = unaryCallOptions(ctx, grpcMetadata);
         return Mono.<com.google.protobuf.Message>create(sink -> {
                     var call = ctx.getChannel().newCall(unaryMethod, callScoped(unaryOpts, sink.contextView()));
+                    sink.onCancel(() -> call.cancel("caller cancelled", null));
                     ClientCalls.asyncUnaryCall(call, unaryRequest, new StreamObserver<>() {
                         @Override
                         public void onNext(com.google.protobuf.Message value) {
@@ -601,7 +608,8 @@ public class ReactiveGrpcDispatcher {
                 .concatMap(line -> Mono.fromCallable(() -> {
                             Map<String, Object> requestMap = requestBuilder.buildRequestMap(
                                     finalMd.getInputType(), pathVars, queryParams, line, route.getHttpBody());
-                            return serdeSelector.deserializeFromMap(requestMap, finalMd.getInputType(), ctx);
+                            return ClientInput.toMessage(
+                                    serdeSelector, requestMap, finalMd.getInputType(), ctx, "Request line: ");
                         })
                         // A line the gateway could not read is the caller's mistake, not the
                         // backend's: report it as INVALID_ARGUMENT so it maps to 400 like any
@@ -652,7 +660,7 @@ public class ReactiveGrpcDispatcher {
                 bidi
                         ? io.grpc.MethodDescriptor.MethodType.BIDI_STREAMING
                         : io.grpc.MethodDescriptor.MethodType.CLIENT_STREAMING);
-        var callOpts = unaryCallOptions(ctx, grpcMetadata);
+        var callOpts = uploadCallOptions(ctx, grpcMetadata);
         final MethodDescriptor finalMd = md;
 
         log.debug("[gRPC client-stream→] {}/{}", route.getFullServiceName(), route.getMethodName());
@@ -823,6 +831,7 @@ public class ReactiveGrpcDispatcher {
         log.debug("[gRPC →] {}/{} (direct)", serviceFqn, methodName);
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(grpcMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, request, new StreamObserver<>() {
                 @Override
                 public void onNext(DynamicMessage value) {
@@ -840,6 +849,27 @@ public class ReactiveGrpcDispatcher {
                 }
             });
         });
+    }
+
+    /**
+     * The request fields of a REST call. A body that is not the JSON the route takes is the
+     * caller's mistake: {@code INVALID_ARGUMENT} (400), not the parser's exception (500).
+     */
+    private Map<String, Object> requestMap(
+            MethodDescriptor md,
+            RouteDefinition route,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams,
+            String body)
+            throws Exception {
+        try {
+            return requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
+        } catch (tools.jackson.core.JacksonException e) {
+            throw io.grpc.Status.INVALID_ARGUMENT
+                    .withDescription("Request body: " + e.getMessage())
+                    .withCause(e)
+                    .asRuntimeException();
+        }
     }
 
     private static MethodDescriptor lookup(RouteDefinition route, ServiceEndpointContext ctx) {
@@ -897,6 +927,7 @@ public class ReactiveGrpcDispatcher {
         final MethodDescriptor finalMd = md;
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(grpcMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, request, new StreamObserver<>() {
                 @Override
                 public void onNext(DynamicMessage value) {
@@ -947,7 +978,7 @@ public class ReactiveGrpcDispatcher {
         }
 
         var grpcMethod = descriptorCache.resolve(ctx, sd, md, io.grpc.MethodDescriptor.MethodType.CLIENT_STREAMING);
-        var callOpts = unaryCallOptions(ctx, grpcMetadata);
+        var callOpts = uploadCallOptions(ctx, grpcMetadata);
         final MethodDescriptor finalMd = md;
 
         log.debug("[gRPC client-stream→] {}/{} messages={}", serviceFqn, methodName, payloads.size());
@@ -1037,11 +1068,11 @@ public class ReactiveGrpcDispatcher {
 
         final MethodDescriptor finalMd = md;
         return streamingResponses(ctx.getChannel(), grpcMethod, callOptions(grpcMetadata), request)
-                .handle((value, sink) -> {
+                .map(value -> {
                     try {
-                        sink.next(serdeSelector.serialize(value, finalMd.getOutputType(), ctx, ctx.getTypeRegistry()));
+                        return serdeSelector.serialize(value, finalMd.getOutputType(), ctx, ctx.getTypeRegistry());
                     } catch (Exception e) {
-                        sink.error(e);
+                        throw Exceptions.propagate(e);
                     }
                 });
     }
@@ -1100,7 +1131,7 @@ public class ReactiveGrpcDispatcher {
             MethodDescriptor md = ctx.lookupMethod(route.getFullServiceName(), route.getMethodName())
                     .orElseThrow(() -> new IllegalStateException(
                             "Method not found: " + route.getFullServiceName() + "/" + route.getMethodName()));
-            request = serdeSelector.deserializeFromMap(requestArgs, md.getInputType(), ctx);
+            request = ClientInput.toMessage(serdeSelector, requestArgs, md.getInputType(), ctx);
         } catch (Exception e) {
             return Mono.error(e);
         }
@@ -1135,6 +1166,7 @@ public class ReactiveGrpcDispatcher {
 
         return Mono.create(sink -> {
             var call = ctx.getChannel().newCall(grpcMethod, callScoped(callOpts, sink.contextView()));
+            sink.onCancel(() -> call.cancel("caller cancelled", null));
             ClientCalls.asyncUnaryCall(call, request, new StreamObserver<>() {
                 @Override
                 public void onNext(DynamicMessage value) {
@@ -1180,7 +1212,7 @@ public class ReactiveGrpcDispatcher {
             md = ctx.lookupMethod(route.getFullServiceName(), route.getMethodName())
                     .orElseThrow();
             ServiceDescriptor sd = ctx.getServiceByFqn().get(route.getFullServiceName());
-            request = serdeSelector.deserializeFromMap(requestArgs, md.getInputType(), ctx);
+            request = ClientInput.toMessage(serdeSelector, requestArgs, md.getInputType(), ctx);
             grpcMethod = descriptorCache.resolve(ctx, sd, md, io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING);
             log.debug("[gRPC stream→] {}/{} args={}", route.getFullServiceName(), route.getMethodName(), requestArgs);
         } catch (Exception e) {
@@ -1189,12 +1221,11 @@ public class ReactiveGrpcDispatcher {
 
         final MethodDescriptor finalMd = md;
         return streamingResponses(ctx.getChannel(), grpcMethod, callOptions(grpcMetadata), request)
-                .handle((value, sink) -> {
+                .map(value -> {
                     try {
-                        sink.next(
-                                serdeSelector.serializeToMapProjected(value, finalMd.getOutputType(), ctx, projection));
+                        return serdeSelector.serializeToMapProjected(value, finalMd.getOutputType(), ctx, projection);
                     } catch (Exception e) {
-                        sink.error(e);
+                        throw Exceptions.propagate(e);
                     }
                 });
     }
@@ -1231,8 +1262,19 @@ public class ReactiveGrpcDispatcher {
      * of intentionally long-lived streams.
      */
     private CallOptions unaryCallOptions(ServiceEndpointContext ctx, Metadata metadata) {
-        CallOptions opts = callOptions(metadata);
-        java.time.Duration deadline = ctx.getConfig().effectiveDeadline(defaultDeadline);
+        return withDeadline(callOptions(metadata), ctx.getConfig().effectiveDeadline(defaultDeadline));
+    }
+
+    /**
+     * Call options for a client-streaming call: the per-service {@code deadline}, else an explicitly
+     * configured {@code client.default-deadline}. The built-in default is not applied, as it would
+     * cap how long an upload may take.
+     */
+    private CallOptions uploadCallOptions(ServiceEndpointContext ctx, Metadata metadata) {
+        return withDeadline(callOptions(metadata), ctx.getConfig().effectiveDeadline(uploadDeadline));
+    }
+
+    private static CallOptions withDeadline(CallOptions opts, java.time.Duration deadline) {
         if (deadline != null && !deadline.isZero() && !deadline.isNegative()) {
             opts = opts.withDeadlineAfter(deadline.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
         }

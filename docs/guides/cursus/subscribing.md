@@ -92,6 +92,8 @@ first on every socket.
 - **Cookie connections.** See below.
 - **Queues** are per topic: an `AT_MOST_ONCE` topic drops its oldest queued event for a socket that
   is not reading, an `AT_LEAST_ONCE` topic sends `overflow` and is dropped.
+- **Replies the client does not read** (`pong`, `published`, `subscribed`, errors) are bounded too:
+  beyond 1024 plus `connection.max-subscriptions` unread ones the socket is closed with 1008.
 - **Lifetime and shutdown** end the socket with a `close` frame then status 1012; WebSocket pings
   go out at `connection.keepalive`.
 - `ws.enabled: false` turns the endpoint off.

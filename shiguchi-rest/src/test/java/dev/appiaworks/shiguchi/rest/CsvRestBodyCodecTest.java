@@ -9,6 +9,8 @@ import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -97,5 +99,87 @@ class CsvRestBodyCodecTest {
 
         assertThat(text(new CsvRestBodyCodec(true).encode(row, ITEM))).contains("'=SUM(A1)");
         assertThat(text(new CsvRestBodyCodec(false).encode(row, ITEM))).contains(",=SUM(A1)");
+    }
+
+    /** A list message: {@code repeated Item items = 1}. */
+    private static Descriptor list(String itemField) {
+        try {
+            FileDescriptorProto proto = FileDescriptorProto.newBuilder()
+                    .setName("csvcodec/list.proto")
+                    .setSyntax("proto3")
+                    .setPackage("csvcodec")
+                    .addMessageType(DescriptorProto.newBuilder().setName("Row").addField(field(itemField, 1)))
+                    .addMessageType(DescriptorProto.newBuilder()
+                            .setName("Rows")
+                            .addField(FieldDescriptorProto.newBuilder()
+                                    .setName("items")
+                                    .setNumber(1)
+                                    .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                    .setTypeName(".csvcodec.Row")
+                                    .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED)))
+                    .build();
+            return FileDescriptor.buildFrom(proto, new FileDescriptor[0]).findMessageTypeByName("Rows");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN one type WHEN encoded with different options in turn SHOULD shape each response by its own")
+    void given_oneType_when_encodedWithDifferentOptions_should_followEachCall() {
+        Map<String, Object> row = Map.of("id", "1", "payload", "x");
+
+        for (int call = 0; call < 2; call++) {
+            assertThat(text(codec.encode(row, ITEM))).isEqualTo("id,payload\r\n1,x\r\n");
+            assertThat(text(codec.encode(row, ITEM, Map.of("fields", "payload"))))
+                    .isEqualTo("payload\r\nx\r\n");
+            assertThat(text(codec.encode(row, ITEM, Map.of("fields", "id")))).isEqualTo("id\r\n1\r\n");
+            assertThat(text(codec.encode(row, ITEM, Map.of("header", "absent"))))
+                    .isEqualTo("1,x\r\n");
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN a list type WHEN encoded as a response and as a stream item SHOULD keep the two layouts apart")
+    void given_listType_when_encodedAndStreamed_should_keepLayoutsApart() {
+        Descriptor rows = list("id");
+        Map<String, Object> response = Map.of("items", List.of(Map.of("id", "1"), Map.of("id", "2")));
+
+        for (int call = 0; call < 2; call++) {
+            assertThat(text(codec.encode(response, rows))).isEqualTo("id\r\n1\r\n2\r\n");
+            // A streamed item is itself the row: the repeated message expands under its own name.
+            assertThat(text(codec.streamEncoder(rows, Map.of()).preamble())).isEqualTo("items.id\r\n");
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN two types of the same name WHEN encoded by one codec SHOULD give each its own columns")
+    void given_sameNamedTypes_when_encoded_should_useEachDescriptor() {
+        Descriptor before = list("id");
+        Descriptor after = list("name");
+        Map<String, Object> response = Map.of("items", List.of(Map.of("id", "1", "name", "n")));
+
+        assertThat(text(codec.encode(response, before))).isEqualTo("id\r\n1\r\n");
+        assertThat(text(codec.encode(response, after))).isEqualTo("name\r\nn\r\n");
+    }
+
+    @Test
+    @DisplayName("GIVEN an unknown field WHEN encoded twice SHOULD fail both times")
+    void given_unknownField_when_encodedTwice_should_failBothTimes() {
+        for (int call = 0; call < 2; call++) {
+            assertThatThrownBy(() -> codec.encode(Map.of("id", "1"), ITEM, Map.of("fields", "nope")))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("nope");
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN more columns named than the codec keeps a layout for WHEN encoded SHOULD still apply them")
+    void given_veryLongMask_when_encoded_should_applyIt() {
+        String mask = String.join(",", Collections.nCopies(65, "id"));
+
+        byte[] out = codec.encode(Map.of("id", "1"), ITEM, Map.of("fields", mask, "header", "absent"));
+
+        assertThat(text(out)).isEqualTo(String.join(",", Collections.nCopies(65, "1")) + "\r\n");
     }
 }

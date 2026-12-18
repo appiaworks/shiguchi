@@ -3,9 +3,12 @@ package dev.appiaworks.shiguchi.gateway;
 import dev.appiaworks.shiguchi.config.AccessLogConfig;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.spi.LoggingEventBuilder;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.Ordered;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -14,6 +17,7 @@ import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 
 /**
  * Enterprise access log: one line per request on the dedicated logger
@@ -73,7 +77,7 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         long startNanos = System.nanoTime();
         return chain.filter(exchange).doFinally(signal -> {
-            if (logged(exchange)) log(exchange, startNanos);
+            if (logged(exchange)) log(exchange, startNanos, signal == SignalType.CANCEL);
         });
     }
 
@@ -87,14 +91,14 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
         return code == 401 || code == 403 || code == 429;
     }
 
-    private void log(ServerWebExchange exchange, long startNanos) {
+    private void log(ServerWebExchange exchange, long startNanos, boolean cancelled) {
         long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
         ServerHttpRequest request = exchange.getRequest();
 
         String remoteIp = remoteIp(request);
         String method = request.getMethod().name();
         String path = request.getURI().getRawPath();
-        String query = request.getURI().getRawQuery();
+        String query = redacted(request.getURI().getRawQuery());
         String route = (String) exchange.getAttributes().getOrDefault(ROUTE_ATTR, "-");
         String grpcStatus = (String) exchange.getAttributes().getOrDefault(GRPC_STATUS_ATTR, "-");
         String principal = (String) exchange.getAttributes().getOrDefault(PRINCIPAL_ATTR, "-");
@@ -109,9 +113,29 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
         // access log working when that filter is switched off.
         Object assignedId = exchange.getAttribute(RequestIdFilter.REQUEST_ID_ATTR);
         String requestId = assignedId instanceof String id ? id : header(request, "X-Request-Id");
+        String peerAddress = config.isConnectionDetails() && forwardedFor(request) != null ? peer(request) : null;
+        boolean aborted = config.isConnectionDetails() && cancelled;
+
+        LoggingEventBuilder line = accessLog.atInfo();
+        if (config.isStructuredFields()) {
+            line = line.addKeyValue("remoteIp", remoteIp)
+                    .addKeyValue("method", method)
+                    .addKeyValue("path", path)
+                    .addKeyValue("query", query == null ? "" : query)
+                    .addKeyValue("route", route)
+                    .addKeyValue("status", status)
+                    .addKeyValue("grpcStatus", grpcStatus)
+                    .addKeyValue("durationMs", durationMs)
+                    .addKeyValue("principal", principal)
+                    .addKeyValue("userAgent", userAgent)
+                    .addKeyValue("requestId", requestId)
+                    .addKeyValue("protocol", protocol);
+            if (peerAddress != null) line = line.addKeyValue("peerAddress", peerAddress);
+            if (aborted) line = line.addKeyValue("aborted", true);
+        }
 
         if (config.getFormat() == AccessLogConfig.Format.JSON) {
-            accessLog.info("{\"remoteIp\":\"" + json(remoteIp)
+            line.log("{\"remoteIp\":\"" + json(remoteIp)
                     + "\",\"method\":\"" + json(method)
                     + "\",\"path\":\"" + json(path)
                     + "\",\"query\":\"" + json(query == null ? "" : query)
@@ -122,11 +146,14 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
                     + ",\"principal\":\"" + json(principal)
                     + "\",\"userAgent\":\"" + json(userAgent)
                     + "\",\"requestId\":\"" + json(requestId)
-                    + "\",\"protocol\":\"" + json(protocol) + "\"}");
+                    + "\",\"protocol\":\"" + json(protocol) + "\""
+                    + (peerAddress == null ? "" : ",\"peerAddress\":\"" + json(peerAddress) + "\"")
+                    + (aborted ? ",\"aborted\":true" : "")
+                    + "}");
         } else {
-            accessLog.info(
-                    "{} {} {}{} route={} status={} grpc={} {}ms principal={} ua=\"{}\" reqId={} proto={}",
-                    remoteIp,
+            line.log(
+                    "{} {} {}{} route={} status={} grpc={} {}ms principal={} ua=\"{}\" reqId={} proto={}{}{}",
+                    printable(remoteIp),
                     method,
                     path,
                     query != null ? "?" + query : "",
@@ -134,29 +161,70 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
                     status,
                     grpcStatus,
                     durationMs,
-                    principal,
-                    userAgent,
-                    requestId,
-                    protocol);
+                    printable(principal),
+                    quoted(userAgent),
+                    printable(requestId),
+                    protocol,
+                    peerAddress == null ? "" : " peer=" + peerAddress,
+                    aborted ? " aborted=true" : "");
         }
     }
 
     /** First X-Forwarded-For hop when present (trusted-proxy deployments), else the socket peer. */
     private static String remoteIp(ServerHttpRequest request) {
+        String forwarded = forwardedFor(request);
+        return forwarded != null ? forwarded : peer(request);
+    }
+
+    private static String forwardedFor(ServerHttpRequest request) {
         String xff = request.getHeaders().getFirst("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            int comma = xff.indexOf(',');
-            return (comma > 0 ? xff.substring(0, comma) : xff).trim();
-        }
+        if (xff == null || xff.isBlank()) return null;
+        int comma = xff.indexOf(',');
+        return (comma > 0 ? xff.substring(0, comma) : xff).trim();
+    }
+
+    private static String peer(ServerHttpRequest request) {
         InetSocketAddress remote = request.getRemoteAddress();
         return remote != null && remote.getAddress() != null
                 ? remote.getAddress().getHostAddress()
                 : "-";
     }
 
+    private String redacted(String query) {
+        if (query == null || config.getRedactQueryParams().isEmpty()) return query;
+        String[] pairs = query.split("&", -1);
+        for (int i = 0; i < pairs.length; i++) {
+            int equals = pairs[i].indexOf('=');
+            if (equals < 0) continue;
+            String name = URLDecoder.decode(pairs[i].substring(0, equals), StandardCharsets.UTF_8);
+            if (config.getRedactQueryParams().stream().anyMatch(name::equalsIgnoreCase)) {
+                pairs[i] = pairs[i].substring(0, equals + 1) + "***";
+            }
+        }
+        return String.join("&", pairs);
+    }
+
     private static String header(ServerHttpRequest request, String name) {
         String value = request.getHeaders().getFirst(name);
         return value != null ? value : "-";
+    }
+
+    /** Control characters and line separators written out, so a value cannot start a new log line. */
+    private static String printable(String s) {
+        StringBuilder sb = null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean control = Character.isISOControl(c) || c == 0x2028 || c == 0x2029;
+            if (control && sb == null) sb = new StringBuilder(s.length() + 16).append(s, 0, i);
+            if (control) sb.append(String.format("\\u%04x", (int) c));
+            else if (sb != null) sb.append(c);
+        }
+        return sb == null ? s : sb.toString();
+    }
+
+    /** {@link #printable} for a value the line wraps in quotes, which it therefore cannot close. */
+    private static String quoted(String s) {
+        return printable(s.replace("\\", "\\\\").replace("\"", "\\\""));
     }
 
     /** Minimal JSON string escaping — quotes, backslashes, and control characters. */

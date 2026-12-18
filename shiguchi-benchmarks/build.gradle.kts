@@ -54,6 +54,10 @@ dependencies {
     jmhImplementation(project(":shiguchi-graphql"))
     // The push surface (PushBenchmark): engine and SSE delivery.
     jmhImplementation(project(":shiguchi-cursus"))
+    // The BFF cookie authenticator (BffAuthenticatorBenchmark); spring-test for mock exchanges.
+    jmhImplementation(project(":shiguchi-bff"))
+    jmhImplementation("org.springframework:spring-test")
+    jmhImplementation("com.nimbusds:nimbus-jose-jwt")
     jmhImplementation("org.springframework.boot:spring-boot-starter-data-redis-reactive")
     jmhImplementation("com.github.codemonstur:embedded-redis:1.4.4")
     jmhImplementation("org.springframework.boot:spring-boot-starter-data-r2dbc")
@@ -61,6 +65,8 @@ dependencies {
     jmhImplementation("io.zonky.test:embedded-postgres:2.2.3")
     jmhImplementation(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:19.0.0"))
     jmhRuntimeOnly("io.zonky.test.postgres:embedded-postgres-binaries-linux-arm64v8")
+    // PushFanoutBenchmark drives the SSE handler over a mock exchange.
+    jmhImplementation("org.springframework:spring-test")
     // The JDBC engine's trial: Spring's JdbcTemplate over an in-memory H2.
     jmhImplementation("org.springframework:spring-jdbc")
     jmhImplementation("com.h2database:h2")
@@ -78,6 +84,9 @@ dependencies {
     // reflection-served backend on a socket.
     jmhImplementation(project(":shiguchi-spring-boot4-autoconfigure"))
     jmhImplementation(libs.grpc.services)
+    // GrpcProxyBenchmark: client, proxy and backend in one process, over the blocking stub.
+    jmhImplementation(libs.grpc.inprocess)
+    jmhImplementation(libs.grpc.stub)
     jmhImplementation(libs.grpc.netty)
     // GatewayGraphQlBenchmark: the same gateway with the GraphQL surface on (DGS over spring-graphql),
     // against a backend whose protos carry (shiguchi.graphql) / (shiguchi.field) options.

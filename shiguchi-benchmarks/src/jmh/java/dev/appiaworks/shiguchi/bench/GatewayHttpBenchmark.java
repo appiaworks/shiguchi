@@ -1,5 +1,13 @@
 package dev.appiaworks.shiguchi.bench;
 
+import com.google.api.AnnotationsProto;
+import com.google.api.HttpRule;
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
+import com.google.protobuf.DescriptorProtos.MethodDescriptorProto;
+import com.google.protobuf.DescriptorProtos.MethodOptions;
+import com.google.protobuf.DescriptorProtos.ServiceDescriptorProto;
+import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.ServiceDescriptor;
 import com.google.protobuf.util.JsonFormat;
@@ -37,6 +45,7 @@ import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.cloud.gateway.route.RouteLocator;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
@@ -57,7 +66,15 @@ import reactor.netty.http.server.HttpServer;
  *   <li>{@code grpc_hop} — the backend call alone over the socket channel the gateway would use.
  *   <li>{@code gateway_post} — the gateway end to end. Its excess over the two above is the
  *       gateway's own cost: Spring WebFlux + Cloud Gateway + routing + request encoding + Tier 0.
+ *   <li>{@code gateway_templated} — the same, through a path template ({@code GET
+ *       /v1/orders/{id}}).
+ *   <li>{@code gateway_404} — a path no route claims, so route lookup has nothing to stop at.
  * </ul>
+ *
+ * <p>{@code routes} is the number of unrelated REST routes registered ahead of the {@code bench}
+ * services' four (which include {@code gateway_post}'s and {@code gateway_templated}'s); setup
+ * fails if those are not last in Cloud Gateway's route order, where a linear lookup pays for
+ * every route before them.
  */
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.AverageTime)
@@ -75,7 +92,7 @@ public class GatewayHttpBenchmark {
 
     /**
      * {@code default}: the gateway as it boots. {@code lean}: observations and the gateway
-     * framework's metrics off, Reactor's automatic context propagation off — what those cost.
+     * framework's metrics off, Reactor context propagation {@code limited} (the default) — what those cost.
      */
     /**
      * Not in the default list, passed with {@code -p profile=...}: {@code no-security}
@@ -85,10 +102,17 @@ public class GatewayHttpBenchmark {
     @Param({"default", "no-otel", "lean"})
     public String profile;
 
+    @Param({"1", "200", "2000"})
+    public int routes;
+
+    private static final String TEMPLATED_PATH = "/v1/orders/order-1";
+    private static final String UNKNOWN_PATH = "/v1/nothing/here";
+
     /** The channel the gateway built for the service: its interceptors and settings, no HTTP. */
     private io.grpc.Channel gatewayChannel;
 
     private Server backend;
+    private Server fillerBackend;
     private ConfigurableApplicationContext gateway;
     private DisposableServer floor;
     private ManagedChannel channel;
@@ -136,12 +160,15 @@ public class GatewayHttpBenchmark {
                 .build();
         backend = ServerBuilder.forPort(0)
                 .addService(service)
+                .addService(templatedService(order))
                 .addService(ProtoReflectionServiceV1.newInstance())
                 .build()
                 .start();
         channel = ManagedChannelBuilder.forAddress("localhost", backend.getPort())
                 .usePlaintext()
                 .build();
+
+        fillerBackend = fillerBackend(routes);
 
         // The gateway: DYNAMIC discovery against the backend, auto-mapped REST routes, nothing else.
         java.util.List<String> properties = new java.util.ArrayList<>(java.util.List.of(
@@ -152,12 +179,17 @@ public class GatewayHttpBenchmark {
                 "shiguchi.graphql.enabled=false",
                 "shiguchi.openapi.enabled=false",
                 "shiguchi.rest.auto-mapping=true",
-                "shiguchi.services[0].name=orders",
+                // Services load in list order and SCG keeps registration order: fillers first.
+                "shiguchi.services[0].name=filler",
                 "shiguchi.services[0].mode=DYNAMIC",
                 "shiguchi.services[0].host=localhost",
-                "shiguchi.services[0].port=" + backend.getPort()));
+                "shiguchi.services[0].port=" + fillerBackend.getPort(),
+                "shiguchi.services[1].name=orders",
+                "shiguchi.services[1].mode=DYNAMIC",
+                "shiguchi.services[1].host=localhost",
+                "shiguchi.services[1].port=" + backend.getPort()));
         if ("lean".equals(profile)) {
-            // Observations and the gateway framework's metrics off, Reactor context propagation off.
+            // Observations and the gateway framework's metrics off; context propagation stays limited, the default.
             properties.addAll(java.util.List.of(
                     "management.observations.enable.spring.security=false",
                     "management.observations.enable.http.server.requests=false",
@@ -200,6 +232,7 @@ public class GatewayHttpBenchmark {
                 .getChannel();
         gatewayPath = "/bench.Orders/Get";
         gatewayClient = WebClient.create("http://localhost:" + gatewayPort);
+        requireMeasuredRoutesLast();
 
         // The HTTP floor: a bare server answering the same JSON.
         floor = HttpServer.create()
@@ -224,7 +257,104 @@ public class GatewayHttpBenchmark {
         if (viaGateway == null || !viaGateway.contains("\"benchmark-order-1\"")) {
             throw new IllegalStateException("gateway did not serve the order: " + viaGateway);
         }
+        String templated = gateway_templated();
+        if (templated == null || !templated.contains("\"benchmark-order-1\"")) {
+            throw new IllegalStateException("gateway did not serve the templated order: " + templated);
+        }
+        int status = gateway_404();
+        if (status != 404) {
+            throw new IllegalStateException("expected 404 for an unknown path, got " + status);
+        }
         post(floorClient, "/floor");
+    }
+
+    private void requireMeasuredRoutesLast() {
+        var ids = gateway.getBean(RouteLocator.class)
+                .getRoutes()
+                .map(org.springframework.cloud.gateway.route.Route::getId)
+                .collectList()
+                .block(Duration.ofSeconds(30));
+        // bench.Orders' three methods and bench.OrderLookup's one.
+        if (ids == null || ids.size() != routes + 4) {
+            throw new IllegalStateException("expected " + (routes + 4) + " routes, got " + ids);
+        }
+        var last = ids.subList(routes, routes + 4);
+        if (last.stream().anyMatch(id -> !id.startsWith("bench."))) {
+            throw new IllegalStateException("measured routes are not last: " + last);
+        }
+    }
+
+    /** {@code bench.OrderLookup/GetById}, bound to {@code GET /v1/orders/{id}}. */
+    private static ServerServiceDefinition templatedService(OrderResponse order) throws DescriptorValidationException {
+        FileDescriptor orders = OrderResponse.getDescriptor().getFile();
+        FileDescriptorProto proto = FileDescriptorProto.newBuilder()
+                .setName("bench_lookup.proto")
+                .setPackage("bench")
+                .setSyntax("proto3")
+                .addDependency(orders.getName())
+                .addDependency(AnnotationsProto.getDescriptor().getName())
+                .addService(ServiceDescriptorProto.newBuilder()
+                        .setName("OrderLookup")
+                        .addMethod(MethodDescriptorProto.newBuilder()
+                                .setName("GetById")
+                                .setInputType(".bench.GetOrderRequest")
+                                .setOutputType(".bench.OrderResponse")
+                                .setOptions(MethodOptions.newBuilder()
+                                        .setExtension(
+                                                AnnotationsProto.http,
+                                                HttpRule.newBuilder()
+                                                        .setGet("/v1/orders/{id}")
+                                                        .build()))))
+                .build();
+        FileDescriptor file =
+                FileDescriptor.buildFrom(proto, new FileDescriptor[] {orders, AnnotationsProto.getDescriptor()});
+        var method = io.grpc.MethodDescriptor.<GetOrderRequest, OrderResponse>newBuilder()
+                .setType(MethodType.UNARY)
+                .setFullMethodName("bench.OrderLookup/GetById")
+                .setRequestMarshaller(ProtoUtils.marshaller(GetOrderRequest.getDefaultInstance()))
+                .setResponseMarshaller(ProtoUtils.marshaller(OrderResponse.getDefaultInstance()))
+                .build();
+        var descriptor = io.grpc.ServiceDescriptor.newBuilder("bench.OrderLookup")
+                .setSchemaDescriptor(new Schema(file, file.findServiceByName("OrderLookup")))
+                .addMethod(method)
+                .build();
+        return ServerServiceDefinition.builder(descriptor)
+                .addMethod(method, ServerCalls.asyncUnaryCall((req, obs) -> {
+                    obs.onNext(order);
+                    obs.onCompleted();
+                }))
+                .build();
+    }
+
+    /**
+     * A reflection-served {@code filler.Filler} with {@code methods} RPCs, each one auto-mapped
+     * route. Schema only: the benchmarks never call them.
+     */
+    private static Server fillerBackend(int methods) throws Exception {
+        var service = ServiceDescriptorProto.newBuilder().setName("Filler");
+        for (int i = 0; i < methods; i++) {
+            service.addMethod(MethodDescriptorProto.newBuilder()
+                    .setName("M" + i)
+                    .setInputType(".filler.Empty")
+                    .setOutputType(".filler.Empty"));
+        }
+        FileDescriptor file = FileDescriptor.buildFrom(
+                FileDescriptorProto.newBuilder()
+                        .setName("bench_filler.proto")
+                        .setPackage("filler")
+                        .setSyntax("proto3")
+                        .addMessageType(DescriptorProto.newBuilder().setName("Empty"))
+                        .addService(service)
+                        .build(),
+                new FileDescriptor[0]);
+        var descriptor = io.grpc.ServiceDescriptor.newBuilder("filler.Filler")
+                .setSchemaDescriptor(new Schema(file, file.findServiceByName("Filler")))
+                .build();
+        return ServerBuilder.forPort(0)
+                .addService(ServerServiceDefinition.builder(descriptor).build())
+                .addService(ProtoReflectionServiceV1.newInstance())
+                .build()
+                .start();
     }
 
     @TearDown(Level.Trial)
@@ -247,6 +377,7 @@ public class GatewayHttpBenchmark {
         if (floor != null) floor.disposeNow();
         if (channel != null) channel.shutdownNow();
         if (backend != null) backend.shutdownNow();
+        if (fillerBackend != null) fillerBackend.shutdownNow();
     }
 
     private static String post(WebClient client, String path) {
@@ -335,5 +466,27 @@ public class GatewayHttpBenchmark {
     @Benchmark
     public String gateway_post() {
         return post(gatewayClient, gatewayPath);
+    }
+
+    @Benchmark
+    public String gateway_templated() {
+        return gatewayClient
+                .get()
+                .uri(TEMPLATED_PATH)
+                .retrieve()
+                .bodyToMono(String.class)
+                .block(Duration.ofSeconds(30));
+    }
+
+    @Benchmark
+    public Integer gateway_404() {
+        return gatewayClient
+                .post()
+                .uri(UNKNOWN_PATH)
+                .header("Content-Type", "application/json")
+                .bodyValue(REQUEST_BODY)
+                .exchangeToMono(
+                        res -> res.releaseBody().thenReturn(res.statusCode().value()))
+                .block(Duration.ofSeconds(30));
     }
 }

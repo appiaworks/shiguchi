@@ -223,6 +223,33 @@ class AvroUpstreamCodecTest {
 
     @Test
     @DisplayName(
+            "GIVEN a SINGLE_OBJECT service reloaded with a changed schema WHEN arrays are decoded SHOULD use the new fingerprints")
+    void given_reloadedSchema_when_decodingSingleObjectArray_should_useNewFingerprints() {
+        // Arrange
+        AvroConfig avroConfig = new AvroConfig();
+        avroConfig.setWireFormat(AvroWireFormat.SINGLE_OBJECT);
+        ServiceDefinition def = new ServiceDefinition();
+        def.setAvro(avroConfig);
+
+        for (String field : List.of("before", "after")) {
+            String schema = "{\"type\":\"record\",\"name\":\"Item\",\"fields\":[{\"name\":\"" + field
+                    + "\",\"type\":\"string\"}]}";
+            codec.registerService(SERVICE, def, Map.of("Item", Map.of(AvroUpstreamCodec.SCHEMA_EXTENSION, schema)));
+            org.apache.avro.Schema item = codec.registry().find(SERVICE, "Item").orElseThrow();
+            org.apache.avro.Schema array = org.apache.avro.Schema.createArray(item);
+            byte[] arrayBytes = AvroFraming.encode(
+                    AvroMapConverter.fromJava(List.of(Map.of(field, "x")), array), array, AvroWireFormat.SINGLE_OBJECT);
+
+            // Act & Assert
+            assertThat(codec.decode(SERVICE, "Item", true, arrayBytes)).isEqualTo(List.of(Map.of(field, "x")));
+            assertThat(codec.encode(SERVICE, "Item", Map.of(field, "x")))
+                    .isEqualTo(AvroFraming.encode(
+                            AvroMapConverter.fromJava(Map.of(field, "x"), item), item, AvroWireFormat.SINGLE_OBJECT));
+        }
+    }
+
+    @Test
+    @DisplayName(
             "GIVEN a schema name with no bound schema WHEN decode called SHOULD throw IllegalArgumentException naming the schema and service")
     void given_unboundSchemaName_when_decode_should_throwIllegalArgumentException() {
         // Arrange

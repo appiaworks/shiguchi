@@ -240,7 +240,8 @@ charged once, by the interceptor.
 ## 5. Response cache
 
 `shiguchi.graphql.response-cache.enabled`. `provider: SHIGUCHI` (default): per-instance Caffeine
-LRU of `max-entries`, no cross-instance invalidation, emptied on schema reload. `provider: SPRING`:
+cache bounded by `max-entries` and `max-size`, entries dropped past their TTL and stale window, no
+cross-instance invalidation, emptied on schema reload. `provider: SPRING`:
 the cache `cache-name` (`shiguchi-graphql-responses`) of a Spring `CacheManager` (`cache-manager`,
 default the unique one), shared by every instance; a mutation moves the epochs of its services, every
 storage key carries the schema fingerprint, and another instance can serve an invalidated entry for
@@ -249,18 +250,19 @@ up to about one second. See [caching.md](../guides/caching.md#where-the-caches-l
 | Aspect | Rule |
 | --- | --- |
 | Cached | queries whose every root field's method has `cache_ttl_seconds > 0`; TTL = minimum |
-| Not cached | unknown root field, root-level fragments (opaque), subscriptions, WebSocket, requests accepting `multipart/mixed`, responses with errors; multi-operation documents need `operationName` |
+| Not cached | unknown root field, root-level fragments (opaque), subscriptions, WebSocket, requests accepting `multipart/mixed`, responses with errors, responses whose approximate JSON size exceeds `max-entry-size`; multi-operation documents need `operationName` |
 | Key | SHA-256 of document, operationName, canonical variables, caller part, the values of the `vary-headers` |
 | Caller part | principal name (or `anonymous`) and a hash of its sorted granted authorities, when `vary-by-principal` is true, any root method has `auth_scopes` or authz rules, or a custom `GatewayAuthorizer` or a `GatewayPolicy` is active; else empty |
 | Mutations | always run, then evict entries built from the services behind their root fields; opaque root evicts all |
 | Stale | within `stale-while-revalidate` past TTL the entry is served and one background refresh runs |
+| Concurrent misses | requests with the same key share one execution per instance; a response with errors or a failure is not shared, and the waiting requests run the query themselves; cancelled only when every caller has cancelled |
 
 | Header | Value |
 | --- | --- |
-| `Cache-Status` | `shiguchi; hit`, `shiguchi; hit; detail=stale`, `shiguchi; fwd=miss; stored`, `shiguchi; fwd=miss` |
+| `Cache-Status` | `shiguchi; hit`, `shiguchi; hit; detail=stale`, `shiguchi; fwd=miss; stored`, `shiguchi; fwd=miss`, `shiguchi; fwd=miss; collapsed` |
 | `Age` | seconds, on a hit |
 
-Metric: counter `shiguchi.graphql.response.cache`, tag `result=hit|stale|miss`.
+Metric: counter `shiguchi.graphql.response.cache`, tag `result=hit|stale|miss|coalesced`.
 
 ## 6. Features
 
@@ -497,6 +499,8 @@ All under `shiguchi.graphql`. See [configuration.md](configuration.md).
 | `persisted-queries.expire-after-access` | `PT1H` |
 | `response-cache.enabled` | `false` |
 | `response-cache.max-entries` | `2000` |
+| `response-cache.max-size` | `64MB` (approximate JSON size of all entries; `SHIGUCHI` only) |
+| `response-cache.max-entry-size` | `1MB` (a larger response is not stored) |
 | `response-cache.stale-while-revalidate` | `PT0S` |
 | `response-cache.vary-by-principal` | `true` |
 | `response-cache.vary-headers` | `[]` |

@@ -86,6 +86,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderFactory;
 import org.dataloader.DataLoaderOptions;
@@ -1330,5 +1331,53 @@ class EnrichmentPlanTest {
                 .addService(ServerInterceptors.intercept(service, capture))
                 .build()
                 .start();
+    }
+
+    @Test
+    @Order(90)
+    @DisplayName("GIVEN mutable caller and loader data WHEN enriched SHOULD return a result that is immutable at every"
+            + " depth, detached from that data, with shared values as one instance")
+    void given_mutableSources_when_enriched_should_returnDetachedImmutableResult() {
+        List<Object> loaderTags = new ArrayList<>(List.of("a"));
+        Map<String, Object> loaderNested = new LinkedHashMap<>(Map.of("tags", loaderTags));
+        BatchLoader extra = (keys, md) ->
+                Mono.just(keys.stream().collect(Collectors.toMap(k -> k, k -> Map.of("nested", loaderNested))));
+        Map<String, Object> callerNested = new LinkedHashMap<>(Map.of("city", "Lima"));
+        Map<String, Object> item = map(author(1));
+        item.put("address", callerNested);
+        EnrichmentPlan plan = EnrichmentPlan.of(AUTHOR)
+                .selectAll()
+                .joinWith("extra", extra, "id")
+                .join("books", b -> b.select("id"))
+                .build();
+
+        EnrichResult r = executor.enrich(plan, List.of(item, item), md("t")).block();
+        String before = r.items().toString();
+        loaderTags.add("b");
+        loaderNested.put("x", 1);
+        callerNested.put("city", "Quito");
+
+        assertThat(r.items().toString()).isEqualTo(before);
+        assertImmutable(r.items());
+        assertThat(r.items().get(0).get("extra")).isSameAs(r.items().get(1).get("extra"));
+        assertThat((List<?>) r.items().get(0).get("books")).isNotEmpty();
+    }
+
+    private static void assertImmutable(Object v) {
+        if (v instanceof Map<?, ?> m) {
+            @SuppressWarnings("unchecked")
+            Map<Object, Object> raw = (Map<Object, Object>) m;
+            assertThatThrownBy(() -> raw.put("zz", 1)).isInstanceOf(UnsupportedOperationException.class);
+            if (!raw.isEmpty()) {
+                Map.Entry<Object, Object> first = raw.entrySet().iterator().next();
+                assertThatThrownBy(() -> first.setValue(null)).isInstanceOf(UnsupportedOperationException.class);
+            }
+            m.values().forEach(EnrichmentPlanTest::assertImmutable);
+        } else if (v instanceof List<?> l) {
+            @SuppressWarnings("unchecked")
+            List<Object> raw = (List<Object>) l;
+            assertThatThrownBy(() -> raw.add(1)).isInstanceOf(UnsupportedOperationException.class);
+            l.forEach(EnrichmentPlanTest::assertImmutable);
+        }
     }
 }

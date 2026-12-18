@@ -1,5 +1,7 @@
 package dev.appiaworks.shiguchi.graphql.push;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.util.JsonFormat;
 import dev.appiaworks.protobuf.extras.serde.JsonFactories;
@@ -10,6 +12,7 @@ import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +46,11 @@ final class PushGraphQlDataFetcher implements DataFetcher<Object> {
     private final PushGraphQlContributor.Field field;
     private final PushSubscriptions subscriptions;
     private final SerdeSelector serde;
+    // The brokers hand one event instance to every subscriber, so keying by identity (weakKeys)
+    // renders it once. Nothing in the envelope depends on the subscriber: the field selection is
+    // applied to it afterwards. Weak values too, so a history that keeps events keeps no envelopes.
+    private final Cache<PushEvent, Map<String, Object>> envelopes =
+            Caffeine.newBuilder().weakKeys().weakValues().build();
 
     PushGraphQlDataFetcher(PushGraphQlContributor.Field field, PushSubscriptions subscriptions, SerdeSelector serde) {
         this.field = field;
@@ -87,7 +95,33 @@ final class PushGraphQlDataFetcher implements DataFetcher<Object> {
                 });
     }
 
+    /** The envelope of {@code e}, unmodifiable and shared by the subscribers of this field. */
     Map<String, Object> envelope(PushEvent e) throws Exception {
+        try {
+            return envelopes.get(e, this::render);
+        } catch (RenderFailure failure) {
+            throw (Exception) failure.getCause();
+        }
+    }
+
+    /** A failure is not cached: each subscriber gets the error. */
+    private Map<String, Object> render(PushEvent e) {
+        try {
+            return build(e);
+        } catch (Exception failure) {
+            throw new RenderFailure(failure);
+        }
+    }
+
+    private static final class RenderFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        RenderFailure(Exception cause) {
+            super(cause);
+        }
+    }
+
+    private Map<String, Object> build(PushEvent e) throws Exception {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", e.id());
         out.put("topic", e.topic().toString());
@@ -97,9 +131,24 @@ final class PushGraphQlDataFetcher implements DataFetcher<Object> {
         for (Map.Entry<String, String> a : e.attributes().entrySet()) {
             attributes.add(Map.of("key", a.getKey(), "value", a.getValue()));
         }
-        out.put("attributes", attributes);
-        out.put("payload", payload(e));
-        return out;
+        out.put("attributes", Collections.unmodifiableList(attributes));
+        out.put("payload", readOnly(payload(e)));
+        return Collections.unmodifiableMap(out);
+    }
+
+    /** Read-only views all the way down, so nothing can change what another subscriber is sent. */
+    private static Object readOnly(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>(map.size());
+            map.forEach((k, v) -> copy.put(k, readOnly(v)));
+            return Collections.unmodifiableMap(copy);
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            list.forEach(v -> copy.add(readOnly(v)));
+            return Collections.unmodifiableList(copy);
+        }
+        return value;
     }
 
     private Object payload(PushEvent e) throws Exception {

@@ -250,6 +250,13 @@ public class GatewayPropertiesValidator implements Validator {
             }
             positive(errors, "client.httpTimeout", client.getHttpTimeout());
         }
+        WarnThrottleConfig warnThrottle = props.getWarnThrottle();
+        if (warnThrottle != null) {
+            if (warnThrottle.getBurst() < 1) {
+                reject(errors, "warnThrottle.burst", "must be at least 1");
+            }
+            positive(errors, "warnThrottle.window", warnThrottle.getWindow());
+        }
         SecurityConfig security = props.getSecurity();
         if (security != null
                 && (security.getSessionCheckInterval() == null
@@ -291,6 +298,9 @@ public class GatewayPropertiesValidator implements Validator {
         MergeConfig merge = props.getMerge();
         if (merge != null && merge.getMaxSources() < 1) {
             reject(errors, "merge.maxSources", "must be at least 1");
+        }
+        if (merge != null && merge.getMaxRowsPerSource() < 0) {
+            reject(errors, "merge.maxRowsPerSource", "must be 0 (no limit) or positive");
         }
         RestConfig rest = props.getRest();
         if (rest != null
@@ -361,6 +371,14 @@ public class GatewayPropertiesValidator implements Validator {
                 && graphql.getResponseCache().isEnabled()) {
             if (graphql.getResponseCache().getMaxEntries() < 1) {
                 reject(errors, "graphql.responseCache.maxEntries", "must be at least 1");
+            }
+            var maxSize = graphql.getResponseCache().getMaxSize();
+            if (maxSize == null || maxSize.toBytes() <= 0) {
+                reject(errors, "graphql.responseCache.maxSize", "must be a positive size such as 64MB");
+            }
+            var maxEntrySize = graphql.getResponseCache().getMaxEntrySize();
+            if (maxEntrySize == null || maxEntrySize.toBytes() <= 0) {
+                reject(errors, "graphql.responseCache.maxEntrySize", "must be a positive size such as 1MB");
             }
             java.time.Duration swr = graphql.getResponseCache().getStaleWhileRevalidate();
             if (swr != null && swr.isNegative()) {

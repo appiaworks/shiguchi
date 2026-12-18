@@ -152,8 +152,9 @@ public final class PostgresPushBroker implements PushBroker, DisposableBean {
 
     private Mono<PushEvent> decode(String payload) {
         try {
-            JsonNode node = JSON.readTree(payload);
-            if (node.hasNonNull("ref")) {
+            // publish() writes the reference with "ref" first; an event envelope starts with "id".
+            if (payload.startsWith("{\"ref\":")) {
+                JsonNode node = JSON.readTree(payload);
                 PostgresPushStore s = store.get();
                 if (s == null) return Mono.empty();
                 return s.byId(node.get("ref").asString()).onErrorResume(e -> {

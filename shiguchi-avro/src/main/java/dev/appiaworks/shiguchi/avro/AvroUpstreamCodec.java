@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -81,6 +82,8 @@ public class AvroUpstreamCodec implements UpstreamBodyCodec {
             .build();
     private final Map<String, AvroWireFormat> wireFormats = new ConcurrentHashMap<>();
     private final Map<String, RegistryBinding> registries = new ConcurrentHashMap<>();
+    // Per service, keyed by schema instance and built once at load: a reload replaces the whole map.
+    private final Map<String, Map<Schema, Shapes>> shapes = new ConcurrentHashMap<>();
     private volatile SchemaRegistryClients clients = SchemaRegistryClient::new;
 
     /** Makes registry clients; replaceable so tests can point services at a stub. */
@@ -91,6 +94,14 @@ public class AvroUpstreamCodec implements UpstreamBodyCodec {
 
     /** One service's registry client and the id each of its schemas was registered under. */
     private record RegistryBinding(SchemaRegistryClient client, Map<Schema, Integer> ids) {}
+
+    /** What every message of one schema would otherwise recompute. */
+    private record Shapes(Schema item, long itemFingerprint, Schema array, long arrayFingerprint) {
+        static Shapes of(Schema item) {
+            Schema array = Schema.createArray(item);
+            return new Shapes(item, AvroSchemaRegistry.fingerprint(item), array, AvroSchemaRegistry.fingerprint(array));
+        }
+    }
 
     public AvroUpstreamCodec(ResourceLoader resourceLoader) {
         this(new AvroSchemaRegistry(), resourceLoader);
@@ -198,6 +209,9 @@ public class AvroUpstreamCodec implements UpstreamBodyCodec {
         }
 
         registry.register(serviceName, bound);
+        Map<Schema, Shapes> prepared = new IdentityHashMap<>();
+        for (Schema s : bound.values()) prepared.computeIfAbsent(s, Shapes::of);
+        shapes.put(serviceName, prepared);
         bindRegistry(serviceName, cfg, bound);
         return new LinkedHashSet<>(bound.keySet());
     }
@@ -219,7 +233,7 @@ public class AvroUpstreamCodec implements UpstreamBodyCodec {
             return;
         }
         SchemaRegistryClient client = clients.create(url, cfg.getRegistryTimeout());
-        Map<Schema, Integer> ids = new java.util.IdentityHashMap<>();
+        Map<Schema, Integer> ids = new IdentityHashMap<>();
         for (Map.Entry<String, Schema> e : bound.entrySet()) {
             Schema schema = e.getValue();
             if (ids.containsKey(schema) || !isNamed(schema)) continue;
@@ -257,6 +271,7 @@ public class AvroUpstreamCodec implements UpstreamBodyCodec {
         registry.remove(serviceName);
         wireFormats.remove(serviceName);
         registries.remove(serviceName);
+        shapes.remove(serviceName);
     }
 
     @Override
@@ -266,14 +281,15 @@ public class AvroUpstreamCodec implements UpstreamBodyCodec {
 
     @Override
     public Object decode(String serviceName, String schemaName, boolean array, byte[] body) {
-        Schema schema = schemaFor(serviceName, schemaName);
-        Schema reader = array ? Schema.createArray(schema) : schema;
+        Shapes known = shapesFor(serviceName, schemaFor(serviceName, schemaName));
+        Schema reader = array ? known.array() : known.item();
         RegistryBinding binding = registries.get(serviceName);
         Object datum = AvroFraming.decode(
                 body,
                 reader,
+                () -> array ? known.arrayFingerprint() : known.itemFingerprint(),
                 fp -> registry.findByFingerprint(serviceName, fp)
-                        .map(writer -> array ? Schema.createArray(writer) : writer),
+                        .map(writer -> array ? shapesFor(serviceName, writer).array() : writer),
                 id -> binding == null
                         ? java.util.Optional.empty()
                         : binding.client().cachedById(id).map(writer -> array ? Schema.createArray(writer) : writer));
@@ -294,7 +310,18 @@ public class AvroUpstreamCodec implements UpstreamBodyCodec {
             }
             return AvroFraming.encodeConfluent(datum, schema, id);
         }
+        if (format == AvroWireFormat.SINGLE_OBJECT) {
+            return AvroFraming.encodeSingleObject(
+                    datum, schema, shapesFor(serviceName, schema).itemFingerprint());
+        }
         return AvroFraming.encode(datum, schema, format);
+    }
+
+    /** The shapes built at load; a schema put into the registry directly is computed per call. */
+    private Shapes shapesFor(String serviceName, Schema schema) {
+        Map<Schema, Shapes> prepared = shapes.get(serviceName);
+        Shapes found = prepared != null ? prepared.get(schema) : null;
+        return found != null ? found : Shapes.of(schema);
     }
 
     private Schema schemaFor(String serviceName, String schemaName) {

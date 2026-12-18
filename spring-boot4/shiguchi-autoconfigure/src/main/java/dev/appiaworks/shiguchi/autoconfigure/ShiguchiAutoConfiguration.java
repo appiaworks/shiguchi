@@ -2,9 +2,11 @@ package dev.appiaworks.shiguchi.autoconfigure;
 
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.gateway.GatewayDefaults;
+import dev.appiaworks.shiguchi.gateway.PathFirstRouteLookupConfiguration;
 import dev.appiaworks.shiguchi.security.SecurityAutoConfigurationNames;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Import;
 
@@ -43,11 +45,17 @@ import org.springframework.context.annotation.Import;
             SecurityAutoConfigurationNames.BOOT4_REACTIVE_USER_DETAILS
         })
 @EnableConfigurationProperties(GatewayProperties.class)
-@Import(GatewayDefaults.class)
+@Import({GatewayDefaults.class, PathFirstRouteLookupConfiguration.class})
 @ComponentScan(
         basePackages = "dev.appiaworks.shiguchi",
         excludeFilters =
                 @ComponentScan.Filter(
                         type = org.springframework.context.annotation.FilterType.ANNOTATION,
                         classes = org.springframework.boot.SpringBootConfiguration.class))
-public class ShiguchiAutoConfiguration {}
+public class ShiguchiAutoConfiguration {
+
+    @Bean
+    static WarnThrottleConfigurer warnThrottleConfigurer(GatewayProperties properties) {
+        return new WarnThrottleConfigurer(properties);
+    }
+}

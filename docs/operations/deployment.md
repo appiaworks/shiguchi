@@ -116,6 +116,7 @@ matters is request latency, not batch throughput:
 |---|---|---|---|
 | `jvm.gc` | `G1` | `-XX:+UseG1GC` | Below 2 CPUs or ~1.8 GB the JVM picks SerialGC by itself, and SerialGC stops every request for each collection. G1 collects the young generation in parallel with short, bounded pauses. |
 | `jvm.maxRamPercentage` | `65` | `-XX:MaxRAMPercentage=65` | Netty keeps request and response buffers off-heap. At 512Mi, a 75% heap leaves ~128Mi for direct buffers, metaspace, the code cache and thread stacks, and the kernel OOMKills the pod when they outgrow it. |
+| `jvm.maxDirectMemorySize` | `""` | `-XX:MaxDirectMemorySize` | Unset, the direct-buffer limit equals the maximum heap, so heap and buffers together can pass the container limit. Set it only after load-testing: too low a value fails requests with `OutOfDirectMemoryError`. |
 | `jvm.activeProcessorCount` | `2` | `-XX:ActiveProcessorCount=2` | A `500m` limit reads as one CPU, so the JVM sizes GC threads, Netty's event loops (2 × CPUs) and the common pool for a single core. Set it to the CPU limit rounded up, and never below 2. |
 | `jvm.options` | see below | | |
 | `jvm.extraOptions` | `""` | | Appended after `options`, so a flag can be added without restating the defaults. |
@@ -151,6 +152,19 @@ jvm:
 `@Scheduled` onto virtual threads. The gateway runs on WebFlux and Netty with async gRPC stubs, so
 no request holds a thread while it waits on a backend, and the property has nothing on the request
 path to change. The Reactor property above covers the one place where blocking code is expected.
+
+### Metrics in the chart
+
+The chart mounts `applicationConfig` as the application's configuration, and it replaces the `application.yml` inside
+the image. The image's `prometheus` exposure and latency histograms are therefore not active in a chart install. Add
+them under `applicationConfig.management` (see the comment in `values.yaml`). The endpoint is served on the service
+port, so restrict who can reach it.
+
+### The image without the chart
+
+The image sets only `-XX:+UseCompactObjectHeaders`. With `docker run`, set `JAVA_TOOL_OPTIONS` yourself; keep that
+flag, and add `-XX:+ExitOnOutOfMemoryError` and `-XX:MaxRAMPercentage=65` for a memory-limited container. A heap of
+32 GB or more turns compressed oops off, and the AOT cache is then not used.
 
 ### Bigger heap
 

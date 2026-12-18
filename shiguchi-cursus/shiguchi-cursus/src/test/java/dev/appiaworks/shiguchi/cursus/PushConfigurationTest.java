@@ -472,4 +472,15 @@ class PushConfigurationTest {
             return new Capabilities(true, false);
         }
     }
+
+    @Test
+    @DisplayName("the memory store bean is started and closed with the context")
+    void given_memory_store_bean_when_declared_should_start_and_close_with_context() throws Exception {
+        var bean = PushConfiguration.class
+                .getMethod("pushMemoryStore")
+                .getAnnotation(org.springframework.context.annotation.Bean.class);
+
+        assertThat(bean.initMethod()).isEqualTo("start");
+        assertThat(bean.destroyMethod()).isEqualTo("close");
+    }
 }

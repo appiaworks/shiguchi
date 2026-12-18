@@ -15,7 +15,6 @@ import com.google.protobuf.DescriptorProtos.ServiceDescriptorProto;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
 import com.google.protobuf.Descriptors.ServiceDescriptor;
-import com.google.protobuf.DynamicMessage;
 import dev.appiaworks.shiguchi.config.ServiceDefinition;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
@@ -257,12 +256,11 @@ class GrpcProxyHandlerRegistryTest {
     void GIVEN_callerSendsPrincipal_WHEN_callProxied_SHOULD_sendOnlyAnonymousDownstream() {
         ServiceEndpointContext ctx = buildContextWithMethod(SERVICE_FQN, testServiceDescriptor, testMethodDescriptor);
         when(routeRegistry.contextByServiceFqn(SERVICE_FQN)).thenReturn(Optional.of(ctx));
-        ClientCall<DynamicMessage, DynamicMessage> clientCall = mock(ClientCall.class);
+        ClientCall<byte[], byte[]> clientCall = mock(ClientCall.class);
         when(ctx.getChannel().newCall(any(io.grpc.MethodDescriptor.class), any(CallOptions.class)))
                 .thenReturn((ClientCall) clientCall);
-        ServerMethodDefinition<DynamicMessage, DynamicMessage> definition =
-                (ServerMethodDefinition<DynamicMessage, DynamicMessage>)
-                        registry.lookupMethod(FULL_METHOD, "authority");
+        ServerMethodDefinition<byte[], byte[]> definition =
+                (ServerMethodDefinition<byte[], byte[]>) registry.lookupMethod(FULL_METHOD, "authority");
 
         Metadata inbound = new Metadata();
         inbound.put(PRINCIPAL_KEY, "admin");
@@ -283,12 +281,11 @@ class GrpcProxyHandlerRegistryTest {
     void GIVEN_authenticatedCall_WHEN_callProxied_SHOULD_sendRealPrincipalDownstream() throws Exception {
         ServiceEndpointContext ctx = buildContextWithMethod(SERVICE_FQN, testServiceDescriptor, testMethodDescriptor);
         when(routeRegistry.contextByServiceFqn(SERVICE_FQN)).thenReturn(Optional.of(ctx));
-        ClientCall<DynamicMessage, DynamicMessage> clientCall = mock(ClientCall.class);
+        ClientCall<byte[], byte[]> clientCall = mock(ClientCall.class);
         when(ctx.getChannel().newCall(any(io.grpc.MethodDescriptor.class), any(CallOptions.class)))
                 .thenReturn((ClientCall) clientCall);
-        ServerMethodDefinition<DynamicMessage, DynamicMessage> definition =
-                (ServerMethodDefinition<DynamicMessage, DynamicMessage>)
-                        registry.lookupMethod(FULL_METHOD, "authority");
+        ServerMethodDefinition<byte[], byte[]> definition =
+                (ServerMethodDefinition<byte[], byte[]>) registry.lookupMethod(FULL_METHOD, "authority");
 
         Metadata inbound = new Metadata();
         inbound.put(PRINCIPAL_KEY, "forged");
@@ -308,13 +305,12 @@ class GrpcProxyHandlerRegistryTest {
     void GIVEN_tokenExpires_WHEN_contextCancelled_SHOULD_closeWithUnauthenticated() throws Exception {
         ServiceEndpointContext ctx = buildContextWithMethod(SERVICE_FQN, testServiceDescriptor, testMethodDescriptor);
         when(routeRegistry.contextByServiceFqn(SERVICE_FQN)).thenReturn(Optional.of(ctx));
-        ClientCall<DynamicMessage, DynamicMessage> clientCall = mock(ClientCall.class);
+        ClientCall<byte[], byte[]> clientCall = mock(ClientCall.class);
         when(ctx.getChannel().newCall(any(io.grpc.MethodDescriptor.class), any(CallOptions.class)))
                 .thenReturn((ClientCall) clientCall);
-        ServerMethodDefinition<DynamicMessage, DynamicMessage> definition =
-                (ServerMethodDefinition<DynamicMessage, DynamicMessage>)
-                        registry.lookupMethod(FULL_METHOD, "authority");
-        ServerCall<DynamicMessage, DynamicMessage> serverCall = mock(ServerCall.class);
+        ServerMethodDefinition<byte[], byte[]> definition =
+                (ServerMethodDefinition<byte[], byte[]>) registry.lookupMethod(FULL_METHOD, "authority");
+        ServerCall<byte[], byte[]> serverCall = mock(ServerCall.class);
 
         io.grpc.Context.CancellableContext context = io.grpc.Context.current()
                 .withValue(GrpcProxyServerInterceptor.PRINCIPAL, "alice")
@@ -335,13 +331,12 @@ class GrpcProxyHandlerRegistryTest {
     void GIVEN_clientCancel_WHEN_contextCancelled_SHOULD_notCloseAsExpired() throws Exception {
         ServiceEndpointContext ctx = buildContextWithMethod(SERVICE_FQN, testServiceDescriptor, testMethodDescriptor);
         when(routeRegistry.contextByServiceFqn(SERVICE_FQN)).thenReturn(Optional.of(ctx));
-        ClientCall<DynamicMessage, DynamicMessage> clientCall = mock(ClientCall.class);
+        ClientCall<byte[], byte[]> clientCall = mock(ClientCall.class);
         when(ctx.getChannel().newCall(any(io.grpc.MethodDescriptor.class), any(CallOptions.class)))
                 .thenReturn((ClientCall) clientCall);
-        ServerMethodDefinition<DynamicMessage, DynamicMessage> definition =
-                (ServerMethodDefinition<DynamicMessage, DynamicMessage>)
-                        registry.lookupMethod(FULL_METHOD, "authority");
-        ServerCall<DynamicMessage, DynamicMessage> serverCall = mock(ServerCall.class);
+        ServerMethodDefinition<byte[], byte[]> definition =
+                (ServerMethodDefinition<byte[], byte[]>) registry.lookupMethod(FULL_METHOD, "authority");
+        ServerCall<byte[], byte[]> serverCall = mock(ServerCall.class);
 
         io.grpc.Context.CancellableContext context = io.grpc.Context.current()
                 .withValue(GrpcProxyServerInterceptor.PRINCIPAL, "alice")

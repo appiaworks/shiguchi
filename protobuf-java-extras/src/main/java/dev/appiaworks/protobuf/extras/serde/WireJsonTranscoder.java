@@ -13,7 +13,6 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.SerializableString;
 import tools.jackson.core.io.SerializedString;
@@ -59,7 +58,7 @@ public class WireJsonTranscoder {
     /** Fields (or oneofs) a message may have before presence tracking leaves a {@code long}. */
     private static final int BITMASK_LIMIT = 64;
 
-    private final ConcurrentHashMap<Descriptor, ProgramHolder> programs = new ConcurrentHashMap<>();
+    private final WeakKeyCache<Descriptor, ProgramHolder> programs = WeakKeyCache.softValues();
 
     /** Signals an encoding the streaming writer cannot express; caught in {@link #transcode}. */
     private static final class Bail extends RuntimeException {

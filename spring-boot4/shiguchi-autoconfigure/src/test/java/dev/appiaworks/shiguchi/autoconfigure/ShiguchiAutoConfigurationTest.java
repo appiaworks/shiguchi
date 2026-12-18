@@ -8,6 +8,7 @@ import dev.appiaworks.shiguchi.authz.ScopeGatewayAuthorizer;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.gateway.DefaultGatewayErrorRenderer;
 import dev.appiaworks.shiguchi.gateway.GatewayErrorRenderer;
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import dev.appiaworks.shiguchi.rest.DefaultGrpcStatusMapper;
 import dev.appiaworks.shiguchi.rest.GrpcStatusMapper;
 import fixtures.CustomBeanOverrideFixtures.CustomAuthorizerConfig;
@@ -17,6 +18,7 @@ import fixtures.CustomBeanOverrideFixtures.CustomStatusMapperConfig;
 import fixtures.CustomBeanOverrideFixtures.LatLngCodecConfig;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -260,5 +262,41 @@ class ShiguchiAutoConfigurationTest {
             assertThat(context).hasSingleBean(ProtoJson.class);
             assertThat(context.getBean(ProtoJson.class)).isSameAs(CustomProtoJsonConfig.INSTANCE);
         });
+    }
+
+    @AfterEach
+    void resetWarnThrottle() {
+        LogThrottle.configure(true, 10, java.time.Duration.ofMinutes(1));
+    }
+
+    private static int admitted(LogThrottle throttle) {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("warn-throttle-config-test");
+        logger.setLevel(ch.qos.logback.classic.Level.INFO);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            for (int i = 0; i < 100; i++) {
+                throttle.warn(logger, "failed {}", i);
+            }
+        } finally {
+            logger.detachAppender(appender);
+        }
+        return appender.list.size();
+    }
+
+    @Test
+    @DisplayName("GIVEN shiguchi.warn-throttle.burst=2 WHEN the context refreshes SHOULD limit no-arg throttles to 2")
+    void GIVEN_warnThrottleBurst_WHEN_contextRefreshes_SHOULD_applyItProcessWide() {
+        runner.withPropertyValues("shiguchi.warn-throttle.burst=2", "shiguchi.warn-throttle.window=10m")
+                .run(context -> assertThat(admitted(new LogThrottle())).isEqualTo(2));
+    }
+
+    @Test
+    @DisplayName("GIVEN shiguchi.warn-throttle.enabled=false WHEN the context refreshes SHOULD pass every WARN")
+    void GIVEN_warnThrottleDisabled_WHEN_contextRefreshes_SHOULD_passEveryWarn() {
+        runner.withPropertyValues("shiguchi.warn-throttle.enabled=false")
+                .run(context -> assertThat(admitted(new LogThrottle())).isEqualTo(100));
     }
 }

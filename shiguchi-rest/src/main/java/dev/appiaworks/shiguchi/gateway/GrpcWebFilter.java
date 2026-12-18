@@ -259,15 +259,14 @@ public class GrpcWebFilter implements WebFilter {
                                         // A unary response is one body, so the cap is on its size. A server
                                         // stream is not buffered and may run indefinitely, so the cap is on
                                         // each message: a running total would end every long-lived stream.
-                                        .handle((byte[] frame, reactor.core.publisher.SynchronousSink<byte[]> sink) -> {
+                                        .map(frame -> {
                                             long size = serverStreaming
                                                     ? frame.length - 5L
                                                     : written.addAndGet(frame.length);
                                             if (size > maxResponseBody) {
-                                                sink.error(ShiguchiFilter.responseTooLarge(size, maxResponseBody));
-                                            } else {
-                                                sink.next(frame);
+                                                throw ShiguchiFilter.responseTooLarge(size, maxResponseBody);
                                             }
+                                            return frame;
                                         })
                                         .concatWith(Mono.fromSupplier(() -> trailers(
                                                 exchange, endStatus.get() != null ? endStatus.get() : Status.OK, null)))

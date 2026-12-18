@@ -35,7 +35,10 @@ public class GrpcDescriptorCache {
                     ConcurrentHashMap<String, io.grpc.MethodDescriptor<DynamicMessage, DynamicMessage>>>
             contextCache = Caffeine.newBuilder().weakKeys().build();
 
-    private final ConcurrentHashMap<Descriptor, DynamicMessageMarshaller> marshallerCache = new ConcurrentHashMap<>();
+    // Weak both ways: a marshaller refers back to its descriptor, so it may only be held by the call
+    // descriptors of a live context, or a replaced schema would keep its own key reachable.
+    private final Cache<Descriptor, DynamicMessageMarshaller> marshallerCache =
+            Caffeine.newBuilder().weakKeys().weakValues().build();
 
     /**
      * Lookups and the subset of them that had to build a descriptor.
@@ -186,7 +189,7 @@ public class GrpcDescriptorCache {
         return (io.grpc.MethodDescriptor<byte[], byte[]>) (io.grpc.MethodDescriptor<?, ?>) raw;
     }
 
-    /** Client-side response marshaller that captures the wire bytes without parsing them. */
+    /** Marshaller that passes the wire bytes through without parsing them. */
     enum RawBytesMarshaller implements io.grpc.MethodDescriptor.Marshaller<byte[]> {
         INSTANCE;
 
@@ -223,7 +226,7 @@ public class GrpcDescriptorCache {
      * creating it on first access.
      */
     public DynamicMessageMarshaller marshallerFor(Descriptor descriptor) {
-        return marshallerCache.computeIfAbsent(descriptor, DynamicMessageMarshaller::forDescriptor);
+        return marshallerCache.get(descriptor, DynamicMessageMarshaller::forDescriptor);
     }
 
     /** Exposed for testing: number of contexts currently tracked. */
@@ -234,6 +237,7 @@ public class GrpcDescriptorCache {
 
     /** Exposed for testing: number of marshallers currently cached. */
     int marshallerCacheSize() {
-        return marshallerCache.size();
+        marshallerCache.cleanUp();
+        return (int) marshallerCache.estimatedSize();
     }
 }

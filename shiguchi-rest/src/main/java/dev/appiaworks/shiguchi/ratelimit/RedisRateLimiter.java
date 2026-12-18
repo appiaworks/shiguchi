@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.ratelimit;
 
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import java.time.Instant;
 import java.util.List;
 import java.util.function.Supplier;
@@ -20,6 +21,7 @@ import reactor.core.publisher.Mono;
 public class RedisRateLimiter implements RateLimiter {
 
     private static final Logger log = LoggerFactory.getLogger(RedisRateLimiter.class);
+    private final LogThrottle warnings = new LogThrottle();
 
     /** The bucket algorithm, executed atomically on the Redis side. */
     static final String SCRIPT = """
@@ -112,10 +114,10 @@ public class RedisRateLimiter implements RateLimiter {
 
     private Decision fallback(String reason, Throwable cause) {
         if (failOpen) {
-            log.warn("Rate limiter cannot reach Redis ({}); allowing the request (fail-open)", reason, cause);
+            warnings.warn(log, "Rate limiter cannot reach Redis ({}); allowing the request (fail-open)", reason, cause);
             return Decision.allow(0);
         }
-        log.warn("Rate limiter cannot reach Redis ({}); refusing the request (fail-closed)", reason, cause);
+        warnings.warn(log, "Rate limiter cannot reach Redis ({}); refusing the request (fail-closed)", reason, cause);
         return Decision.refuse(1);
     }
 

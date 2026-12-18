@@ -1,6 +1,12 @@
 package dev.appiaworks.shiguchi.cursus;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
@@ -9,12 +15,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
 
 @DisplayName("Push topic streams with persistent sessions")
@@ -181,6 +189,85 @@ class PushStreamsSessionTest {
                         assertThat(store.cursor("alice", topic).blockOptional()).isPresent())
                 .thenCancel()
                 .verify(Duration.ofSeconds(5));
+    }
+
+    @Test
+    @DisplayName("GIVEN pending events WHEN a session resumes SHOULD read the backlog from the store once")
+    void given_pending_events_when_session_resumes_should_read_backlog_once() {
+        PushEvent e1 = publish("{\"n\":1}");
+        store.ack("alice", topic, e1.id(), Duration.ofHours(1)).block();
+        PushEvent e2 = publish("{\"n\":2}");
+        MemoryPushStore spied = spy(store);
+
+        StepVerifier.create(streamsOver(spied).topicStream(topic, namespace(), Qos.AT_LEAST_ONCE, null, "alice"))
+                .expectNextMatches(e -> e.id().equals(e2.id()))
+                .thenCancel()
+                .verify(Duration.ofSeconds(5));
+
+        verify(spied, times(1)).range(any(), any(), anyInt());
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN events published around the backlog read WHEN a session resumes SHOULD deliver each exactly once")
+    void given_publish_around_backlog_read_when_session_resumes_should_deliver_each_exactly_once()
+            throws InterruptedException {
+        PushEvent e1 = publish("{\"n\":1}");
+        store.ack("alice", topic, e1.id(), Duration.ofHours(1)).block();
+        publish("{\"n\":2}");
+        MemoryPushStore spied = spy(store);
+        AtomicBoolean published = new AtomicBoolean();
+        doAnswer(call -> {
+                    @SuppressWarnings("unchecked")
+                    Flux<PushEvent> read = (Flux<PushEvent>) call.callRealMethod();
+                    if (published.getAndSet(true)) return read;
+                    // one before the read (in the backlog and in the live tail), one after it
+                    publish("{\"n\":3}");
+                    return read.collectList()
+                            .doOnNext(list -> publish("{\"n\":4}"))
+                            .flatMapMany(Flux::fromIterable);
+                })
+                .when(spied)
+                .range(any(), any(), anyInt());
+
+        List<PushEvent> received = new CopyOnWriteArrayList<>();
+        Disposable subscription = streamsOver(spied)
+                .topicStream(topic, namespace(), Qos.AT_LEAST_ONCE, null, "alice")
+                .subscribe(received::add);
+        try {
+            awaitSize(received, 3);
+            Thread.sleep(200);
+            assertThat(received)
+                    .extracting(PushStreamsSessionTest::text)
+                    .containsExactly("{\"n\":2}", "{\"n\":3}", "{\"n\":4}");
+        } finally {
+            subscription.dispose();
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN more pending events than the history holds WHEN a session resumes SHOULD drop from the first window and replay history-size events")
+    void given_pending_events_beyond_history_when_session_resumes_should_replay_history_size_events() {
+        PushEvent e1 = publish("{\"n\":1}");
+        store.ack("alice", topic, e1.id(), Duration.ofHours(1)).block();
+        for (int n = 2; n <= 8; n++) {
+            publish("{\"n\":" + n + "}");
+        }
+        // a store that trims approximately (Redis Cluster) holds more than history-size
+        namespace().setHistorySize(3);
+
+        StepVerifier.create(streams.topicStream(topic, namespace(), Qos.AT_LEAST_ONCE, null, "alice"))
+                .assertNext(e -> assertThat(e.signal()).isTrue())
+                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":3}"))
+                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":4}"))
+                .assertNext(e -> assertThat(text(e)).isEqualTo("{\"n\":5}"))
+                .thenCancel()
+                .verify(Duration.ofSeconds(5));
+    }
+
+    private PushStreams streamsOver(MemoryPushStore other) {
+        return new PushStreams(broker, other, properties, shutdown, null, new PushSessions(properties, other, metrics));
     }
 
     private PushProperties.Namespace namespace() {

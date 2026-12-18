@@ -5,6 +5,7 @@ import dev.appiaworks.shiguchi.authz.AuthorizationRequest;
 import dev.appiaworks.shiguchi.authz.GatewayPolicy;
 import dev.appiaworks.shiguchi.authz.ThrottledException;
 import dev.appiaworks.shiguchi.config.InboundRateLimitConfig;
+import dev.appiaworks.shiguchi.logging.LogThrottle;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -37,6 +38,7 @@ import reactor.core.publisher.Mono;
 public class RateLimitRulesPolicy implements GatewayPolicy {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimitRulesPolicy.class);
+    private final LogThrottle warnings = new LogThrottle();
 
     private final List<CompiledRule> rules;
     private final String clientIpHeader;
@@ -104,14 +106,16 @@ public class RateLimitRulesPolicy implements GatewayPolicy {
     private long backendFailure(CompiledRule rule, Throwable cause) {
         String reason = cause.getMessage();
         if (failOpen) {
-            log.warn(
+            warnings.warn(
+                    log,
                     "Rate-limit rule '{}' cannot reach its limiter ({}); allowing the request (fail-open)",
                     rule.id(),
                     reason,
                     cause);
             return 0L;
         }
-        log.warn(
+        warnings.warn(
+                log,
                 "Rate-limit rule '{}' cannot reach its limiter ({}); refusing the request (fail-closed)",
                 rule.id(),
                 reason,

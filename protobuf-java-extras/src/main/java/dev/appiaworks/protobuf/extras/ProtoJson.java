@@ -18,6 +18,7 @@ import dev.appiaworks.protobuf.extras.serde.ProtoWkt;
 import dev.appiaworks.protobuf.extras.serde.SerializerCompilation;
 import dev.appiaworks.protobuf.extras.serde.TypedMessageWriter;
 import dev.appiaworks.protobuf.extras.serde.TypedWriters;
+import dev.appiaworks.protobuf.extras.serde.WeakKeyCache;
 import dev.appiaworks.protobuf.extras.serde.WireJsonTranscoder;
 import java.io.ByteArrayOutputStream;
 import java.io.Writer;
@@ -107,8 +108,7 @@ public final class ProtoJson {
     private final boolean compile;
 
     /** Compiled serializer per message type, empty when the type cannot be compiled. */
-    private final ConcurrentHashMap<Descriptor, Optional<AbstractDynamicSerializer>> serializers =
-            new ConcurrentHashMap<>();
+    private final WeakKeyCache<Descriptor, Optional<AbstractDynamicSerializer>> serializers = WeakKeyCache.softValues();
 
     /** Generated writer per generated class, reading its getters; wired through {@link TypedWriters}. */
     private final ConcurrentHashMap<Class<? extends Message>, TypedMessageWriter> typedWriters =
@@ -342,7 +342,7 @@ public final class ProtoJson {
                 ? SerializerCompilation.compile(reachable, this::compiledOrNull, (type, e) -> {})
                 : Map.of();
         for (Descriptor type : reachable) {
-            if (!serializers.containsKey(type)) serializers.put(type, Optional.ofNullable(compiled.get(type)));
+            if (serializers.get(type) == null) serializers.put(type, Optional.ofNullable(compiled.get(type)));
         }
         return compiledOrNull(root);
     }
