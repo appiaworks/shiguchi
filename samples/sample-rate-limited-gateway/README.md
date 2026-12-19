@@ -66,16 +66,16 @@ Content-Type: application/json
 Wait a second and two more requests go through (the bucket refills at `replenish-rate`).
 
 Callers are told apart by the authenticated principal when there is one, else by the client
-IP — the first hop of `X-Forwarded-For` when a proxy in front of the gateway sets it, the
-socket peer otherwise. Pretend to be someone else:
+IP — the last `X-Forwarded-For` entry (the one the proxy in front of the gateway added), the
+socket peer when `client-ip-header` is empty. Pretend to be someone else:
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" -H 'X-Forwarded-For: 203.0.113.9' localhost:8080/v1/products/A100
 ```
 
-That is a fresh bucket, so it is 200 even while your own is empty. Only trust the header when
-the gateway sits behind a proxy that overwrites it; set `client-ip-header: ""` to ignore it
-and key on the socket peer alone. Actuator is never limited: `/actuator/health` answers 200
+That is a fresh bucket, so it is 200 even while your own is empty. Entries you write yourself
+sit on the left of the proxy's and are ignored; this sample reads the header only because
+it assumes one trusted proxy. Leave `client-ip-header` empty to key on the socket peer alone. Actuator is never limited: `/actuator/health` answers 200
 in the same loop.
 
 ## Run it — Redis

@@ -28,7 +28,7 @@ shiguchi:
     replenish-rate: 2        # tokens per second
     burst-capacity: 5        # bucket size = the most a quiet caller can send at once
     key: PRINCIPAL_OR_IP     # authenticated name when there is one, else the client IP
-    client-ip-header: X-Forwarded-For   # first hop when the header is present; else the socket peer
+    client-ip-header: X-Forwarded-For   # the entry one trusted proxy added (rightmost); else the socket peer
     include-headers: true    # X-RateLimit-Limit / -Remaining / -Replenish-Rate / -Burst-Capacity
 
   openapi:

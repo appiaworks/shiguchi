@@ -52,6 +52,7 @@ import org.springframework.web.reactive.function.client.WebClient;
             "shiguchi.graphql.enabled=false",
             "shiguchi.openapi.enabled=false",
             "shiguchi.rate-limit.enabled=true",
+            "shiguchi.rate-limit.client-ip-header=X-Forwarded-For",
             "shiguchi.rate-limit.replenish-rate=1",
             "shiguchi.rate-limit.burst-capacity=2",
             "management.endpoints.web.exposure.include=health"

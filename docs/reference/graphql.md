@@ -225,7 +225,7 @@ capped at `Integer.MAX_VALUE`. The cost is also in the GraphQL context under
 Budget: the bucket has capacity `per-minute` and refills at `per-minute / 60` tokens per second.
 An operation is charged `max(1, min(cost, per-minute))`. The caller key follows
 `shiguchi.rate-limit.key` (`IP`, `PRINCIPAL`, `PRINCIPAL_OR_IP`; default `PRINCIPAL_OR_IP`) and
-`client-ip-header`; a request with no key is not charged. State is in memory, or Redis when
+`client-ip-header` and `trusted-proxies`; a request with no key is not charged. State is in memory, or Redis when
 `shiguchi.rate-limit.backend=REDIS`. On exhaustion the error message is
 `query cost budget exhausted: retry in <n> s`, classification `RATE_LIMITED`, with
 `extensions.retryAfter` and a `Retry-After` header. The HTTP status stays 200.
