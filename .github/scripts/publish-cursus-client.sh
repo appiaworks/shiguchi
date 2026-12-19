@@ -28,8 +28,8 @@ fi
 NPM_MIN=11.5.1
 NPM_HAVE="$(npm --version)"
 if [ "$(printf '%s\n' "$NPM_MIN" "$NPM_HAVE" | sort -V | head -1)" != "$NPM_MIN" ]; then
-  echo "npm $NPM_HAVE predates trusted publishing; installing npm 11"
-  npm install -g npm@11
+  echo "npm $NPM_HAVE predates trusted publishing; installing npm 11.19.0"
+  npm install -g --ignore-scripts npm@11.19.0 # exact version: this job can mint an npm publish token
 fi
 
 if npm view "@appiaworks/shiguchi-cursus-client@${VERSION}" version --registry "$REGISTRY" >/dev/null 2>&1; then
@@ -37,7 +37,9 @@ if npm view "@appiaworks/shiguchi-cursus-client@${VERSION}" version --registry "
   exit 0
 fi
 
-npm ci
+# --ignore-scripts: no dependency's install hook runs in a job that can request an OIDC token
+# (the build is plain tsc and needs none).
+npm ci --ignore-scripts
 npm run build
 npm publish --registry "$REGISTRY" --access public --provenance
 echo "Published @appiaworks/shiguchi-cursus-client@${VERSION} to ${REGISTRY}"

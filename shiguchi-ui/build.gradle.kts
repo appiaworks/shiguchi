@@ -8,12 +8,16 @@ node {
     // Download Node automatically — no local Node install required
     download.set(true)
     nodeProjectDir.set(file("${rootProject.projectDir}/shiguchi-ui-frontend"))
+    // Exactly the lockfile, and no dependency's install hook: this build also runs in the release
+    // job that holds the signing key. The console builds with tsc and vite, which need no hook.
+    npmInstallCommand.set("ci")
 }
 
 // ── Frontend build tasks ──────────────────────────────────────────────────
 
 val npmInstall = tasks.named<com.github.gradle.node.npm.task.NpmTask>("npmInstall") {
     // Re-run only when package-lock.json changes (files() tolerates absence on first run)
+    args.add("--ignore-scripts")
     inputs.files("${rootProject.projectDir}/shiguchi-ui-frontend/package-lock.json")
     outputs.dir("${rootProject.projectDir}/shiguchi-ui-frontend/node_modules")
 }
