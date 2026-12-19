@@ -1,0 +1,14 @@
+# Accepted Trivy findings for the sample-full image (release-pipeline.yml, "Gate on fixable HIGH
+# and CRITICAL vulnerabilities"). The gate only looks at HIGH/CRITICAL findings that have a fix
+# available; list one here only when the fix cannot be taken, and say why.
+#
+# One finding per entry, with all of these, so a review can tell it is still needed:
+#   - the reason it does not apply or cannot be fixed (not "false positive" alone)
+#   - who accepted it, and when
+#   - an expiry date: Trivy ignores the entry after it, and the gate fails again
+#
+# Format (https://trivy.dev/docs/latest/configuration/filtering/#trivyignore):
+#   # Reason. Accepted by <name>, <yyyy-mm-dd>.
+#   CVE-YYYY-NNNNN exp:YYYY-MM-DD
+#
+# Nothing is accepted at the moment.

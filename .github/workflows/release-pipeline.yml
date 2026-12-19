@@ -352,29 +352,29 @@ jobs:
           # tags passed only because their Release did not exist yet at this point.
           upload-release-assets: false
 
-      # Scans the image that was just pushed, so a dry run has nothing to scan. Reports only: a
-      # CVE published in a base image hours before a release should be visible in the run, not a
-      # reason the release fails with nothing the author can do about it.
+      # Scans the image that was just pushed, so a dry run has nothing to scan.
       #
-      # The findings are printed in the job log and uploaded as SARIF, so they also show in the
-      # repository's Security tab (code scanning).
+      # The findings are printed in the job log and uploaded as SARIF (Security tab, code scanning)
+      # first, so they are visible whatever the gate decides. The last step is the gate: it fails the
+      # job on a HIGH or CRITICAL finding that has a fix available. Unfixed CVEs never fail it (there
+      # is nothing to act on), and an accepted one is listed with its reason in .trivyignore at the
+      # repository root. The image is already pushed, so a red gate does not retract it: it stops
+      # the release from looking clean and the base image or dependency gets bumped in a patch.
       #
-      # exit-code only covers findings. Trivy can still fail on its own, as on v0.16.1 when its
-      # vulnerability DB download returned a 404, so all three steps also continue on error.
-      - name: Scan image for vulnerabilities
+      # Trivy can still fail on its own, as on v0.16.1 when its vulnerability DB download returned a
+      # 404. That also turns the gate red: re-run the job, as nothing else in this job was published.
+      - name: Check out the Trivy ignore list
         if: ${{ !inputs.dry_run }}
-        continue-on-error: true # the image is already pushed: a failed report must not fail the job
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          image-ref: ${{ env.IMAGE }}
-          format: table
-          severity: HIGH,CRITICAL
-          exit-code: "0" # report, never block a release
-          ignore-unfixed: true # a CVE with no fix available is not an action item
+          ref: ${{ inputs.ref || github.sha }}
+          sparse-checkout: .trivyignore
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Scan image for vulnerabilities (SARIF, for code scanning)
-        if: ${{ always() && !inputs.dry_run }}
-        continue-on-error: true # as above
+        if: ${{ !inputs.dry_run }}
+        continue-on-error: true # the report must not hide the gate below
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}
@@ -383,14 +383,26 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: "0"
           ignore-unfixed: true
+          trivyignores: .trivyignore
 
       - name: Upload scan results to code scanning
         if: ${{ always() && !inputs.dry_run }}
-        continue-on-error: true # as above; there is no file to upload if the SARIF scan failed
+        continue-on-error: true # there is no file to upload if the SARIF scan failed
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-results.sarif
           category: trivy-image
+
+      - name: Gate on fixable HIGH and CRITICAL vulnerabilities
+        if: ${{ !inputs.dry_run }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+          trivyignores: .trivyignore
 
   # ──────────────────────────────────────────────────────────────────────────
   # Package the Helm chart and push it to the GHCR OCI registry
