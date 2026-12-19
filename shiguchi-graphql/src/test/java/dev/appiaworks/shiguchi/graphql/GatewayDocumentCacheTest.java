@@ -175,4 +175,51 @@ class GatewayDocumentCacheTest {
         assertThat(cache.persistedEntries()).isZero();
         assertThat(byHash.getErrors().get(0).getMessage()).containsIgnoringCase("PersistedQueryNotFound");
     }
+
+    @Test
+    @DisplayName(
+            "GIVEN persisted queries WHEN query text is sent with a hash that is not its SHA-256 SHOULD reject it and register nothing")
+    void given_persistedQueries_when_hashDoesNotMatchText_should_rejectAndNotRegister() throws Exception {
+        var cache = new GatewayDocumentCache(config(false, true));
+        GraphQL graphql = engine(cache, new AtomicInteger());
+        String victimHash = sha256("{ count }");
+
+        ExecutionResult poison = graphql.execute(persisted("{ hello }", victimHash));
+        ExecutionResult byHash = graphql.execute(persisted("", victimHash));
+
+        assertThat(poison.getErrors()).hasSize(1);
+        assertThat(poison.getErrors().get(0).getMessage()).containsIgnoringCase("PersistedQueryIdInvalid");
+        assertThat(poison.getErrors().get(0).getMessage()).doesNotContainIgnoringCase("NotFound");
+        assertThat(cache.persistedEntries()).isZero();
+        assertThat(byHash.getErrors().get(0).getMessage()).containsIgnoringCase("PersistedQueryNotFound");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a registered persisted query WHEN other text arrives under its hash SHOULD reject it and keep the original")
+    void given_registeredQuery_when_otherTextUnderSameHash_should_rejectAndKeepOriginal() throws Exception {
+        var cache = new GatewayDocumentCache(config(false, true));
+        GraphQL graphql = engine(cache, new AtomicInteger());
+        String hash = sha256("{ hello }");
+        graphql.execute(persisted("{ hello }", hash));
+
+        ExecutionResult poison = graphql.execute(persisted("{ count }", hash));
+        ExecutionResult byHash = graphql.execute(persisted("", hash));
+
+        assertThat(poison.getErrors()).hasSize(1);
+        assertThat(byHash.<Map<String, Object>>getData()).containsEntry("hello", "world");
+    }
+
+    @Test
+    @DisplayName("GIVEN persisted queries WHEN the hash is sent in upper case SHOULD accept a matching text")
+    void given_persistedQueries_when_upperCaseHash_should_accept() throws Exception {
+        var cache = new GatewayDocumentCache(config(false, true));
+        GraphQL graphql = engine(cache, new AtomicInteger());
+
+        ExecutionResult result =
+                graphql.execute(persisted("{ hello }", sha256("{ hello }").toUpperCase()));
+
+        assertThat(result.getErrors()).isEmpty();
+        assertThat(cache.persistedEntries()).isEqualTo(1);
+    }
 }

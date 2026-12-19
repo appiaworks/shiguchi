@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- GraphQL persisted queries: query text sent with a `sha256Hash` must hash to it, otherwise the request fails with `PersistedQueryIdInvalid` and nothing is registered. Before, a client could register its own query under another query's hash and have other clients run it.
 - The `sample-full` image now runs as `1000:1000` instead of root, its base image is pinned by digest, and `JAVA_TOOL_OPTIONS` carries `-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError`. **Upgrade note:** a volume mounted into the container outside Kubernetes must be readable by uid 1000.
 - Helm: the pod sets `seccompProfile: RuntimeDefault` and `automountServiceAccountToken: false` (value of the same name). **Upgrade note:** set it `true` for Spring Cloud Kubernetes discovery.
 
