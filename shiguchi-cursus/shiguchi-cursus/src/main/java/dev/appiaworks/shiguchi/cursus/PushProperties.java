@@ -409,6 +409,13 @@ public class PushProperties {
 
         /** How often the JDBC broker polls for new events (at least 50 ms). Read by the broker only. */
         private Duration pollInterval = Duration.ofMillis(500);
+
+        /**
+         * Longest any one statement of the JDBC store and broker may run before the driver cancels it
+         * (rounded up to whole seconds). It keeps a stalled database from pinning the shared blocking
+         * pool for as long as the driver would wait. Zero or negative: no limit.
+         */
+        private Duration queryTimeout = Duration.ofSeconds(60);
     }
 
     @Data

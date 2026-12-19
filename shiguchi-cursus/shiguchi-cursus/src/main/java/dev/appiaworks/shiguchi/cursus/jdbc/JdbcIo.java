@@ -15,6 +15,13 @@ final class JdbcIo {
 
     private JdbcIo() {}
 
+    /** Whole seconds for {@code Statement.setQueryTimeout}, rounded up; zero (no limit) when unset or not positive. */
+    static int queryTimeoutSeconds(java.time.Duration timeout) {
+        if (timeout == null || timeout.isZero() || timeout.isNegative()) return 0;
+        long seconds = (timeout.toMillis() + 999) / 1000;
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(1, seconds));
+    }
+
     static <T> Mono<T> mono(Callable<T> work) {
         return Mono.fromCallable(work).subscribeOn(Schedulers.boundedElastic());
     }

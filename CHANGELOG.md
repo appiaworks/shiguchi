@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: `image.digest` pins the image by content, `tmpSizeLimit` (`128Mi`) limits the `/tmp` emptyDir, and NOTES.txt warns when the ingress is enabled with `security.mode: PERMIT_ALL`.
 - Access log settings, all off by default: `shiguchi.access-log.redact-query-params` masks the named query parameters, `structured-fields` attaches the fields as SLF4J key-values so structured log formats write them one by one, and `connection-details` adds `peerAddress` (when the remote IP came from `X-Forwarded-For`) and `aborted`. The observability guide now covers structured and asynchronous log output.
 
+### Fixed
+
+- Cursus JDBC engine: every statement now has a query timeout, `shiguchi.cursus.jdbc.query-timeout` (default `60s`, `0` disables). A stalled database no longer pins the shared blocking pool until the driver gives up.
+- Cursus JDBC and Postgres engines: the broker poll reads payloads only for topics this instance subscribes to, the Postgres broker skips decoding and row reads for topics without a local sink, the per-topic trim counters use a fixed striped array instead of an unbounded map (topics sharing a stripe share a count, so `trim-every` is a soft bound), and the JDBC append mints its id in one statement on H2 and Postgres.
+
 ### Security
 
 - The `sample-full` image now runs as `1000:1000` instead of root, its base image is pinned by digest, and `JAVA_TOOL_OPTIONS` carries `-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError`. **Upgrade note:** a volume mounted into the container outside Kubernetes must be readable by uid 1000.

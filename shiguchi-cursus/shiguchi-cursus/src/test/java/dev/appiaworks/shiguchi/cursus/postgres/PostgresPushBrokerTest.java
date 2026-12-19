@@ -203,4 +203,42 @@ class PostgresPushBrokerTest {
         assertThatCode(brokerA::destroy).doesNotThrowAnyException();
         subs.forEach(Disposable::dispose);
     }
+
+    @Test
+    @DisplayName(
+            "GIVEN a reference notification for a topic with no local subscriber WHEN it arrives THEN the row is not read")
+    void given_referenceForUnsubscribedTopic_when_notified_should_notReadTheRow() throws InterruptedException {
+        java.util.concurrent.atomic.AtomicInteger storeReads = new java.util.concurrent.atomic.AtomicInteger();
+        PushProperties.Postgres config = new PushProperties.Postgres();
+        config.setTable(TABLE);
+        config.setChannel(CHANNEL);
+        config.setNotifyMaxBytes(512);
+        PostgresPushBroker counting =
+                new PostgresPushBroker(EmbeddedPg.connectionFactory(), EmbeddedPg.client(), config, () -> {
+                    storeReads.incrementAndGet();
+                    return store;
+                });
+        List<Disposable> subs = new CopyOnWriteArrayList<>();
+        try {
+            Topic mine = Topic.parse("orders:456");
+            List<PushEvent> received = listen(counting, mine, subs);
+            String json = "\"" + "x".repeat(1998) + "\"";
+
+            PushEvent foreign =
+                    store.append(event(topic, null, json), 100, null).block();
+            brokerB.publish(foreign).block(Duration.ofSeconds(10));
+            Thread.sleep(500);
+            assertThat(storeReads.get()).isZero();
+            assertThat(received).isEmpty();
+
+            PushEvent own = store.append(event(mine, null, json), 100, null).block();
+            brokerB.publish(own).block(Duration.ofSeconds(10));
+            awaitSize(received, 1);
+            assertThat(received).hasSize(1);
+            assertThat(received.get(0).id()).isEqualTo(own.id());
+        } finally {
+            subs.forEach(Disposable::dispose);
+            counting.destroy();
+        }
+    }
 }
