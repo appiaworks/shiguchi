@@ -94,7 +94,8 @@ class PushEndpointTest {
     void given_no_admin_role_and_known_connection_when_disconnected_should_respond_ok() {
         PushConnections.Live live = connections.open("sse", authenticated("alice"));
 
-        WebEndpointResponse<Object> response = endpoint.delete("connections", live.id(), null, context(null));
+        WebEndpointResponse<Object> response =
+                endpoint.delete("connections", live.id(), null, context(authenticated("alice")));
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(response.getBody())
@@ -105,7 +106,8 @@ class PushEndpointTest {
     @Test
     @DisplayName("disconnecting an unknown connection id responds 404")
     void given_unknown_connection_when_disconnected_should_respond_not_found() {
-        WebEndpointResponse<Object> response = endpoint.delete("connections", "missing", null, context(null));
+        WebEndpointResponse<Object> response =
+                endpoint.delete("connections", "missing", null, context(authenticated("alice")));
 
         assertThat(response.getStatus()).isEqualTo(404);
     }
@@ -115,7 +117,8 @@ class PushEndpointTest {
     void given_other_section_when_disconnected_should_respond_not_found() {
         PushConnections.Live live = connections.open("sse", authenticated("alice"));
 
-        WebEndpointResponse<Object> response = endpoint.delete("other", live.id(), null, context(null));
+        WebEndpointResponse<Object> response =
+                endpoint.delete("other", live.id(), null, context(authenticated("alice")));
 
         assertThat(response.getStatus()).isEqualTo(404);
     }

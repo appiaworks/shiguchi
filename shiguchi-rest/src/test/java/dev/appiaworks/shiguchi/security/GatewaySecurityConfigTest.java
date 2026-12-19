@@ -413,6 +413,62 @@ class GatewaySecurityConfigTest {
                 .build();
     }
 
+    /** A chain whose decoder turns the bearer token into a JWT whose {@code scope} claim is the token. */
+    private static WebTestClient clientWithAdminAuthority(String adminAuthority) {
+        GatewayProperties props = new GatewayProperties();
+        props.getSecurity().setAdminAuthority(adminAuthority);
+        ReactiveJwtDecoder decoder =
+                token -> Mono.just(org.springframework.security.oauth2.jwt.Jwt.withTokenValue(token)
+                        .header("alg", "none")
+                        .subject("alice")
+                        .claim("scope", token)
+                        .build());
+        SecurityWebFilterChain chain = new GatewaySecurityConfig()
+                .securityFilterChain(http(), props, jwtDecoderProvider(decoder), "", "", "/actuator");
+        return WebTestClient.bindToWebHandler(exchange -> {
+                    exchange.getResponse().setStatusCode(HttpStatus.OK);
+                    return exchange.getResponse().setComplete();
+                })
+                .webFilter(new WebFilterChainProxy(chain))
+                .build();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN admin-authority unset WHEN any authenticated caller deletes the cache SHOULD be allowed, anonymous refused")
+    void GIVEN_noAdminAuthority_WHEN_cacheDeleted_SHOULD_requireOnlyAuthentication() {
+        WebTestClient client = clientWithAdminAuthority("");
+
+        client.delete().uri("/actuator/gateway-cache").exchange().expectStatus().isUnauthorized();
+        client.delete()
+                .uri("/actuator/gateway-cache")
+                .header("Authorization", "Bearer reader")
+                .exchange()
+                .expectStatus()
+                .isOk();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN admin-authority set WHEN a caller without it deletes the cache SHOULD get 403, and with it (as scope) 200")
+    void GIVEN_adminAuthority_WHEN_cacheDeleted_SHOULD_requireTheAuthority() {
+        WebTestClient client = clientWithAdminAuthority("gateway_admin");
+
+        client.delete().uri("/actuator/gateway-cache").exchange().expectStatus().isUnauthorized();
+        client.delete()
+                .uri("/actuator/gateway-cache/orders")
+                .header("Authorization", "Bearer reader")
+                .exchange()
+                .expectStatus()
+                .isForbidden();
+        client.delete()
+                .uri("/actuator/gateway-cache/orders")
+                .header("Authorization", "Bearer gateway_admin")
+                .exchange()
+                .expectStatus()
+                .isOk();
+    }
+
     /** The dashed defaults the autoconfigure module adds, at the lowest precedence. */
     private static MockEnvironment withDashedDefaults(MockEnvironment environment) {
         environment
