@@ -468,7 +468,11 @@ public class PushConfiguration {
         java.util.List<PushHook> hooks = new java.util.ArrayList<>();
         String service = properties.getHooks().getGrpcService();
         if (service != null && !service.isBlank()) {
-            hooks.add(new GrpcPushHook(registry, service, GrpcPushHook.caller(dispatcher)));
+            hooks.add(new GrpcPushHook(
+                    registry,
+                    service,
+                    GrpcPushHook.caller(dispatcher),
+                    properties.getHooks().getTimeout()));
         }
         hookBeans.orderedStream().forEach(hooks::add);
         PushHooks all = new PushHooks(properties, hooks, metrics, upstreams.holder());

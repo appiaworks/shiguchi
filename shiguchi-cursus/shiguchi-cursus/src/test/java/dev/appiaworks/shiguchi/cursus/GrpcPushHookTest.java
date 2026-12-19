@@ -264,6 +264,43 @@ class GrpcPushHookTest {
     }
 
     /** Answers each method with the message scripted for it (as the method's output type), or fails it. */
+    @Test
+    @DisplayName("GIVEN a hook timeout WHEN a hook is called SHOULD carry it as a gRPC deadline in the call context")
+    void given_hookTimeout_when_called_should_carryItAsDeadline() {
+        java.util.concurrent.atomic.AtomicReference<io.grpc.Deadline> seen =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        GrpcPushHook.Caller capturing = (ctx, service, method, request) -> Mono.deferContextual(c -> {
+            seen.set(c.getOrDefault(io.grpc.Deadline.class, null));
+            return Mono.empty();
+        });
+        GrpcPushHook hook =
+                new GrpcPushHook(registryServing(backendFile()), SERVICE, capturing, java.time.Duration.ofSeconds(5));
+
+        hook.onTopicActive(TopicActivity.newBuilder().setTopic("orders:42").build())
+                .block();
+
+        assertThat(seen.get()).isNotNull();
+        assertThat(seen.get().timeRemaining(java.util.concurrent.TimeUnit.MILLISECONDS))
+                .isBetween(1L, 5_000L);
+    }
+
+    @Test
+    @DisplayName("GIVEN no hook timeout WHEN a hook is called SHOULD set no deadline")
+    void given_noHookTimeout_when_called_should_setNoDeadline() {
+        java.util.concurrent.atomic.AtomicReference<io.grpc.Deadline> seen =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        GrpcPushHook.Caller capturing = (ctx, service, method, request) -> Mono.deferContextual(c -> {
+            seen.set(c.getOrDefault(io.grpc.Deadline.class, null));
+            return Mono.empty();
+        });
+        GrpcPushHook hook = new GrpcPushHook(registryServing(backendFile()), SERVICE, capturing);
+
+        hook.onTopicActive(TopicActivity.newBuilder().setTopic("orders:42").build())
+                .block();
+
+        assertThat(seen.get()).isNull();
+    }
+
     static final class ScriptedCaller implements GrpcPushHook.Caller {
 
         final Map<String, Message> replies = new java.util.HashMap<>();
