@@ -182,6 +182,64 @@ class PushGroupsTest {
                         PushException.class, e -> assertThat(e.code()).isEqualTo("not_found"));
     }
 
+    private static org.springframework.security.core.Authentication caller(String name) {
+        return new org.springframework.security.authentication.TestingAuthenticationToken(name, "n/a", "ROLE_USER");
+    }
+
+    @Test
+    @DisplayName("GIVEN an authenticated caller WHEN the group is scoped SHOULD append the principal")
+    void given_authenticated_caller_when_group_scoped_should_append_principal() {
+        assertThat(PushGroups.scoped(jobs(), caller("alice"), GROUP)).isEqualTo("workers@alice");
+    }
+
+    @Test
+    @DisplayName("GIVEN no principal or shared-groups WHEN the group is scoped SHOULD keep the plain name")
+    void given_anonymous_or_shared_groups_when_group_scoped_should_keep_plain_name() {
+        PushProperties.Namespace shared = new PushProperties.Namespace();
+        shared.setSharedGroups(true);
+
+        assertThat(PushGroups.scoped(jobs(), null, GROUP)).isEqualTo(GROUP);
+        assertThat(PushGroups.scoped(shared, caller("alice"), GROUP)).isEqualTo(GROUP);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a member of alice's group WHEN bob acknowledges its event under the same names SHOULD refuse with not_found while alice succeeds")
+    void given_members_of_another_principals_group_when_acked_should_only_let_the_owner_ack() {
+        List<PushEvent> received = new CopyOnWriteArrayList<>();
+        streams.add(groups.memberStream(
+                        TOPIC, jobs(), PushGroups.scoped(jobs(), caller("alice"), GROUP), "m1", broker.subscribe(TOPIC))
+                .subscribe(received::add));
+        PushEvent e1 = publish("{\"n\":1}");
+        assertThat(awaitTrue(() -> received.size() == 1, Duration.ofSeconds(2))).isTrue();
+
+        assertThatThrownBy(() -> groups.ack(caller("bob"), GROUP, "m1", "jobs:q", e1.id(), authorizer)
+                        .block())
+                .isInstanceOfSatisfying(
+                        PushException.class, e -> assertThat(e.code()).isEqualTo("not_found"));
+        groups.ack(caller("alice"), GROUP, "m1", "jobs:q", e1.id(), authorizer).block();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a member of alice's group WHEN bob joins with the same group and member names SHOULD leave alice's stream running and take none of its events")
+    void given_member_of_another_principals_group_when_other_principal_joins_should_not_take_it_over() {
+        List<PushEvent> alice = new CopyOnWriteArrayList<>();
+        List<PushEvent> bob = new CopyOnWriteArrayList<>();
+        streams.add(groups.memberStream(
+                        TOPIC, jobs(), PushGroups.scoped(jobs(), caller("alice"), GROUP), "m1", broker.subscribe(TOPIC))
+                .subscribe(alice::add));
+        streams.add(groups.memberStream(
+                        TOPIC, jobs(), PushGroups.scoped(jobs(), caller("bob"), GROUP), "m1", broker.subscribe(TOPIC))
+                .subscribe(bob::add));
+
+        publish("{\"n\":1}");
+
+        // Both are the only member of their own group, so each gets the event; neither kicked the other.
+        assertThat(awaitTrue(() -> alice.size() == 1 && bob.size() == 1, Duration.ofSeconds(2)))
+                .isTrue();
+    }
+
     @Test
     @DisplayName("GIVEN a blank group name WHEN it is validated SHOULD refuse with bad_request saying it is required")
     void given_blank_group_name_when_validated_should_refuse_bad_request_saying_required() {

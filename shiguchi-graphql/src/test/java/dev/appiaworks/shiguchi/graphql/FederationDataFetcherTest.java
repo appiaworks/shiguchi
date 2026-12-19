@@ -439,6 +439,52 @@ class FederationDataFetcherTest {
     }
 
     @Test
+    @DisplayName(
+            "GIVEN more representations than max-representations WHEN fetchEntities runs THEN it errors and loads nothing")
+    void GIVEN_tooManyRepresentations_WHEN_fetchEntities_SHOULD_rejectWithoutLoading() throws Exception {
+        Map<String, Object> rep1 = Map.of("__typename", "Book", "id", "1");
+        Map<String, Object> rep2 = Map.of("__typename", "Book", "id", "2");
+        Map<String, Object> rep3 = Map.of("__typename", "Book", "id", "3");
+        when(env.getArgument("representations")).thenReturn(List.of(rep1, rep2, rep3));
+        BatchLoaderPipeline pipeline = new BatchLoaderPipeline(
+                loaderRegistrar,
+                (RestBatchDataLoaderRegistrar) null,
+                new dev.appiaworks.shiguchi.config.DataLoaderConfig());
+
+        var result = new FederationDataFetcher(schemaBuilder, pipeline, null, 2)
+                .fetchEntities(env)
+                .get();
+
+        assertThat(result.getData()).isNull();
+        assertThat(result.getErrors()).hasSize(1);
+        assertThat(result.getErrors().get(0).getMessage()).contains("at most 2");
+        org.mockito.Mockito.verifyNoInteractions(loaderForBook);
+    }
+
+    @Test
+    @DisplayName("GIVEN exactly max-representations WHEN fetchEntities runs THEN the call is accepted")
+    void GIVEN_representationsAtTheCap_WHEN_fetchEntities_SHOULD_resolveThem() throws Exception {
+        Map<String, Object> rep = Map.of("__typename", "Book", "id", "34");
+        Map<String, Object> entity = Map.of("id", "34");
+        when(env.getArgument("representations")).thenReturn(List.of(rep));
+        when(schemaBuilder.getFederationKeys()).thenReturn(Map.of("Book", "id"));
+        when(loaderRegistrar.getLoaders()).thenReturn(Map.of("Book", loaderForBook));
+        when(loaderForBook.loadMapped(eq(List.of("34")), any(Metadata.class)))
+                .thenReturn(Mono.just(Map.of("34", entity)));
+        BatchLoaderPipeline pipeline = new BatchLoaderPipeline(
+                loaderRegistrar,
+                (RestBatchDataLoaderRegistrar) null,
+                new dev.appiaworks.shiguchi.config.DataLoaderConfig());
+
+        var result = new FederationDataFetcher(schemaBuilder, pipeline, null, 1)
+                .fetchEntities(env)
+                .get();
+
+        assertThat(result.getData()).containsExactly(entity);
+        assertThat(result.getErrors()).isEmpty();
+    }
+
+    @Test
     @DisplayName("GIVEN max-batch-size 1 WHEN two entities are resolved THEN the loader is called once per id")
     void GIVEN_maxBatchSize1_WHEN_fetchEntities_SHOULD_chunkTheLoaderCalls() throws Exception {
         Map<String, Object> rep1 = Map.of("__typename", "Book", "id", "34");

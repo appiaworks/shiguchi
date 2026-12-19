@@ -41,9 +41,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.EntityExchangeResult;
@@ -75,7 +77,19 @@ class RestCachingEndToEndTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    static class TestApp {}
+    static class TestApp {
+        /** Accepts any bearer token: the cache flush needs an authenticated caller. */
+        @Bean
+        ReactiveJwtDecoder jwtDecoder() {
+            return token ->
+                    reactor.core.publisher.Mono.just(org.springframework.security.oauth2.jwt.Jwt.withTokenValue(token)
+                            .header("alg", "none")
+                            .subject(token)
+                            .issuedAt(java.time.Instant.now())
+                            .expiresAt(java.time.Instant.now().plusSeconds(3600))
+                            .build());
+        }
+    }
 
     private static final FileDescriptor FILE = buildFile();
     private static final Descriptor ITEM = FILE.findMessageTypeByName("Item");
@@ -432,7 +446,12 @@ class RestCachingEndToEndTest {
                 .isEqualTo(true)
                 .jsonPath("$.entries")
                 .value(n -> assertThat(((Number) n).longValue()).isPositive());
-        client.delete().uri("/actuator/gateway-cache").exchange().expectStatus().isOk();
+        client.delete()
+                .uri("/actuator/gateway-cache")
+                .header(org.springframework.http.HttpHeaders.AUTHORIZATION, "Bearer ops")
+                .exchange()
+                .expectStatus()
+                .isOk();
 
         client.get()
                 .uri("/v1/items/x1")

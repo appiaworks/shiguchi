@@ -74,7 +74,7 @@ public final class PushReport {
      * group is unknown.
      */
     public Mono<Boolean> seekGroup(String group, String topicName, String to) {
-        return seek(topicName, to, (topic, id) -> store.seekGroup(PushGroups.name("group", group), topic, id), "group");
+        return seek(topicName, to, (topic, id) -> store.seekGroup(PushGroups.storedName(group), topic, id), "group");
     }
 
     /** Moves a persistent session's cursor on {@code topicName} to {@code to} (an id, {@code first} or {@code head}). */

@@ -324,6 +324,7 @@ class PushPostgresEndToEndTest {
     private static tools.jackson.databind.JsonNode adminGet(WebClient via, String path) {
         return adminJson(via.get()
                 .uri("/actuator/gateway-push" + path)
+                .headers(h -> h.setBearerAuth(ADMIN_TOKEN))
                 .retrieve()
                 .bodyToMono(String.class)
                 .block(Duration.ofSeconds(30)));

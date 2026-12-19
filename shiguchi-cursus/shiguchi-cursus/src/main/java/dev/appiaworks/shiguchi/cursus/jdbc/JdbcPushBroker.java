@@ -44,6 +44,9 @@ import reactor.core.publisher.Mono;
 public final class JdbcPushBroker implements PushBroker, InitializingBean, DisposableBean {
 
     static final int BATCH = 1000;
+    /** Bind parameters per payload query: stays under the 1000-element IN limit of some databases. */
+    static final int TOPICS_PER_QUERY = 500;
+
     static final Duration MIN_POLL = Duration.ofMillis(50);
 
     private static final Logger log = LoggerFactory.getLogger(JdbcPushBroker.class);
@@ -62,6 +65,7 @@ public final class JdbcPushBroker implements PushBroker, InitializingBean, Dispo
 
     public JdbcPushBroker(DataSource dataSource, PushProperties.Jdbc config, MeterRegistry metrics) {
         this.jdbc = new JdbcTemplate(dataSource);
+        this.jdbc.setQueryTimeout(JdbcIo.queryTimeoutSeconds(config.getQueryTimeout()));
         this.table = JdbcPushSchema.table(config.getTable());
         this.dialect = JdbcDialect.resolve(dataSource, config);
         Duration every = config.getPollInterval();
@@ -142,16 +146,51 @@ public final class JdbcPushBroker implements PushBroker, InitializingBean, Dispo
             if (head > from) last.set(head);
             return null;
         }
-        long[] max = {from};
-        List<PushEvent> events = jdbc.query(
-                "SELECT " + JdbcPushStore.COLUMNS + " FROM " + table
-                        + " WHERE id > ? AND tombstoned_at IS NULL ORDER BY id" + dialect.page(0, BATCH),
-                (rs, i) -> JdbcPushStore.event(rs),
+        // Ids and topics first: the payload of a row nobody on this instance subscribed to is never read.
+        List<long[]> ids = new java.util.ArrayList<>();
+        List<String> topics = new java.util.ArrayList<>();
+        jdbc.query(
+                "SELECT id, topic FROM " + table + " WHERE id > ? AND tombstoned_at IS NULL ORDER BY id"
+                        + dialect.page(0, BATCH),
+                rs -> {
+                    ids.add(new long[] {rs.getLong(1)});
+                    topics.add(rs.getString(2));
+                },
                 from);
+        if (ids.isEmpty()) return new Batch(List.of(), false);
+        long newest = ids.get(ids.size() - 1)[0];
+        // Subscriptions are exact topics here (wildcards are resolved above the broker).
+        java.util.Set<String> wanted = new java.util.HashSet<>();
+        for (Topic t : local.subscriptions().keySet()) wanted.add(t.toString());
+        java.util.Set<String> present = new java.util.HashSet<>(topics);
+        present.retainAll(wanted);
+        List<PushEvent> events = new java.util.ArrayList<>();
+        List<String> chunk = new java.util.ArrayList<>();
+        for (String topic : present) {
+            chunk.add(topic);
+            if (chunk.size() == TOPICS_PER_QUERY) {
+                events.addAll(load(from, newest, chunk));
+                chunk.clear();
+            }
+        }
+        if (!chunk.isEmpty()) events.addAll(load(from, newest, chunk));
+        events.sort(java.util.Comparator.comparingLong(e -> Long.parseLong(e.id())));
         // Tombstoned rows are filtered out, so the position moves by the ids that were read.
-        for (PushEvent e : events) max[0] = Math.max(max[0], Long.parseLong(e.id()));
-        last.set(max[0]);
-        return new Batch(events, events.size() >= BATCH);
+        last.set(newest);
+        return new Batch(events, ids.size() >= BATCH);
+    }
+
+    private List<PushEvent> load(long after, long through, List<String> topics) {
+        Object[] args = new Object[2 + topics.size()];
+        args[0] = after;
+        args[1] = through;
+        for (int i = 0; i < topics.size(); i++) args[2 + i] = topics.get(i);
+        return jdbc.query(
+                "SELECT " + JdbcPushStore.COLUMNS + " FROM " + table
+                        + " WHERE id > ? AND id <= ? AND tombstoned_at IS NULL AND topic IN ("
+                        + String.join(",", java.util.Collections.nCopies(topics.size(), "?")) + ")",
+                (rs, i) -> JdbcPushStore.event(rs),
+                args);
     }
 
     private record Batch(List<PushEvent> events, boolean full) {}

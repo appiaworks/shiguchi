@@ -98,33 +98,16 @@ public class GrpcReflectionAggregator extends ServerReflectionGrpc.ServerReflect
 
     private ServerReflectionResponse handleFileContainingSymbol(ServerReflectionRequest request) {
         String symbol = request.getFileContainingSymbol();
-
-        for (ServiceEndpointContext ctx : registry.allContexts()) {
-            if (ctx.getRawDescriptorSet() == null) continue;
-
-            HiddenReflectionView view = hiddenView(ctx);
-            boolean found = view != null
-                    ? view.services().contains(symbol) || view.types().contains(symbol)
-                    : ctx.getServiceByFqn().containsKey(symbol)
-                            || ctx.getFileDescriptors().values().stream()
-                                    .anyMatch(fd -> fd.getMessageTypes().stream()
-                                                    .anyMatch(mt ->
-                                                            mt.getFullName().equals(symbol))
-                                            || fd.getEnumTypes().stream()
-                                                    .anyMatch(et ->
-                                                            et.getFullName().equals(symbol)));
-
-            if (found) {
-                return fileDescriptorSetResponse(request, ctx);
-            }
+        ServiceEndpointContext ctx = index().symbolOwners().get(symbol);
+        if (ctx != null) {
+            return fileDescriptorSetResponse(request, ctx);
         }
-
         return errorResponse(request, STATUS_NOT_FOUND, "Symbol not found: " + symbol);
     }
 
     private ServerReflectionResponse handleFileByFilename(ServerReflectionRequest request) {
         String filename = request.getFileByFilename();
-        FileDescriptorProto fdp = collectAllFiles().get(filename);
+        FileDescriptorProto fdp = index().files().get(filename);
         if (fdp == null) {
             return errorResponse(request, STATUS_NOT_FOUND, "File not found: " + filename);
         }
@@ -153,17 +136,47 @@ public class GrpcReflectionAggregator extends ServerReflectionGrpc.ServerReflect
                 .build();
     }
 
-    /** All FileDescriptorProtos across all contexts, deduplicated by proto filename. */
-    private Map<String, FileDescriptorProto> collectAllFiles() {
-        Map<String, FileDescriptorProto> result = new LinkedHashMap<>();
+    /**
+     * What the lookups need, derived from every context once per registry generation: the files by
+     * name (the first context providing one wins) and the context owning each symbol (likewise).
+     */
+    private record ReflectionIndex(
+            Object generation,
+            Map<String, FileDescriptorProto> files,
+            Map<String, ServiceEndpointContext> symbolOwners) {}
+
+    private volatile ReflectionIndex cachedIndex;
+
+    private ReflectionIndex index() {
+        // Read the generation before the contexts: a change in between leaves a stale tag, so the
+        // next call rebuilds rather than serving an index newer than its tag claims.
+        Object generation = registry.snapshot();
+        ReflectionIndex current = cachedIndex;
+        if (current != null && current.generation() == generation) {
+            return current;
+        }
+        Map<String, FileDescriptorProto> files = new LinkedHashMap<>();
+        Map<String, ServiceEndpointContext> owners = new java.util.HashMap<>();
         for (ServiceEndpointContext ctx : registry.allContexts()) {
-            if (ctx.getRawDescriptorSet() != null) {
-                for (FileDescriptorProto fdp : visibleFiles(ctx)) {
-                    result.putIfAbsent(fdp.getName(), fdp);
-                }
+            if (ctx.getRawDescriptorSet() == null) continue;
+            for (FileDescriptorProto fdp : visibleFiles(ctx)) {
+                files.putIfAbsent(fdp.getName(), fdp);
+            }
+            HiddenReflectionView view = hiddenView(ctx);
+            if (view != null) {
+                view.services().forEach(n -> owners.putIfAbsent(n, ctx));
+                view.types().forEach(n -> owners.putIfAbsent(n, ctx));
+            } else {
+                ctx.getServiceByFqn().keySet().forEach(n -> owners.putIfAbsent(n, ctx));
+                ctx.getFileDescriptors().values().forEach(fd -> {
+                    fd.getMessageTypes().forEach(mt -> owners.putIfAbsent(mt.getFullName(), ctx));
+                    fd.getEnumTypes().forEach(et -> owners.putIfAbsent(et.getFullName(), ctx));
+                });
             }
         }
-        return result;
+        ReflectionIndex built = new ReflectionIndex(generation, files, owners);
+        cachedIndex = built;
+        return built;
     }
 
     private java.util.Collection<String> visibleServices(ServiceEndpointContext ctx) {

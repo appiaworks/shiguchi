@@ -55,28 +55,28 @@ class GraphQlCostCalculatorTest {
     @Test
     @DisplayName("GIVEN a list field with first WHEN selected SHOULD multiply by first")
     void given_listWithFirst_when_selected_should_multiplyByFirst() {
-        // items (1 * 7) + id (1)
-        assertThat(cost(Map.of(), 10, "{ items(first: 7) { id } }")).isEqualTo(8);
+        // items 7 * (1 + id 1)
+        assertThat(cost(Map.of(), 10, "{ items(first: 7) { id } }")).isEqualTo(14);
     }
 
     @Test
     @DisplayName("GIVEN a list field without first WHEN selected SHOULD multiply by default-list-size")
     void given_listWithoutFirst_when_selected_should_useDefaultListSize() {
-        assertThat(cost(Map.of(), 4, "{ items { id } }")).isEqualTo(5);
+        assertThat(cost(Map.of(), 4, "{ items { id } }")).isEqualTo(8);
     }
 
     @Test
     @DisplayName("GIVEN first sent as a variable WHEN selected SHOULD multiply by the variable")
     void given_firstAsVariable_when_selected_should_useVariable() {
         assertThat(cost(Map.of(), 10, "query($n: Int) { items(first: $n) { id } }", Map.of("n", 3)))
-                .isEqualTo(4);
+                .isEqualTo(6);
     }
 
     @Test
     @DisplayName("GIVEN a nested list WHEN it has no first SHOULD inherit the enclosing field's first")
     void given_nestedList_when_noFirst_should_inheritParentFirst() {
-        // items 1*5, tags inherits 5 -> 5, plus nothing under tags
-        assertThat(cost(Map.of(), 10, "{ items(first: 5) { tags } }")).isEqualTo(5 + 5);
+        // items(first: 5) is a list, so tags is sized by default-list-size (10), then multiplied by 5: 5 * (1 + 10)
+        assertThat(cost(Map.of(), 10, "{ items(first: 5) { tags } }")).isEqualTo(5 * (1 + 10));
     }
 
     @Test
@@ -92,8 +92,45 @@ class GraphQlCostCalculatorTest {
                         RuntimeWiring.newRuntimeWiring().build());
         Integer cost = new GraphQlCostCalculator(() -> Map.of(), 10)
                 .calculate(schema, "{ authors(first: 3) { books { title } } }", null, Map.of());
-        // authors 1*3, books inherits 3 -> 3, title 1 * 3
-        assertThat(cost).isGreaterThan(3 + 3);
+        // authors 3 * (1 + books 10 * (1 + title 1))
+        assertThat(cost).isEqualTo(3 * (1 + 10 * 2));
+    }
+
+    @Test
+    @DisplayName("GIVEN lists nested three deep WHEN costed SHOULD multiply the sizes, not add them")
+    void given_threeNestedLists_when_costed_should_multiply() {
+        GraphQLSchema schema = new SchemaGenerator()
+                .makeExecutableSchema(
+                        new SchemaParser().parse("""
+                                        type Query { a(first: Int): [A!]! }
+                                        type A { b(first: Int): [B!]! }
+                                        type B { c(first: Int): [C!]! }
+                                        type C { id: ID }
+                                        """),
+                        RuntimeWiring.newRuntimeWiring().build());
+        Integer cost = new GraphQlCostCalculator(() -> Map.of(), 10)
+                .calculate(schema, "{ a(first: 100) { b(first: 100) { c(first: 100) { id } } } }", null, Map.of());
+        // 100 * (1 + 100 * (1 + 100 * (1 + 1)))
+        assertThat(cost).isEqualTo(100 * (1 + 100 * (1 + 100 * 2)));
+    }
+
+    @Test
+    @DisplayName("GIVEN a nested list product past Integer.MAX_VALUE WHEN costed SHOULD saturate")
+    void given_hugeNesting_when_costed_should_saturate() {
+        GraphQLSchema schema = new SchemaGenerator()
+                .makeExecutableSchema(
+                        new SchemaParser().parse("""
+                                        type Query { a(first: Int): [A!]! }
+                                        type A { b(first: Int): [A!]! id: ID }
+                                        """),
+                        RuntimeWiring.newRuntimeWiring().build());
+        Integer cost = new GraphQlCostCalculator(() -> Map.of(), 10)
+                .calculate(
+                        schema,
+                        "{ a(first: 100000) { b(first: 100000) { b(first: 100000) { id } } } }",
+                        null,
+                        Map.of());
+        assertThat(cost).isEqualTo(Integer.MAX_VALUE);
     }
 
     @Test

@@ -9,7 +9,7 @@ Part of the [cursus guide](index.md).
 | `shiguchi.cursus.enabled` | `false` | Mount the endpoints |
 | `shiguchi.cursus.path` | `/push` | Base path: `<path>/subscribe`, `<path>/publish`, `<path>/topics/{topic}` |
 | `shiguchi.cursus.broker` / `store` | `MEMORY` | `MEMORY` (this instance), `REDIS` (shared; needs `spring-boot-starter-data-redis-reactive`) or `POSTGRES` (shared; needs `spring-boot-starter-data-r2dbc` + `r2dbc-postgresql`) or `JDBC` (shared, polling; needs `spring-jdbc` and a driver, and `broker: JDBC` needs `store: JDBC`; see [the JDBC engine](engines.md#the-jdbc-engine)) |
-| `shiguchi.cursus.jdbc.*` | `""` / detected / `push_event` / `true` / `1m` / `16` / `500ms` | The JDBC engine: `data-source` (bean name; empty: the single `DataSource`), `dialect` (`H2`, `POSTGRES`, `MYSQL`, `SQLSERVER`, `ORACLE`, `GENERIC`; empty: detected), `table`, `create-schema`, `sweep-interval`, `trim-every`, `poll-interval` (the JDBC broker's poll interval; at least `50ms`) |
+| `shiguchi.cursus.jdbc.*` | `""` / detected / `push_event` / `true` / `1m` / `16` / `500ms` | The JDBC engine: `data-source` (bean name; empty: the single `DataSource`), `dialect` (`H2`, `POSTGRES`, `MYSQL`, `SQLSERVER`, `ORACLE`, `GENERIC`; empty: detected), `table`, `create-schema`, `sweep-interval`, `trim-every`, `query-timeout` (default `60s`: the longest a statement may run before the driver cancels it, rounded up to whole seconds; `0` is no limit), `poll-interval` (the JDBC broker's poll interval; at least `50ms`) |
 | `shiguchi.cursus.redis.key-prefix` | `shiguchi:cursus:` | Prefix of every key and channel |
 | `shiguchi.cursus.postgres.table` / `channel` | `push_event` / `shiguchi_cursus` | The history table and the notification channel |
 | `shiguchi.cursus.postgres.create-schema` | `true` | Run `CREATE TABLE IF NOT EXISTS` at startup |
@@ -19,7 +19,7 @@ Part of the [cursus guide](index.md).
 | `shiguchi.cursus.session-check-interval` | `30s` | How often a connection opened with the session cookie checks that its session is still active (at least `5s`); the longest it outlives a logout on another instance |
 | `shiguchi.cursus.ws.enabled` | `true` | Serve `GET <path>/ws` |
 | `shiguchi.cursus.ws.allowed-origins` | `[]` | Browser origins allowed besides the gateway's own; `*` for any |
-| `shiguchi.cursus.admin.role` | `` | Role the `gateway-push` writes need; empty: any authenticated caller |
+| `shiguchi.cursus.admin.role` | `` | Role the `gateway-push` writes and user-data reads need, and the NDJSON export; empty: writes need any authenticated caller, reads stay open, export is off (`403`) |
 | `shiguchi.cursus.admin.payload-visibility` | `METADATA` | What the message views show of an archived event: `NONE`, `METADATA` (no payload), `FULL` |
 | `shiguchi.cursus.admin.republish.max-batch` / `rate-per-second` / `namespaces` | `10000` / `500` / `[]` | Bulk republish: most events per job, events per second, namespaces a republish may target (empty: any) |
 | `shiguchi.cursus.archive.retention` | `0` | How long every event stays searchable and republishable; `0` turns the archive off. Needs store `POSTGRES` or `JDBC` (its table), `REDIS` (Streams shared by every instance) or `MEMORY` (a per-instance ring), or a `PushArchive` bean |
@@ -46,6 +46,7 @@ Part of the [cursus guide](index.md).
 | `…namespaces.<name>.session-expiry` | `0` | Above zero: a persistent session per subscriber, remembered that long since its last ack or resume |
 | `…namespaces.<name>.session-key` / `max-queued` | `PRINCIPAL` / `0` | What names the session (`PRINCIPAL`, `CLIENT`, `GROUP` for competing consumers); most events a resuming session may have pending (`0`: `history-size`) |
 | `…namespaces.<name>.ack-deadline` / `max-deliveries` / `max-inflight` | `30s` / `5` / `64` | Consumer groups: how long a member may hold an event unacknowledged, deliveries before the dead-letter queue, unacknowledged events per member |
+| `…namespaces.<name>.shared-groups` | `false` | Consumer groups: `false` scopes an authenticated member's group to its principal (`<group>@<principal>`); `true` shares one group per name across principals |
 | `…namespaces.<name>.ordering` | `NONE` | Consumer groups: `NONE`, `KEY` (per-key order, a key at one member; `MEMORY`/`POSTGRES`/`JDBC` stores) or `STRICT` (one active member) |
 | `…namespaces.<name>.client-queue-size` | `256` | Events queued for a connection that is not reading |
 | `…namespaces.<name>.auth` / `roles` / `claim` | `NONE` / `[]` / `push.subscribe` | Who may subscribe |

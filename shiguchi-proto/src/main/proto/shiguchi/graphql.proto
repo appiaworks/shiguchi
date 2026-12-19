@@ -53,7 +53,7 @@ message GraphQlRule {
 
   // Cost of this field for shiguchi.graphql.limits.max-complexity and the per-caller budget:
   // the points charged when a query selects it (the fields it selects underneath add their own).
-  // A list field is multiplied by its `first` argument, or by
+  // A list field's whole cost, children included, is multiplied by its `first` argument, or by
   // shiguchi.graphql.limits.default-list-size when the query sends none. 0 = default weight of 1.
   // Example: cost: 5
   uint32 cost = 11;

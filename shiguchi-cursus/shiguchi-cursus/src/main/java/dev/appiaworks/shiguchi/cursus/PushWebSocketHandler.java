@@ -585,7 +585,7 @@ public final class PushWebSocketHandler implements WebSocketHandler {
             }
             Flux<PushEvent> events;
             try {
-                events = streams.groupStream(topic, ns, group, member);
+                events = streams.groupStream(topic, ns, auth.get(), group, member);
             } catch (PushException e) {
                 send(error(e.code(), e.getMessage(), topic));
                 return;

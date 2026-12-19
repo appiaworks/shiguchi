@@ -7,18 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Request-path logging does no work when its level is off: the outbound gRPC logging interceptor no longer wraps calls without DEBUG or TRACE, the access log builds no line when `dev.appiaworks.shiguchi.access` is below INFO, and the gRPC proxy builds its DEBUG caller hint only when DEBUG is on.
+
 ### Added
 
-- Helm: `jvm.maxDirectMemorySize` sets `-XX:MaxDirectMemorySize`. Empty by default.
+- Helm: `jvm.maxDirectMemorySize` sets `-XX:MaxDirectMemorySize`, `96m` by default. **Upgrade note:** raise it together with `resources.limits.memory`; `""` restores the old behaviour.
+- Helm: `image.digest` pins the image by content, `tmpSizeLimit` (`128Mi`) limits the `/tmp` emptyDir, and NOTES.txt warns when the ingress is enabled with `security.mode: PERMIT_ALL`.
 - Access log settings, all off by default: `shiguchi.access-log.redact-query-params` masks the named query parameters, `structured-fields` attaches the fields as SLF4J key-values so structured log formats write them one by one, and `connection-details` adds `peerAddress` (when the remote IP came from `X-Forwarded-For`) and `aborted`. The observability guide now covers structured and asynchronous log output.
+
+### Fixed
+
+- Cursus JDBC engine: every statement now has a query timeout, `shiguchi.cursus.jdbc.query-timeout` (default `60s`, `0` disables). A stalled database no longer pins the shared blocking pool until the driver gives up.
+- Cursus JDBC and Postgres engines: the broker poll reads payloads only for topics this instance subscribes to, the Postgres broker skips decoding and row reads for topics without a local sink, the per-topic trim counters use a fixed striped array instead of an unbounded map (topics sharing a stripe share a count, so `trim-every` is a soft bound), and the JDBC append mints its id in one statement on H2 and Postgres.
 
 ### Security
 
+- The `sample-full` image now runs as `1000:1000` instead of root, its base image is pinned by digest, and `JAVA_TOOL_OPTIONS` carries `-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError`. **Upgrade note:** a volume mounted into the container outside Kubernetes must be readable by uid 1000.
+- Helm: the pod sets `seccompProfile: RuntimeDefault` and `automountServiceAccountToken: false` (value of the same name). **Upgrade note:** set it `true` for Spring Cloud Kubernetes discovery.
+
+- Cursus consumer groups were not tied to the caller: any caller allowed to subscribe could join another principal's group, take over a member by its name (kicking its stream, or its STRICT lease) or acknowledge its events, losing them silently. An authenticated member's group is now private to its principal (stored as `<group>@<principal>`); anonymous members, as under the default `PERMIT_ALL`, keep the plain name. **Upgrade note:** groups of authenticated members are stored under the new name, so an existing group starts afresh at the topic's head and its unacknowledged claims are orphaned (drop the old group with `DELETE .../groups/{group}`); `GET .../groups`, seek and drop show and take the scoped name. Replicas of one service must authenticate as the same principal. Set `shiguchi.cursus.namespaces.<name>.shared-groups: true` to keep one group per name across principals.
+- GraphQL federation `_entities` accepted any number of representations, each of which can cost a backend call, while the query cost budget counted the field once. A call is now capped by `shiguchi.graphql.federation.max-representations` (default 100, 0 disables) and a larger one fails with a GraphQL error without loading anything. **Upgrade note:** a router that batches more than 100 entities per call must raise the cap.
 - HTTP passthrough (`REST_DOWNSTREAM`) routes now replace `x-principal` with the authenticated caller's name (`anonymous` when there is none), as the gRPC path already did. A backend that trusts the header was handed whatever the caller sent.
 - The rate-limit key could be forged: `shiguchi.rate-limit.client-ip-header` defaulted to `X-Forwarded-For` and the leftmost entry, which the caller writes, was used. It is now empty by default (socket peer), and when set the client is the entry `shiguchi.rate-limit.trusted-proxies` (default 1) places from the right. **Upgrade note:** behind a proxy, set `client-ip-header: X-Forwarded-For` to keep per-client buckets; without it all callers share the proxy's address. Applies to the REST limiter, rules and GraphQL cost budgets.
+- The console client_credentials token endpoint no longer returns the exception message of a failed exchange; it answers with a generic message and logs the details server-side.
+
+- The push NDJSON export (`GET <cursus.path>/export`) was open to any authenticated user when `shiguchi.cursus.admin.role` was empty, and it dumps the archive across all namespaces. It now answers `403` until the role is set. With a role set, the `gateway-push` reads that return user data (messages, connections, jobs, audit, DLQ, sessions, groups, deliveries) need it too, as the writes and the export already did. **Upgrade note:** set `shiguchi.cursus.admin.role` to keep using the export.
+- `DELETE` on the `gateway-cache` actuator endpoint (flush or evict the response cache) now always needs an authenticated caller, like `gateway-traffic`, instead of following the security mode.
 
 ### Changed
 
+- GraphQL query cost now multiplies across nested list fields. A list field costs its own weight plus its children, times its `first` argument or `limits.default-list-size`, so `a(first: 100) { b(first: 100) { c } }` costs about 20 000 instead of 300 (it was added before). A list under a list is no longer sized by its parent's `first`; it uses its own or `default-list-size`. **Upgrade note:** with `limits.max-complexity` or `limits.budget` set, queries with nested lists cost more and may now be refused; raise the limit or lower `default-list-size`. The guards stay off by default (`max-complexity: 0`).
 - Refusing a request for its size, media type or gRPC-Web framing no longer fills an exception stack trace.
 - WARN lines that every request can trigger are now limited to 10 a minute per source: rate limiter and
   authorization policy failures, merge source failures, GraphQL upstream errors, federation representations,
@@ -44,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The GraphQL response cache is bounded by size:** new `shiguchi.graphql.response-cache.max-size` (default `64MB`) and `max-entry-size` (default `1MB`), measured as the approximate JSON size of a response. A response over `max-entry-size`, stored before, is now returned and not cached (both providers). With the default provider an entry is also dropped once past its TTL and stale window instead of staying until the `max-entries` bound evicts it.
 - **Identical concurrent GraphQL queries share one execution:** with the response cache on, requests that miss on a key already being executed wait for that execution and answer `Cache-Status: shiguchi; fwd=miss; collapsed` (counter tag `result=coalesced`) instead of calling the backends again. Waiting requests skip the authorizer and policies, as hits do. Errors and failures are not shared.
 - **BFF decoded-token cache:** still bounded at 10,000 entries, but past that it now evicts single entries instead of emptying itself, and an entry is dropped when its token expires.
+- gRPC reflection aggregation: the file and symbol indexes are built once per route registry change instead of on every lookup.
+- Cursus Redis archive: appending and tombstoning no longer use a script that touches keys in different cluster slots (CROSSSLOT on Redis Cluster). Keys are unchanged, so existing archives stay readable. The topic index entry is written right after the append, and a tombstone is a delete plus a hash write, so a crash between the two steps is repaired by retrying.
+- Cursus hooks: `shiguchi.cursus.hooks.timeout` is also sent as a gRPC deadline, so a timed-out hook call is cancelled instead of left running.
+- Cursus Kafka source: records wait for downstream demand before they are emitted, so the source buffer stays bounded under a slow consumer.
 
 ### Fixed
 

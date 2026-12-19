@@ -6,7 +6,10 @@ runs, how to get your own compiled stubs into it, and how the chart tunes it.
 
 ## Runtime
 
-The image is `eclipse-temurin:25-jre` running the boot jar, built on the latest Spring Boot 4. The
+The image is `eclipse-temurin:25-jre`, pinned by digest, running the boot jar as the unprivileged user
+`1000:1000` (the chart's `runAsUser`), so `docker run` and Compose do not start it as root. Its default
+`JAVA_TOOL_OPTIONS` hold `-XX:MaxRAMPercentage=65` (heap sized from the container's memory limit) and
+`-XX:+ExitOnOutOfMemoryError`; the chart replaces them with its `jvm.*` values. It is built on the latest Spring Boot 4, built on the latest Spring Boot 4. The
 libraries need Spring Boot 4 ([Compatibility](compatibility.md)) and are compiled for Java 21,
 so an application of your own can run them on 21, but JDK 25 is what CI tests on and what the image
 ships: it brings compact object headers, generational-only ZGC and the AOT cache, none of which 21
@@ -106,6 +109,21 @@ DEBUG: `Tier1 serde registered: <type> -> <class>` per type, or a `Tier1 serde s
 with the reason (schema differs, reaches `google.protobuf.Any`). One INFO line,
 `Tier 1 serde off`, means no writer can be generated on this JVM and the stubs carry none.
 
+## Pod hardening
+
+The chart's defaults fit the Pod Security "restricted" profile:
+
+- `podSecurityContext`: `runAsNonRoot`, `runAsUser`/`fsGroup` 1000 and `seccompProfile: RuntimeDefault`.
+- `securityContext`: no privilege escalation, a read-only root filesystem and all capabilities dropped.
+  Only `/tmp` is writable, an `emptyDir` limited by `tmpSizeLimit` (`128Mi`; `""` removes the limit).
+- `automountServiceAccountToken: false`: the gateway does not call the Kubernetes API, so the pod gets
+  no token. Set it `true` only for Spring Cloud Kubernetes discovery, and give the ServiceAccount the
+  RBAC that needs (the chart creates none).
+- `image.digest`: when set, the pod runs `<repository>@<digest>` and `image.tag` is ignored.
+
+`shiguchi.security.mode` stays `PERMIT_ALL` in the chart. Enabling the ingress with it prints a warning
+in the release notes: set `AUTHENTICATED` and an OAuth2 issuer first (see [security](../guides/security.md)).
+
 ## JVM tuning
 
 The chart renders `.Values.jvm` into `JAVA_TOOL_OPTIONS`. The defaults are tuned for the chart's
@@ -116,7 +134,7 @@ matters is request latency, not batch throughput:
 |---|---|---|---|
 | `jvm.gc` | `G1` | `-XX:+UseG1GC` | Below 2 CPUs or ~1.8 GB the JVM picks SerialGC by itself, and SerialGC stops every request for each collection. G1 collects the young generation in parallel with short, bounded pauses. |
 | `jvm.maxRamPercentage` | `65` | `-XX:MaxRAMPercentage=65` | Netty keeps request and response buffers off-heap. At 512Mi, a 75% heap leaves ~128Mi for direct buffers, metaspace, the code cache and thread stacks, and the kernel OOMKills the pod when they outgrow it. |
-| `jvm.maxDirectMemorySize` | `""` | `-XX:MaxDirectMemorySize` | Unset, the direct-buffer limit equals the maximum heap, so heap and buffers together can pass the container limit. Set it only after load-testing: too low a value fails requests with `OutOfDirectMemoryError`. |
+| `jvm.maxDirectMemorySize` | `96m` | `-XX:MaxDirectMemorySize=96m` | Unset, the direct-buffer limit equals the maximum heap, so heap and buffers together can pass the container limit. `96m` fits the 512Mi default; raise it with `resources.limits.memory`, and load-test before lowering it: too low a value fails requests with `OutOfDirectMemoryError`. Watch `jvm_buffer_memory_used_bytes{id="direct"}`. `""` removes the flag. |
 | `jvm.activeProcessorCount` | `2` | `-XX:ActiveProcessorCount=2` | A `500m` limit reads as one CPU, so the JVM sizes GC threads, Netty's event loops (2 × CPUs) and the common pool for a single core. Set it to the CPU limit rounded up, and never below 2. |
 | `jvm.options` | see below | | |
 | `jvm.extraOptions` | `""` | | Appended after `options`, so a flag can be added without restating the defaults. |

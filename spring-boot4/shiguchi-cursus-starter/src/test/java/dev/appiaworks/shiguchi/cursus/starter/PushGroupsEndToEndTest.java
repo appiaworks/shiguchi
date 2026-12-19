@@ -172,12 +172,12 @@ class PushGroupsEndToEndTest {
                         >= 6;
             });
 
-            JsonNode overview = get(ADMIN, null);
+            JsonNode overview = get(ADMIN, ADMIN_TOKEN);
             assertThat(overview.at("/engine/groups/supported").asBoolean()).isTrue();
             assertThat(overview.at("/engine/groups/namespaces").get(0).asString())
                     .isEqualTo("jobs");
             assertThat(overview.at("/engine/groups/members").asInt()).isEqualTo(2);
-            JsonNode groups = get(ADMIN + "/groups?q=work", null).get("groups");
+            JsonNode groups = get(ADMIN + "/groups?q=work", ADMIN_TOKEN).get("groups");
             assertThat(groups).hasSize(1);
             assertThat(groups.get(0).get("group").asString()).isEqualTo("workers");
             assertThat(groups.get(0).get("topic").asString()).isEqualTo(topic);
@@ -207,8 +207,10 @@ class PushGroupsEndToEndTest {
                         .orElseThrow();
                 assertThat(redelivered.at("/attributes/deliveries").asString()).isEqualTo("2");
                 // Nobody acks: the third claim exceeds max-deliveries 2 and the event is dead-lettered.
-                awaitTrue(() -> get(ADMIN + "/dlq?q=group:g2", null).get("dlq").size() >= 1);
-                JsonNode entry = get(ADMIN + "/dlq?q=group:g2", null).get("dlq").get(0);
+                awaitTrue(() ->
+                        get(ADMIN + "/dlq?q=group:g2", ADMIN_TOKEN).get("dlq").size() >= 1);
+                JsonNode entry =
+                        get(ADMIN + "/dlq?q=group:g2", ADMIN_TOKEN).get("dlq").get(0);
                 assertThat(entry.get("source").asString()).isEqualTo("group:g2");
                 assertThat(entry.get("reason").asString()).contains("max-deliveries 2");
                 assertThat(entry.get("topic").asString()).isEqualTo(topic);
@@ -247,7 +249,7 @@ class PushGroupsEndToEndTest {
                     "{\"topic\":\"" + topic + "\",\"id\":\"" + e1 + "\",\"group\":\"g3\",\"member\":\"sse-1\"}",
                     null));
             assertThat(acked.get("cursor").asString()).isEqualTo(e1);
-            JsonNode groups = get(ADMIN + "/groups?q=g3", null).get("groups");
+            JsonNode groups = get(ADMIN + "/groups?q=g3", ADMIN_TOKEN).get("groups");
             assertThat(groups.get(0).get("pending").asLong()).isZero();
             assertThat(groups.get(0).get("members").asLong()).isZero();
             assertThat(status("DELETE", ADMIN + "/groups/g3", null, null)).isEqualTo(401);
@@ -255,7 +257,7 @@ class PushGroupsEndToEndTest {
                             .get("dropped")
                             .asLong())
                     .isGreaterThanOrEqualTo(1);
-            assertThat(get(ADMIN + "/audit", null).get("audit"))
+            assertThat(get(ADMIN + "/audit", ADMIN_TOKEN).get("audit"))
                     .extracting(a -> a.get("action").asString())
                     .contains("drop_group");
         } finally {

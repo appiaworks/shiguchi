@@ -3,7 +3,9 @@
 // -PgatewayVersion. Everything else comes from the Gradle Plugin Portal as usual.
 pluginManagement {
     repositories {
-        mavenLocal()
+        mavenLocal {
+            content { includeGroupByRegex("io\\.github\\.appiaworks(\\..*)?") }
+        }
         gradlePluginPortal()
     }
     plugins {
@@ -25,7 +27,11 @@ plugins {
 // Spring/gRPC deps from Maven Central.
 dependencyResolutionManagement {
     repositories {
-        mavenLocal()
+        // Ahead of Central on purpose (the libraries under test shadow a release of the same
+        // version), but only for our own group, so ~/.m2 cannot shadow anything third-party.
+        mavenLocal {
+            content { includeGroupByRegex("io\\.github\\.appiaworks(\\..*)?") }
+        }
         mavenCentral()
     }
 }

@@ -6,13 +6,15 @@
 # Unpack the boot jar into Spring Boot's layers: dependencies change far less often than the
 # application, so a new release only ships the small top layers. Running unpacked also skips the
 # nested-jar loader.
-FROM eclipse-temurin:25-jre AS extract
+# The base is pinned by digest (the multi-arch index of 25-jre) so builds are reproducible and a
+# retagged upstream image cannot change what ships; Renovate bumps tag and digest together.
+FROM eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a AS extract
 WORKDIR /build
 # The CI build copies the single boot jar into the build context as app.jar.
 COPY app.jar app.jar
 RUN java -Djarmode=tools -jar app.jar extract --layers --destination extracted
 
-FROM eclipse-temurin:25-jre
+FROM eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a
 WORKDIR /app
 COPY --from=extract /build/extracted/dependencies/ ./
 COPY --from=extract /build/extracted/spring-boot-loader/ ./
@@ -33,7 +35,17 @@ RUN java -XX:+UseCompactObjectHeaders -XX:+UseG1GC -Xmx512m \
         -XX:AOTCacheOutput=app.aot -Dspring.context.exit=onRefresh -jar app.jar
 
 # Compact headers go in JAVA_TOOL_OPTIONS rather than the entrypoint so they stay overridable:
-# the Helm chart replaces this variable with its jvm.* values, which keep the flag by default.
-ENV JAVA_TOOL_OPTIONS="-XX:+UseCompactObjectHeaders"
+# the Helm chart replaces this variable with its jvm.* values, which keep the flags by default.
+# MaxRAMPercentage sizes the heap from the container limit (the JVM default is 25%), leaving the
+# rest for Netty's direct buffers and metaspace; ExitOnOutOfMemoryError lets the orchestrator
+# restart a JVM that hit an OutOfMemoryError instead of leaving it half-working. Keep the heap
+# under 32 GB, or the AOT cache is skipped (see above): 65% of a host over ~49 GB with no memory
+# limit does that, so set a limit or lower the percentage there.
+ENV JAVA_TOOL_OPTIONS="-XX:+UseCompactObjectHeaders -XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError"
+
+# Run as an unprivileged user. 1000 matches the chart's runAsUser/fsGroup. The layers and the AOT
+# cache are world-readable and written once at build time, so the process needs no write access
+# to /app (it can run with a read-only root filesystem).
+USER 1000:1000
 EXPOSE 8080
 ENTRYPOINT ["java", "-XX:AOTCache=app.aot", "-jar", "app.jar"]

@@ -24,8 +24,13 @@ allprojects {
     // Only for a snapshot published to an internal Nexus (see docs/operations/deployment.md).
     findProperty("nexusVersion")?.let { version = it.toString() }
     repositories {
-        mavenLocal()
         mavenCentral()
+        // Only our own group, and after Central: a stale or planted artifact in ~/.m2 must not
+        // shadow a third-party dependency. The one thing this build resolves from here is a
+        // library it just published (the apiBaseline comparison before a release is on Central).
+        mavenLocal {
+            content { includeGroupByRegex("io\\.github\\.appiaworks(\\..*)?") }
+        }
     }
 }
 

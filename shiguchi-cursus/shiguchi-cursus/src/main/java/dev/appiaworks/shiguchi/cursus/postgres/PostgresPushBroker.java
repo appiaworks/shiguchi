@@ -80,7 +80,9 @@ public final class PostgresPushBroker implements PushBroker, DisposableBean {
     @Override
     public Mono<Void> publish(PushEvent event) {
         String payload = PushEventCodec.encode(event);
-        if (payload.getBytes(StandardCharsets.UTF_8).length > inlineMax) {
+        // A UTF-16 char is at most 3 UTF-8 bytes (a surrogate pair is 4 bytes for 2 chars): measure only when it could
+        // not fit.
+        if (payload.length() * 3L > inlineMax && payload.getBytes(StandardCharsets.UTF_8).length > inlineMax) {
             if (!PostgresPushStore.isStored(event.id()) || store.get() == null) {
                 return Mono.error(PushException.tooLarge(payload.length(), inlineMax));
             }
@@ -150,7 +152,29 @@ public final class PostgresPushBroker implements PushBroker, DisposableBean {
         });
     }
 
+    /** The topic of an envelope or reference ({@code topic} comes before the payload in both), or null. */
+    private static Topic sniffTopic(String payload) {
+        try (tools.jackson.core.JsonParser parser = JSON.createParser(payload)) {
+            if (parser.nextToken() != tools.jackson.core.JsonToken.START_OBJECT) return null;
+            while (parser.nextToken() == tools.jackson.core.JsonToken.PROPERTY_NAME) {
+                String name = parser.currentName();
+                tools.jackson.core.JsonToken value = parser.nextToken();
+                if ("topic".equals(name)) {
+                    return value == tools.jackson.core.JsonToken.VALUE_STRING ? Topic.parse(parser.getString()) : null;
+                }
+                if ("data".equals(name)) return null;
+                parser.skipChildren();
+            }
+        } catch (tools.jackson.core.JacksonException | IllegalArgumentException e) {
+            return null;
+        }
+        return null;
+    }
+
     private Mono<PushEvent> decode(String payload) {
+        // Nobody on this instance listens to the topic: no decode, and no read of the row behind a reference.
+        Topic sniffed = sniffTopic(payload);
+        if (sniffed != null && !sinks.containsKey(sniffed)) return Mono.empty();
         try {
             // publish() writes the reference with "ref" first; an event envelope starts with "id".
             if (payload.startsWith("{\"ref\":")) {

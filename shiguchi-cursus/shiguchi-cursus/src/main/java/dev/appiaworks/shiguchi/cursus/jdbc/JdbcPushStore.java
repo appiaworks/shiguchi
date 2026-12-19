@@ -8,6 +8,7 @@ import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.PushStore;
 import dev.appiaworks.shiguchi.cursus.Topic;
 import dev.appiaworks.shiguchi.cursus.TopicPattern;
+import dev.appiaworks.shiguchi.cursus.TrimCadence;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -20,8 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -101,7 +100,7 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
     private final String groupTable;
     private final String connectionTable;
     private final String trimTable;
-    private final ConcurrentHashMap<Topic, AtomicInteger> appendsSinceTrim = new ConcurrentHashMap<>();
+    private final TrimCadence trimCadence = new TrimCadence();
     private final AtomicLong localSequence = new AtomicLong();
     private volatile Disposable sweeper;
     private volatile boolean started;
@@ -112,6 +111,7 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
 
     public JdbcPushStore(DataSource dataSource, PushProperties.Jdbc config, PushProperties.Archive archive) {
         this.jdbc = new JdbcTemplate(dataSource);
+        this.jdbc.setQueryTimeout(JdbcIo.queryTimeoutSeconds(config.getQueryTimeout()));
         this.tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         this.config = config;
         this.dialect = JdbcDialect.resolve(dataSource, config);
@@ -198,9 +198,7 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
                 + " archived_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         return JdbcIo.mono(() -> {
                     Long id = tx.execute(status -> {
-                        jdbc.update("UPDATE " + seqTable + " SET last_id = last_id + 1 WHERE id = 1");
-                        Long next =
-                                jdbc.queryForObject("SELECT last_id FROM " + seqTable + " WHERE id = 1", Long.class);
+                        Long next = nextId();
                         jdbc.update(insert, ps -> {
                             ps.setLong(1, next);
                             ps.setString(2, event.topic().toString());
@@ -224,12 +222,32 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
                 });
     }
 
+    /**
+     * Mints the next id under the row lock of the sequence table, which the surrounding transaction
+     * holds until it commits (that is what makes ids commit in order, which the broker's {@code id > ?}
+     * poll relies on). One statement where the database returns the updated value, so the lock is
+     * held for one round trip fewer; the others bump, then read.
+     */
+    private Long nextId() {
+        switch (dialect) {
+            case POSTGRES:
+                return jdbc.queryForObject(
+                        "UPDATE " + seqTable + " SET last_id = last_id + 1 WHERE id = 1 RETURNING last_id", Long.class);
+            case H2:
+                return jdbc.queryForObject(
+                        "SELECT last_id FROM FINAL TABLE (UPDATE " + seqTable
+                                + " SET last_id = last_id + 1 WHERE id = 1)",
+                        Long.class);
+            default:
+                jdbc.update("UPDATE " + seqTable + " SET last_id = last_id + 1 WHERE id = 1");
+                return jdbc.queryForObject("SELECT last_id FROM " + seqTable + " WHERE id = 1", Long.class);
+        }
+    }
+
     /** Every {@code trim-every} appends to a topic, drop from the history what is older than its newest {@code historySize} rows. */
     private void maybeTrim(Topic topic, int historySize) {
         int every = Math.max(1, config.getTrimEvery());
-        AtomicInteger n = appendsSinceTrim.computeIfAbsent(topic, t -> new AtomicInteger());
-        if (n.incrementAndGet() < every) return;
-        n.set(0);
+        if (!trimCadence.due(topic, every)) return;
         JdbcIo.run(() -> trimNow(topic, historySize))
                 .subscribe(v -> {}, e -> log.warn("Push: JDBC trim of {} failed: {}", topic, e.toString()));
     }

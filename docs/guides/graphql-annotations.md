@@ -131,7 +131,7 @@ string author_id = 2 [(shiguchi.field) = { id: true, resolves_type: "Author" }];
 
 ## Federation
 
-With `shiguchi.graphql.federation.enabled: true` the gateway publishes `_service { sdl }` and resolves `_entities`. A type's key is the field marked `batch_key`, or the key sets of the message option `(shiguchi.type)`:
+With `shiguchi.graphql.federation.enabled: true` the gateway publishes `_service { sdl }` and resolves `_entities`. One `_entities` call may carry at most `shiguchi.graphql.federation.max-representations` representations (default 100, 0 turns the cap off); a larger call fails with a GraphQL error (`TOO_MANY_REPRESENTATIONS`) and loads nothing, because each representation can cost a backend call. A type's key is the field marked `batch_key`, or the key sets of the message option `(shiguchi.type)`:
 
 ```protobuf
 message Book {
@@ -158,10 +158,14 @@ message Book {
 ## Query cost
 
 `shiguchi.graphql.limits.max-complexity`, the per-caller budget and `report-cost` all use one number: the
-cost of the operation. A field costs its `cost` (1 when unset); a list field costs that many
-times its `first` argument, else the enclosing field's `first`, else
-`shiguchi.graphql.limits.default-list-size` (10); the cost of the fields selected under a field
-is added. Put the weight where the work is:
+cost of the operation. A field costs its `cost` (1 when unset) plus the cost of the fields
+selected under it, and a list field's whole cost is multiplied by its expected size: its `first`
+argument, else the `first` of the enclosing field when that is not itself a list (a connection's
+`edges`), else `shiguchi.graphql.limits.default-list-size` (10). Nested lists therefore multiply:
+`a(first: 100) { b(first: 100) { c } }` costs `100 * (1 + 100 * (1 + 1))`, not 300. Raise or lower
+`default-list-size` to match the lists your clients really receive. These limits are all off by
+default; a gateway reachable by untrusted callers should set at least `max-complexity` (or the
+per-caller budget) and `max-depth`. Put the weight where the work is:
 
 ```protobuf
 rpc SearchBooks(SearchRequest) returns (SearchResponse) {

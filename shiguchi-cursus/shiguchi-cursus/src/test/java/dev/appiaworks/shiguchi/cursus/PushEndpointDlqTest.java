@@ -94,7 +94,7 @@ class PushEndpointDlqTest {
             "GIVEN no sources are configured WHEN the sources section is read SHOULD respond 200 with an empty list")
     void given_noSources_when_sourcesRead_should_respondOkWithEmptyList() {
         WebEndpointResponse<Object> response =
-                endpoint.section("sources", null, null, null, null, null, null, null, null, null, null, null);
+                endpoint.section("sources", null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(body(response)).containsEntry("sources", List.of());
@@ -103,7 +103,7 @@ class PushEndpointDlqTest {
     @Test
     @DisplayName("GIVEN a dead-lettered entry WHEN fetched by id SHOULD respond 200 with that entry")
     void given_entry_when_fetchedById_should_respondOkWithEntry() {
-        WebEndpointResponse<Object> response = endpoint.item("dlq", withTopic.id(), null);
+        WebEndpointResponse<Object> response = endpoint.item("dlq", withTopic.id(), null, null);
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(body(response)).containsEntry("id", withTopic.id());
@@ -114,7 +114,7 @@ class PushEndpointDlqTest {
             "GIVEN a dead-lettered entry WHEN deleted SHOULD respond 200, and fetching it afterwards SHOULD respond 404")
     void given_entry_when_deleted_should_respondOkThenNotFound() {
         WebEndpointResponse<Object> deleted = endpoint.delete("dlq", withTopic.id(), null, alice);
-        WebEndpointResponse<Object> fetched = endpoint.item("dlq", withTopic.id(), null);
+        WebEndpointResponse<Object> fetched = endpoint.item("dlq", withTopic.id(), null, null);
 
         assertThat(deleted.getStatus()).isEqualTo(200);
         assertThat(fetched.getStatus()).isEqualTo(404);
@@ -129,7 +129,7 @@ class PushEndpointDlqTest {
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(body(response)).containsKey("eventId").containsEntry("topic", "orders:1");
-        assertThat(endpoint.item("dlq", withTopic.id(), null).getStatus()).isEqualTo(404);
+        assertThat(endpoint.item("dlq", withTopic.id(), null, null).getStatus()).isEqualTo(404);
     }
 
     @Test
@@ -164,7 +164,7 @@ class PushEndpointDlqTest {
     // ---- helpers ----
 
     private WebEndpointResponse<Object> dlqSection(String source) {
-        return endpoint.section("dlq", source, null, null, null, null, null, null, null, null, null, null);
+        return endpoint.section("dlq", source, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     @SuppressWarnings("unchecked")
