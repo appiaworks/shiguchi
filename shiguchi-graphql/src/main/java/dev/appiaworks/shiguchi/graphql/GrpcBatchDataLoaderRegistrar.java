@@ -60,7 +60,7 @@ public class GrpcBatchDataLoaderRegistrar {
     private final Map<String, BatchLoader> loadersByType = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, GroupedOutcome.Loader> groupedLoaders =
             Collections.synchronizedMap(new LinkedHashMap<>());
-    private final Map<String, RouteDefinition> routesByType = new HashMap<>();
+    private volatile Map<String, RouteDefinition> routesByType = Map.of();
     private final Duration timeout;
     private final Map<String, String> ownersByType = new HashMap<>();
     private final Set<String> reportedConflicts = new HashSet<>();
@@ -219,8 +219,7 @@ public class GrpcBatchDataLoaderRegistrar {
             groupedLoaders.clear();
             groupedLoaders.putAll(foundGrouped);
         }
-        routesByType.clear();
-        routesByType.putAll(foundRoutes);
+        routesByType = Map.copyOf(foundRoutes);
         ownersByType.clear();
         ownersByType.putAll(foundOwners);
         reportedConflicts.retainAll(conflictsNow);
@@ -230,6 +229,11 @@ public class GrpcBatchDataLoaderRegistrar {
         if (!foundGrouped.isEmpty()) {
             log.info("Registered {} one-to-many batch loaders: {}", foundGrouped.size(), foundGrouped.keySet());
         }
+    }
+
+    /** The route behind the gRPC loader {@code name} (a type, or {@code Type#by:field}); null when there is none. */
+    RouteDefinition routeOf(String name) {
+        return routesByType.get(name);
     }
 
     /**
