@@ -116,6 +116,70 @@ class ShiguchiFilterTest {
         verify(dispatcher, never()).dispatch(any(), any(), any(), any(), any(), any());
     }
 
+    private static String principalSeenByBackend(String callerHeader, String authenticatedAs) {
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        ServiceDefinition svcDef = new ServiceDefinition();
+        svcDef.setName("inventory");
+        svcDef.setBaseUrl("http://inventory:8080");
+        ServiceEndpointContext ctx = new ServiceEndpointContext(svcDef, null);
+        ctx.addRoute(RouteDefinition.builder("inventory", "getItem", MethodDescriptor.MethodType.UNARY, "")
+                .httpUpstream("http://inventory:8080")
+                .httpBinding("GET", "/items/{sku}")
+                .build());
+        registry.registerContext(ctx);
+        GatewayProperties props = new GatewayProperties();
+        RestConfig rest = new RestConfig();
+        PaginationConfig pagination = new PaginationConfig();
+        pagination.setNextPageTokenHeader("X-Next-Page-Token");
+        pagination.setTotalCountHeader("X-Total-Count");
+        rest.setPagination(pagination);
+        props.setRest(rest);
+        GatewayAuthorizationEnforcer authEnforcer = mock(GatewayAuthorizationEnforcer.class);
+        when(authEnforcer.enforce(any(), any(), any(), any(), any())).thenReturn(Mono.empty());
+        ShiguchiFilter filter = new ShiguchiFilter(
+                registry,
+                new GrpcPathMatcher(),
+                mock(ReactiveGrpcDispatcher.class),
+                mock(GrpcMetadataPopulator.class),
+                authEnforcer,
+                mock(GrpcStatusMapper.class),
+                mock(GrpcResponsePaginationExtractor.class),
+                mock(GatewayErrorRenderer.class),
+                mock(MergeDispatcher.class),
+                mock(GrpcRequestBuilder.class),
+                mock(SerdeSelector.class),
+                props);
+        var request = MockServerHttpRequest.get("/items/42");
+        if (callerHeader != null) request.header("x-principal", callerHeader);
+        ServerWebExchange exchange = MockServerWebExchange.from(request.build());
+        var seen = new java.util.concurrent.atomic.AtomicReference<String>();
+        var chain = (org.springframework.cloud.gateway.filter.GatewayFilterChain) (ex) -> {
+            seen.set(ex.getRequest().getHeaders().getFirst("x-principal"));
+            return Mono.empty();
+        };
+        Mono<Void> run = filter.filter(exchange, chain);
+        if (authenticatedAs != null) {
+            run = run.contextWrite(
+                    org.springframework.security.core.context.ReactiveSecurityContextHolder.withAuthentication(
+                            new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                                    authenticatedAs, "n/a", java.util.List.of())));
+        }
+        run.block();
+        return seen.get();
+    }
+
+    @Test
+    @DisplayName("GIVEN anonymous caller sends x-principal WHEN passthrough route SHOULD replace it with anonymous")
+    void given_anonymousCallerSendsPrincipalHeader_when_passthrough_should_replaceIt() {
+        assertThat(principalSeenByBackend("admin", null)).isEqualTo("anonymous");
+    }
+
+    @Test
+    @DisplayName("GIVEN authenticated caller sends another x-principal WHEN passthrough route SHOULD send own name")
+    void given_authenticatedCallerSendsPrincipalHeader_when_passthrough_should_sendOwnName() {
+        assertThat(principalSeenByBackend("admin", "alice")).isEqualTo("alice");
+    }
+
     @Test
     @DisplayName("GIVEN enforcer denies access WHEN filter called SHOULD respond 403 and not invoke chain")
     void given_enforcerDeniesAccess_when_filter_should_respond403() {

@@ -26,11 +26,17 @@ public class InboundRateLimitConfig {
     /** What identifies a caller; a {@code RateLimitKeyResolver} bean overrides this. */
     private Key key = Key.PRINCIPAL_OR_IP;
     /**
-     * Header whose first value is the client IP when the gateway sits behind a trusted proxy
-     * ({@code X-Forwarded-For}); empty to use the socket peer only. A header a client can set
-     * itself is a key it can forge, so leave it empty when nothing in front strips it.
+     * Header that carries the client IP when the gateway sits behind trusted proxies
+     * ({@code X-Forwarded-For}); empty (default) to use the socket peer only. Read from the right:
+     * see {@link #trustedProxies}. A header a client can set itself is a key it can forge, so set it
+     * only when every request comes through a proxy that appends to it.
      */
-    private String clientIpHeader = "X-Forwarded-For";
+    private String clientIpHeader = "";
+    /**
+     * Proxies in front of the gateway that append to {@link #clientIpHeader}. The client is the
+     * entry this many places from the right, so entries the caller wrote itself are ignored.
+     */
+    private int trustedProxies = 1;
     /**
      * Ant patterns of the paths to limit. Empty (default): every transcoded REST route, every
      * {@code REST_DOWNSTREAM} route and the GraphQL endpoint. Actuator paths are never limited.

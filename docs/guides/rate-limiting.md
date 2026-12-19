@@ -49,10 +49,13 @@ refusal is logged at DEBUG on `dev.appiaworks.shiguchi.ratelimit` with the calle
 | `PRINCIPAL` | the principal only; anonymous requests are not limited at all |
 | `IP` | the client IP only |
 
-The client IP is the first value of `client-ip-header` (`X-Forwarded-For` by default) when
-the request carries it, otherwise the socket peer. **Only trust the header when a proxy you
-control sets it**: a caller who can reach the gateway directly can otherwise pick any bucket
-by sending the header. Set `client-ip-header: ""` to ignore it.
+The client IP is the socket peer by default. Behind a reverse proxy or load balancer that
+appends to `X-Forwarded-For`, set `client-ip-header: X-Forwarded-For` and `trusted-proxies` to
+the number of proxies in front of the gateway (default `1`): the client is the entry that many
+places from the **right**, so entries the caller wrote itself on the left are ignored. Only set
+the header when every request comes through such a proxy: a caller who can reach the gateway
+directly can otherwise pick any bucket by sending it. Before 1.2 the header was on by default
+and its leftmost value was used, which a caller could forge.
 
 To key on anything else (an API key, a tenant claim, a header) define a bean:
 
@@ -157,7 +160,7 @@ shiguchi:
 - `match` and `tag`: a rule needs at least one. With both, both must fit. `*` matches any run of
   characters and `?` one, on the full method name (`acme.Orders/PlaceOrder`).
 - `key`: `principal` (default) is the authenticated caller, falling back to the client IP when
-  anonymous. `ip` is the first value of `client-ip-header`; a request without it shares one
+  anonymous. `ip` is the client entry of `client-ip-header` (counted from the right, see `trusted-proxies`); a request without it shares one
   `ip:unknown` bucket, because a policy does not see the socket peer, so set the header at your
   trusted proxy. `claim:<name>` uses a claim of the caller's JWT (several users of a tenant share
   a bucket) and falls back to the principal, then the IP, when the claim is absent.
@@ -189,7 +192,8 @@ shiguchi:
 | `shiguchi.rate-limit.burst-capacity` | `200` | Bucket size; the largest burst a quiet caller can send |
 | `shiguchi.rate-limit.requested-tokens` | `1` | Tokens one request costs |
 | `shiguchi.rate-limit.key` | `PRINCIPAL_OR_IP` | `PRINCIPAL_OR_IP`, `PRINCIPAL`, `IP` |
-| `shiguchi.rate-limit.client-ip-header` | `X-Forwarded-For` | Header whose first value is the client IP; empty to use the socket peer only |
+| `shiguchi.rate-limit.client-ip-header` | empty | Header that carries the client IP behind a trusted proxy (`X-Forwarded-For`); empty = socket peer only |
+| `shiguchi.rate-limit.trusted-proxies` | `1` | Proxies in front of the gateway that append to that header; the client is the entry this many places from the right |
 | `shiguchi.rate-limit.paths` | `[]` | Ant patterns to limit; empty = every gateway route and the GraphQL endpoint |
 | `shiguchi.rate-limit.exclude-paths` | `[]` | Ant patterns never limited (actuator is always excluded) |
 | `shiguchi.rate-limit.include-headers` | `true` | Send the `X-RateLimit-*` headers |

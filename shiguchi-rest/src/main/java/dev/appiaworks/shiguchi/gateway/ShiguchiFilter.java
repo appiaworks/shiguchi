@@ -307,7 +307,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                             null,
                             exchange.getRequest().getHeaders().asMultiValueMap(),
                             dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
-                    .then(chain.filter(exchange))
+                    .then(Mono.defer(() -> withTrustedPrincipal(exchange).flatMap(chain::filter)))
                     .onErrorResume(AccessDeniedException.class, ex -> writeAccessDeniedResponse(exchange, ex))
                     .onErrorResume(ThrottledException.class, ex -> writeThrottledResponse(exchange, ex));
         }
@@ -320,6 +320,21 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         Mono<Void> handled = handle(exchange, route, ctx, pathVars, queryParams);
         if (!route.isMerge()) handled = forwardResponseHeaders(exchange, route, ctx, handled);
         return withClientDeadline(exchange, handled);
+    }
+
+    /**
+     * The exchange with {@code x-principal} set from the security context, as the gRPC path does:
+     * a value the caller sent is dropped, so a backend that trusts the header cannot be handed
+     * someone else's name. {@code authorization} is forwarded as it came.
+     */
+    private static Mono<ServerWebExchange> withTrustedPrincipal(ServerWebExchange exchange) {
+        return org.springframework.security.core.context.ReactiveSecurityContextHolder.getContext()
+                .map(org.springframework.security.core.context.SecurityContext::getAuthentication)
+                .map(auth -> auth != null ? auth.getName() : "anonymous")
+                .defaultIfEmpty("anonymous")
+                .map(name -> exchange.mutate()
+                        .request(r -> r.headers(h -> h.set("x-principal", name)))
+                        .build());
     }
 
     /**

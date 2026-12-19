@@ -254,6 +254,8 @@ So a backend can validate the same token, or trust `x-principal` when the hop is
 trusts. To forward less, or something else — a service token instead of the caller's, a tenant
 claim as its own key — register a subclass of `GrpcMetadataPopulator` marked `@Primary`.
 
+`REST_DOWNSTREAM` (HTTP passthrough) routes get the same treatment: the gateway sets `x-principal` to the authenticated name (`anonymous` when there is none) and replaces any value the caller sent. Other headers, `authorization` included, are forwarded as they came.
+
 **The token travels in the clear unless the hop is encrypted.** A service definition is
 `insecure: true` by default, which is right for a sidecar on localhost and wrong for anything
 else. When any surface authenticates, the gateway names the plaintext backends at startup:
