@@ -1,6 +1,7 @@
 package dev.appiaworks.shiguchi.graphql;
 
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
+import dev.appiaworks.shiguchi.config.FederationConfig;
 import dev.appiaworks.shiguchi.gateway.GrpcMetadataPopulator;
 import dev.appiaworks.shiguchi.logging.LogThrottle;
 import graphql.GraphQLError;
@@ -42,6 +43,7 @@ public class FederationDataFetcher {
     private final GraphQlSchemaBuilder schemaBuilder;
     private final BatchLoaderPipeline pipeline;
     private final GrpcMetadataPopulator metadataPopulator;
+    private final int maxRepresentations;
 
     public FederationDataFetcher(GraphQlSchemaBuilder schemaBuilder, GrpcBatchDataLoaderRegistrar loaderRegistrar) {
         this(schemaBuilder, loaderRegistrar, null);
@@ -69,9 +71,19 @@ public class FederationDataFetcher {
     /** The entity loads go through the shared pipeline: de-duplicated, cached and split as configured. */
     FederationDataFetcher(
             GraphQlSchemaBuilder schemaBuilder, BatchLoaderPipeline pipeline, GrpcMetadataPopulator metadataPopulator) {
+        this(schemaBuilder, pipeline, metadataPopulator, new FederationConfig().getMaxRepresentations());
+    }
+
+    /** {@code maxRepresentations} caps one {@code _entities} call; 0 or negative means no cap. */
+    public FederationDataFetcher(
+            GraphQlSchemaBuilder schemaBuilder,
+            BatchLoaderPipeline pipeline,
+            GrpcMetadataPopulator metadataPopulator,
+            int maxRepresentations) {
         this.schemaBuilder = schemaBuilder;
         this.pipeline = pipeline;
         this.metadataPopulator = metadataPopulator;
+        this.maxRepresentations = maxRepresentations;
     }
 
     /** Data fetcher for Query._service — returns { sdl: "..." }. */
@@ -85,13 +97,27 @@ public class FederationDataFetcher {
      * Returns the entities, each element corresponding to the input representation at the same
      * index (null when unresolvable). When the loads of a type fail, that type's positions stay
      * null and the result carries one error for the type (the first failure of its batch), so the
-     * entities of the other types still come back.
+     * entities of the other types still come back. A call with more representations than
+     * {@code max-representations} loads nothing and returns a null result with one error.
      */
     public CompletableFuture<DataFetcherResult<List<Object>>> fetchEntities(DataFetchingEnvironment env) {
         List<Map<String, Object>> representations = env.getArgument("representations");
         if (representations == null || representations.isEmpty()) {
             return CompletableFuture.completedFuture(
                     DataFetcherResult.<List<Object>>newResult().data(List.of()).build());
+        }
+
+        if (maxRepresentations > 0 && representations.size() > maxRepresentations) {
+            GraphqlErrorBuilder<?> tooMany = GraphqlErrorBuilder.newError()
+                    .message("_entities accepts at most " + maxRepresentations + " representations per call, got "
+                            + representations.size())
+                    .extensions(Map.of("code", "TOO_MANY_REPRESENTATIONS"));
+            if (env.getExecutionStepInfo() != null)
+                tooMany.path(env.getExecutionStepInfo().getPath());
+            if (env.getField() != null) tooMany.location(env.getField().getSourceLocation());
+            return CompletableFuture.completedFuture(DataFetcherResult.<List<Object>>newResult()
+                    .error(tooMany.build())
+                    .build());
         }
 
         Mono<Metadata> metadata = GraphQlMetadata.build(env.getGraphQlContext(), metadataPopulator)

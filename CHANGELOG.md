@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- GraphQL federation `_entities` accepted any number of representations, each of which can cost a backend call, while the query cost budget counted the field once. A call is now capped by `shiguchi.graphql.federation.max-representations` (default 100, 0 disables) and a larger one fails with a GraphQL error without loading anything. **Upgrade note:** a router that batches more than 100 entities per call must raise the cap.
 - HTTP passthrough (`REST_DOWNSTREAM`) routes now replace `x-principal` with the authenticated caller's name (`anonymous` when there is none), as the gRPC path already did. A backend that trusts the header was handed whatever the caller sent.
 - The rate-limit key could be forged: `shiguchi.rate-limit.client-ip-header` defaulted to `X-Forwarded-For` and the leftmost entry, which the caller writes, was used. It is now empty by default (socket peer), and when set the client is the entry `shiguchi.rate-limit.trusted-proxies` (default 1) places from the right. **Upgrade note:** behind a proxy, set `client-ip-header: X-Forwarded-For` to keep per-client buckets; without it all callers share the proxy's address. Applies to the REST limiter, rules and GraphQL cost budgets.
 

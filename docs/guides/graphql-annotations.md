@@ -131,7 +131,7 @@ string author_id = 2 [(shiguchi.field) = { id: true, resolves_type: "Author" }];
 
 ## Federation
 
-With `shiguchi.graphql.federation.enabled: true` the gateway publishes `_service { sdl }` and resolves `_entities`. A type's key is the field marked `batch_key`, or the key sets of the message option `(shiguchi.type)`:
+With `shiguchi.graphql.federation.enabled: true` the gateway publishes `_service { sdl }` and resolves `_entities`. One `_entities` call may carry at most `shiguchi.graphql.federation.max-representations` representations (default 100, 0 turns the cap off); a larger call fails with a GraphQL error (`TOO_MANY_REPRESENTATIONS`) and loads nothing, because each representation can cost a backend call. A type's key is the field marked `batch_key`, or the key sets of the message option `(shiguchi.type)`:
 
 ```protobuf
 message Book {
