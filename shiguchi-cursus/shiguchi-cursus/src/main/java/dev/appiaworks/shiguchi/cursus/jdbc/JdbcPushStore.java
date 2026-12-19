@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -576,9 +577,10 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
             // New events are staged as unclaimed rows so the cursor can move past them, then handed
             // out by the reclaim below, which skips a key another member holds live.
             long newest = cursor;
-            for (Object[] e : eventsAfter(topic, cursor, 1000, now)) {
-                long id = (Long) e[0];
-                if (insertClaim(group, topic, id, UNCLAIMED, 0L, 0, (String) e[1])) newest = Math.max(newest, id);
+            List<Object[]> staged = eventsAfter(topic, cursor, 1000, now);
+            boolean[] added = insertClaims(group, topic, staged, UNCLAIMED, 0L, 0, true);
+            for (int i = 0; i < added.length; i++) {
+                if (added[i]) newest = Math.max(newest, (Long) staged.get(i)[0]);
             }
             ackNow(session, topic, newest, expiry);
             got.addAll(reclaim(group, topic, member, max, threshold, now, true));
@@ -587,12 +589,13 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
             int room = max - got.size();
             if (room > 0) {
                 long newest = cursor;
-                for (Object[] e : eventsAfter(topic, cursor, room, now)) {
-                    long id = (Long) e[0];
-                    if (insertClaim(group, topic, id, member, now, 1, null)) {
-                        got.add(new long[] {id, 1});
-                        newest = Math.max(newest, id);
-                    }
+                List<Object[]> fresh = eventsAfter(topic, cursor, room, now);
+                boolean[] added = insertClaims(group, topic, fresh, member, now, 1, false);
+                for (int i = 0; i < added.length; i++) {
+                    if (!added[i]) continue;
+                    long id = (Long) fresh.get(i)[0];
+                    got.add(new long[] {id, 1});
+                    newest = Math.max(newest, id);
                 }
                 ackNow(session, topic, newest, expiry);
             }
@@ -610,6 +613,47 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
                 topic.toString(),
                 cursor,
                 now);
+    }
+
+    /**
+     * Inserts one claim row per event in one batch, so a claim of N events costs one round trip, not
+     * N. Each statement skips a row that exists already (another member or instance staged or claimed
+     * it), so the batch reports per event whether this call took it. If a concurrent insert still
+     * collides on the key between the check and the write, the batch is redone row by row.
+     */
+    private boolean[] insertClaims(
+            String group, Topic topic, List<Object[]> events, String member, long at, int deliveries, boolean keyed) {
+        boolean[] out = new boolean[events.size()];
+        if (events.isEmpty()) return out;
+        String sql = "INSERT INTO " + groupTable
+                + " (group_name, topic, event_id, claimed_by, claimed_at, deliveries, msg_key)"
+                + " SELECT ?, ?, ?, ?, ?, ?, ?" + dialect.fromDual() + " WHERE NOT EXISTS (SELECT 1 FROM " + groupTable
+                + " WHERE group_name = ? AND topic = ? AND event_id = ?)";
+        String topicName = topic.toString();
+        try {
+            int[][] counts = jdbc.batchUpdate(sql, events, 500, (ps, e) -> {
+                ps.setString(1, group);
+                ps.setString(2, topicName);
+                ps.setLong(3, (Long) e[0]);
+                ps.setString(4, member);
+                ps.setLong(5, at);
+                ps.setInt(6, deliveries);
+                if (keyed && e[1] != null) ps.setString(7, (String) e[1]);
+                else ps.setNull(7, Types.VARCHAR);
+                ps.setString(8, group);
+                ps.setString(9, topicName);
+                ps.setLong(10, (Long) e[0]);
+            });
+            int i = 0;
+            for (int[] chunk : counts) for (int n : chunk) out[i++] = n > 0;
+            return out;
+        } catch (DataIntegrityViolationException e) {
+            for (int i = 0; i < out.length; i++) {
+                Object[] ev = events.get(i);
+                out[i] = insertClaim(group, topic, (Long) ev[0], member, at, deliveries, keyed ? (String) ev[1] : null);
+            }
+            return out;
+        }
     }
 
     /** False when the row exists already: another member (or instance) staged or claimed that event. */
@@ -671,44 +715,55 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
                     threshold);
         }
         List<long[]> won = new ArrayList<>();
-        for (Candidate c : candidates) {
-            if (won.size() >= max) break;
-            int n = jdbc.update(
-                    "UPDATE " + groupTable + " SET claimed_by = ?, claimed_at = ?, deliveries = deliveries + 1"
-                            + " WHERE group_name = ? AND topic = ? AND event_id = ? AND claimed_at = ?",
-                    member,
-                    now,
-                    group,
-                    topic.toString(),
-                    c.eventId(),
-                    c.claimedAt());
-            if (n == 0) continue;
-            if (keyed && c.key() != null) {
-                Integer rivals = jdbc.queryForObject(
-                        "SELECT count(*) FROM " + groupTable
-                                + " WHERE group_name = ? AND topic = ? AND msg_key = ? AND claimed_by <> ?"
-                                + " AND claimed_at >= ?",
-                        Integer.class,
-                        group,
-                        topic.toString(),
-                        c.key(),
-                        member,
-                        threshold);
-                if (rivals != null && rivals > 0) {
-                    jdbc.update(
-                            "UPDATE " + groupTable + " SET claimed_by = ?, claimed_at = 0, deliveries = deliveries - 1"
-                                    + " WHERE group_name = ? AND topic = ? AND event_id = ? AND claimed_by = ?"
-                                    + " AND claimed_at = ?",
-                            UNCLAIMED,
+        String takeSql = "UPDATE " + groupTable + " SET claimed_by = ?, claimed_at = ?, deliveries = deliveries + 1"
+                + " WHERE group_name = ? AND topic = ? AND event_id = ? AND claimed_at = ?";
+        String topicName = topic.toString();
+        // The updates go out in batches of what is still wanted (one round trip each), not one by one;
+        // a candidate another member took first matches no row and the next batch makes up the shortfall.
+        int next = 0;
+        while (won.size() < max && next < candidates.size()) {
+            List<Candidate> batch = candidates.subList(next, Math.min(candidates.size(), next + max - won.size()));
+            next += batch.size();
+            int[][] counts = jdbc.batchUpdate(takeSql, batch, batch.size(), (ps, c) -> {
+                ps.setString(1, member);
+                ps.setLong(2, now);
+                ps.setString(3, group);
+                ps.setString(4, topicName);
+                ps.setLong(5, c.eventId());
+                ps.setLong(6, c.claimedAt());
+            });
+            int at = 0;
+            for (int n : counts[0]) {
+                Candidate c = batch.get(at++);
+                if (n <= 0) continue;
+                if (keyed && c.key() != null) {
+                    Integer rivals = jdbc.queryForObject(
+                            "SELECT count(*) FROM " + groupTable
+                                    + " WHERE group_name = ? AND topic = ? AND msg_key = ? AND claimed_by <> ?"
+                                    + " AND claimed_at >= ?",
+                            Integer.class,
                             group,
                             topic.toString(),
-                            c.eventId(),
+                            c.key(),
                             member,
-                            now);
-                    continue;
+                            threshold);
+                    if (rivals != null && rivals > 0) {
+                        jdbc.update(
+                                "UPDATE " + groupTable
+                                        + " SET claimed_by = ?, claimed_at = 0, deliveries = deliveries - 1"
+                                        + " WHERE group_name = ? AND topic = ? AND event_id = ? AND claimed_by = ?"
+                                        + " AND claimed_at = ?",
+                                UNCLAIMED,
+                                group,
+                                topic.toString(),
+                                c.eventId(),
+                                member,
+                                now);
+                        continue;
+                    }
                 }
+                won.add(new long[] {c.eventId(), c.deliveries() + 1});
             }
-            won.add(new long[] {c.eventId(), c.deliveries() + 1});
         }
         return won;
     }

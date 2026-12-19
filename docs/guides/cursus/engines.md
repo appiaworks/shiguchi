@@ -151,11 +151,17 @@ R2DBC and JDBC on the classpath), so declare the `DataSource` as a bean of your 
   The statements are in `JdbcPushSchema`, per dialect, for administrators who run them
   themselves (`create-schema: false`); where the database has no `IF NOT EXISTS` the runner
   ignores the "already exists" error instead. Names (topic, key, group, member) are stored in
-  `VARCHAR(255)`.
+  `VARCHAR(255)`. The schema also creates the indexes the trim, the sweep and the group claim
+  read (`_history`, `_tombstoned`, `_group_claimed`, `_group_key`, `_session_expires`,
+  `_connection_expires`, `_trim_updated`, and with the archive on `_archived`). Every statement is
+  idempotent, so an existing install gets the indexes the next time it starts with `create-schema:
+  true`; with `create-schema: false` run the new `CREATE INDEX` statements from `JdbcPushSchema`
+  once (on a large table, with your database's online-index option).
 - **Consumer groups claim by optimistic update**, not `FOR UPDATE SKIP LOCKED` (which is not
   portable). A member reads candidate rows, then takes each with an `UPDATE ... WHERE claimed_at =
   <the value it read>`; the row count says whether it won, so of two members racing for a row
-  exactly one gets it. `ordering: KEY` works the same way and checks, after winning a row, that no
+  exactly one gets it. A claim sends its inserts and updates as JDBC batches, so claiming N events
+  costs a handful of round trips, not N. `ordering: KEY` works the same way and checks, after winning a row, that no
   other member holds a sibling with the same key live; two members racing for siblings both hand
   their claim back and retry on the next claim rather than break the order.
 - **Archive search** is range (topic, id, time), attributes (`LIKE` over the stored JSON text, an
