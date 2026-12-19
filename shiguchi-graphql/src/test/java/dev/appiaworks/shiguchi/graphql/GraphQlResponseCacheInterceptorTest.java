@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -266,6 +267,30 @@ class GraphQlResponseCacheInterceptorTest {
 
         assertThat(executions).hasValue(3);
         assertThat(cacheStatus(after)).isEqualTo("shiguchi; fwd=miss; stored");
+    }
+
+    @Test
+    @DisplayName("GIVEN an entry restored from fewer services WHEN a dropped service is evicted SHOULD keep it")
+    void given_entry_restored_from_fewer_services_when_dropped_service_evicted_should_keep() {
+        GraphQlResponseCache.Plan both = new GraphQlResponseCache.Plan(
+                graphql.language.OperationDefinition.Operation.QUERY,
+                Duration.ofMinutes(1),
+                Set.of("a", "b"),
+                false,
+                false);
+        GraphQlResponseCache.Plan onlyB = new GraphQlResponseCache.Plan(
+                graphql.language.OperationDefinition.Operation.QUERY, Duration.ofMinutes(1), Set.of("b"), false, false);
+        graphql.ExecutionResult result = graphql.ExecutionResultImpl.newExecutionResult()
+                .data(Map.of("x", 1))
+                .build();
+        cache.store(cache.lookup("k", both).block(), result, both);
+        cache.store(cache.lookup("k", onlyB).block(), result, onlyB);
+
+        cache.evictServices(Set.of("a"));
+        assertThat(cache.size()).isEqualTo(1);
+
+        cache.evictServices(Set.of("b"));
+        assertThat(cache.size()).isZero();
     }
 
     @Test

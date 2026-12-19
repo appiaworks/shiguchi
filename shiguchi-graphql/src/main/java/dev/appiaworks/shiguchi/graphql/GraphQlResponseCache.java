@@ -3,6 +3,7 @@ package dev.appiaworks.shiguchi.graphql;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
+import com.github.benmanes.caffeine.cache.RemovalCause;
 import dev.appiaworks.shiguchi.cache.store.Envelope;
 import dev.appiaworks.shiguchi.cache.store.Hashing;
 import dev.appiaworks.shiguchi.cache.store.RemoteCacheStore;
@@ -181,6 +182,9 @@ class GraphQlResponseCache implements SchemaReloadListener {
     private final Clock clock;
     private final BooleanSupplier callerDecisions;
     private final Cache<String, Entry> entries;
+    /** In memory: service to the keys of the entries that came from it, so an eviction reads no other. */
+    private final ConcurrentHashMap<String, Set<String>> byService = new ConcurrentHashMap<>();
+
     private final Cache<String, Map<String, OperationShape>> shapes;
     private final RemoteCacheStore<ExecutionResult> remote;
     private final Supplier<String> fingerprint;
@@ -259,6 +263,8 @@ class GraphQlResponseCache implements SchemaReloadListener {
         int share = maxEntries > 0 ? (int) Math.clamp(maxBytes / maxEntries, 1, Integer.MAX_VALUE) : 1;
         long maxWeight = maxEntries > maxBytes / share ? maxBytes : maxEntries * share;
         return Caffeine.newBuilder()
+                .executor(Runnable::run)
+                .removalListener(this::unindex)
                 .maximumWeight(maxWeight)
                 .weigher((String key, Entry entry) ->
                         (int) Math.clamp(entry.size + ENTRY_OVERHEAD, share, Integer.MAX_VALUE))
@@ -512,9 +518,10 @@ class GraphQlResponseCache implements SchemaReloadListener {
         long size = ResultSize.of(result, maxEntrySize);
         if (size > maxEntrySize) return false;
         if (remote == null) {
-            entries.put(
-                    lookup.storeKey(),
-                    new Entry(result, plan.services(), clock.instant(), ttl, staleWhileRevalidate(), size));
+            Entry entry = new Entry(result, plan.services(), clock.instant(), ttl, staleWhileRevalidate(), size);
+            entries.put(lookup.storeKey(), entry);
+            // after the put: a removal of the value it replaced re-checks the entries and keeps the key
+            index(lookup.storeKey(), entry);
             return true;
         }
         if (lookup.epochs() == null) return false;
@@ -606,12 +613,33 @@ class GraphQlResponseCache implements SchemaReloadListener {
             for (String s : services) remote.bump(SERVICE_EPOCH + s);
             return;
         }
-        entries.asMap().values().removeIf(entry -> {
-            for (String s : entry.services) {
-                if (services.contains(s)) return true;
+        for (String service : services) {
+            Set<String> keys = byService.remove(service);
+            if (keys == null) continue;
+            for (String key : keys) {
+                // an entry since stored from other services only is not this service's to drop
+                entries.asMap().computeIfPresent(key, (k, entry) -> entry.services.contains(service) ? null : entry);
             }
-            return false;
-        });
+        }
+    }
+
+    private void index(String key, Entry entry) {
+        for (String service : entry.services) {
+            byService
+                    .computeIfAbsent(service, s -> ConcurrentHashMap.newKeySet())
+                    .add(key);
+        }
+    }
+
+    /** Removal listener: forgets a gone entry's keys, unless a newer value now holds the key. */
+    private void unindex(String key, Entry gone, RemovalCause cause) {
+        if (gone == null || cause == RemovalCause.REPLACED) return;
+        for (String service : gone.services) {
+            Set<String> keys = byService.get(service);
+            if (keys != null) keys.remove(key);
+        }
+        Entry current = entries.asMap().get(key);
+        if (current != null) index(key, current);
     }
 
     void invalidateAll() {
