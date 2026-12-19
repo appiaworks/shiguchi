@@ -48,43 +48,46 @@ final class ResultSize implements BiConsumer<Object, Object> {
             size += text.length() + 2;
             return;
         }
-        switch (value) {
-            case null -> size += 4;
-            case CharSequence text -> size += text.length() + 2;
-            case Number n -> size += 8;
-            case Boolean b -> size += 4;
-            case Map<?, ?> map -> {
-                size += 2;
-                map.forEach(this);
-            }
+        // instanceof chain, hottest types first: a pattern switch costs a type-switch bootstrap per value
+        if (value instanceof Map<?, ?> map) {
+            size += 2;
+            map.forEach(this);
+        } else if (value instanceof Number) {
+            size += 8;
+        } else if (value instanceof List<?> list && list instanceof RandomAccess) {
             // by index: no iterator
-            case List<?> list
-            when list instanceof RandomAccess -> {
-                size += 2;
-                for (int i = 0, n = list.size(); i < n && size <= limit; i++) {
-                    size++;
-                    add(list.get(i));
-                }
+            size += 2;
+            for (int i = 0, n = list.size(); i < n && size <= limit; i++) {
+                size++;
+                add(list.get(i));
             }
-            case Iterable<?> items -> {
-                size += 2;
-                for (Object item : items) {
-                    size++;
-                    add(item);
-                    if (size > limit) break;
-                }
+        } else if (value == null) {
+            size += 4;
+        } else if (value instanceof CharSequence text) {
+            size += text.length() + 2;
+        } else if (value instanceof Boolean) {
+            size += 4;
+        } else if (value instanceof Iterable<?> items) {
+            size += 2;
+            for (Object item : items) {
+                size++;
+                add(item);
+                if (size > limit) break;
             }
-            case Object[] array -> {
-                size += 2;
-                for (int i = 0; i < array.length && size <= limit; i++) {
-                    size++;
-                    add(array[i]);
-                }
+        } else if (value instanceof Object[] array) {
+            size += 2;
+            for (int i = 0; i < array.length && size <= limit; i++) {
+                size++;
+                add(array[i]);
             }
-            case byte[] bytes -> size += bytes.length * 4L / 3 + 2;
-            case Enum<?> e -> size += e.name().length() + 2;
-            case UUID id -> size += 38;
-            default -> size += UNKNOWN;
+        } else if (value instanceof byte[] bytes) {
+            size += bytes.length * 4L / 3 + 2;
+        } else if (value instanceof Enum<?> e) {
+            size += e.name().length() + 2;
+        } else if (value instanceof UUID) {
+            size += 38;
+        } else {
+            size += UNKNOWN;
         }
     }
 }

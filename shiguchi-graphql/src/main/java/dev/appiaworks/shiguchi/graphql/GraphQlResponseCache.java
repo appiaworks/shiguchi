@@ -262,14 +262,25 @@ class GraphQlResponseCache implements SchemaReloadListener {
                 .maximumWeight(maxWeight)
                 .weigher((String key, Entry entry) ->
                         (int) Math.clamp(entry.size + ENTRY_OVERHEAD, share, Integer.MAX_VALUE))
-                .expireAfter(Expiry.creating((String key, Entry entry) -> {
-                    Duration left = Duration.between(clock.instant(), entry.staleUntil);
-                    return left.isNegative() ? Duration.ZERO : left;
-                }))
-                .ticker(() -> {
-                    Instant now = clock.instant();
-                    return TimeUnit.SECONDS.toNanos(now.getEpochSecond()) + now.getNano();
+                .expireAfter(new Expiry<String, Entry>() {
+                    @Override
+                    public long expireAfterCreate(String key, Entry entry, long currentTime) {
+                        // millisecond clock: no Instant per call on the read path
+                        long leftMillis = entry.staleUntil.toEpochMilli() - clock.millis();
+                        return leftMillis <= 0 ? 0 : TimeUnit.MILLISECONDS.toNanos(leftMillis);
+                    }
+
+                    @Override
+                    public long expireAfterUpdate(String key, Entry entry, long currentTime, long currentDuration) {
+                        return expireAfterCreate(key, entry, currentTime);
+                    }
+
+                    @Override
+                    public long expireAfterRead(String key, Entry entry, long currentTime, long currentDuration) {
+                        return currentDuration;
+                    }
                 })
+                .ticker(() -> TimeUnit.MILLISECONDS.toNanos(clock.millis()))
                 .build();
     }
 
