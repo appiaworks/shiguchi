@@ -111,6 +111,7 @@ public final class JdbcPushStore implements PushStore, PushArchive, Initializing
 
     public JdbcPushStore(DataSource dataSource, PushProperties.Jdbc config, PushProperties.Archive archive) {
         this.jdbc = new JdbcTemplate(dataSource);
+        this.jdbc.setQueryTimeout(JdbcIo.queryTimeoutSeconds(config.getQueryTimeout()));
         this.tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         this.config = config;
         this.dialect = JdbcDialect.resolve(dataSource, config);

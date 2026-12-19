@@ -164,6 +164,11 @@ R2DBC and JDBC on the classpath), so declare the `DataSource` as a bean of your 
   hand; use the Postgres engine when you need word search over a large archive.
 - `trim-every` and `sweep-interval` behave as on Postgres. `poll-interval` is read by the JDBC
   broker only.
+- **Query timeout.** Every statement of the store and the broker carries `query-timeout` (default
+  `60s`, `0` disables), so a stalled database fails the call instead of holding a blocking-pool thread
+  until the driver gives up. The Postgres engine (R2DBC) has no per-statement limit in the driver
+  API: set `statement_timeout` on the connection (for example `options=-c statement_timeout=60000`
+  in the R2DBC URL).
 - **Cost.** On an in-memory H2 (JDK 25, loopback, 50 ms poll interval) an append through
   `PushPublisher.publish` is about 40 µs, and an HTTP publish reaches an SSE subscriber in about
   51 ms, which is the poll interval: the engine is as fast as it is polled. See

@@ -65,6 +65,7 @@ public final class JdbcPushBroker implements PushBroker, InitializingBean, Dispo
 
     public JdbcPushBroker(DataSource dataSource, PushProperties.Jdbc config, MeterRegistry metrics) {
         this.jdbc = new JdbcTemplate(dataSource);
+        this.jdbc.setQueryTimeout(JdbcIo.queryTimeoutSeconds(config.getQueryTimeout()));
         this.table = JdbcPushSchema.table(config.getTable());
         this.dialect = JdbcDialect.resolve(dataSource, config);
         Duration every = config.getPollInterval();
