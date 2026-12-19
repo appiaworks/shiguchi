@@ -7,6 +7,7 @@ import dev.appiaworks.shiguchi.cursus.PushProperties;
 import dev.appiaworks.shiguchi.cursus.PushStore;
 import dev.appiaworks.shiguchi.cursus.Topic;
 import dev.appiaworks.shiguchi.cursus.TopicPattern;
+import dev.appiaworks.shiguchi.cursus.TrimCadence;
 import io.r2dbc.spi.Readable;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -17,8 +18,6 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -109,7 +108,7 @@ public final class PostgresPushStore implements PushStore, PushArchive, Initiali
     private final String sweepConnections;
     private final String trimmedThrough;
     private final String sweepTrimmed;
-    private final ConcurrentHashMap<Topic, AtomicInteger> appendsSinceTrim = new ConcurrentHashMap<>();
+    private final TrimCadence trimCadence = new TrimCadence();
     private final AtomicLong localSequence = new AtomicLong();
     private volatile Disposable sweeper;
     private volatile boolean started;
@@ -303,9 +302,7 @@ public final class PostgresPushStore implements PushStore, PushArchive, Initiali
     /** Every {@code trim-every} appends to a topic, drop from the history what is older than its newest {@code historySize} rows. */
     private void maybeTrim(Topic topic, int historySize) {
         int every = Math.max(1, config.getTrimEvery());
-        AtomicInteger n = appendsSinceTrim.computeIfAbsent(topic, t -> new AtomicInteger());
-        if (n.incrementAndGet() < every) return;
-        n.set(0);
+        if (!trimCadence.due(topic, every)) return;
         db.sql(trim)
                 .bind("$1", topic.toString())
                 .bind("$2", (long) Math.max(0, historySize - 1))
