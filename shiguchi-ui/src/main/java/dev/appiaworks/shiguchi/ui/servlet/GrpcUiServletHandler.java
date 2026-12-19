@@ -137,11 +137,12 @@ public class GrpcUiServletHandler {
                 .map(tok -> ServerResponse.ok()
                         .contentType(MediaType.APPLICATION_JSON)
                         .body(tok))
-                .onErrorResume(
-                        Exception.class,
-                        ex -> Mono.just(ServerResponse.badRequest()
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .body(Collections.singletonMap("error", String.valueOf(ex.getMessage())))))
+                .onErrorResume(Exception.class, ex -> {
+                    log.warn("Client credentials exchange failed for scheme {}", schemeId, ex);
+                    return Mono.just(ServerResponse.badRequest()
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(Collections.singletonMap("error", GrpcUiService.TOKEN_ERROR_MESSAGE)));
+                })
                 .toFuture();
         return ServerResponse.async(response);
     }

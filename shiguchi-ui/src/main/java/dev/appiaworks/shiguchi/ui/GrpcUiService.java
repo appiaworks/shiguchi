@@ -51,6 +51,9 @@ import tools.jackson.databind.node.ObjectNode;
 @ConditionalOnProperty(prefix = "shiguchi.ui", name = "enabled", havingValue = "true")
 public class GrpcUiService {
 
+    /** What the console sees when a token exchange fails; the details are logged, not returned. */
+    public static final String TOKEN_ERROR_MESSAGE = "Token request failed; see the gateway log for details";
+
     private static final Logger log = LoggerFactory.getLogger(GrpcUiService.class);
 
     // Jackson 3 sorts properties alphabetically and rejects trailing tokens by default; Jackson 2 did
