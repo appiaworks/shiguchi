@@ -168,15 +168,15 @@ class PushExportHandlerTest {
     }
 
     @Test
-    @DisplayName("GIVEN no admin role configured WHEN any authenticated caller exports SHOULD respond 200")
-    void given_no_admin_role_configured_when_any_authenticated_caller_exports_should_respond_ok() {
+    @DisplayName("GIVEN no admin role configured WHEN any authenticated caller exports SHOULD respond 403")
+    void given_no_admin_role_configured_when_any_authenticated_caller_exports_should_respond_forbidden() {
         props.getAdmin().setRole(null);
 
         ServerResponse response = handler(report)
                 .export(request(caller("read"), "topic", "orders:*"))
                 .block();
 
-        assertThat(response.statusCode().value()).isEqualTo(200);
+        assertThat(response.statusCode().value()).isEqualTo(403);
     }
 
     private void publish(String topic) {

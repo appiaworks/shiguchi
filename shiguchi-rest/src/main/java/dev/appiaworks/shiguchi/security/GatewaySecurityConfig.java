@@ -170,6 +170,9 @@ public class GatewaySecurityConfig implements org.springframework.context.Enviro
         String refreshPattern = actuatorPath(environment, actuatorBasePath, "gateway-refresh");
         String trafficPath = actuatorPath(environment, actuatorBasePath, "gateway-traffic");
         String[] trafficPaths = {trafficPath, trafficPath + "/**"};
+        // The response cache's endpoint: reads are stats, the DELETEs flush it and push load onto the upstreams.
+        String cachePath = actuatorPath(environment, actuatorBasePath, "gateway-cache");
+        String[] cachePaths = {cachePath, cachePath + "/**"};
         // The push surface's admin endpoint: reads like any actuator read, writes like gateway-traffic's.
         String pushAdminPath = actuatorPath(environment, actuatorBasePath, "gateway-push");
         String[] pushAdminPaths = {pushAdminPath, pushAdminPath + "/**"};
@@ -188,6 +191,7 @@ public class GatewaySecurityConfig implements org.springframework.context.Enviro
             // enters it. CORS and gRPC-Web paths stay in, since their handling lives in the chain.
             java.util.List<String> chainPaths = new java.util.ArrayList<>(java.util.List.of(refreshPattern));
             java.util.Collections.addAll(chainPaths, trafficPaths);
+            java.util.Collections.addAll(chainPaths, cachePaths);
             java.util.Collections.addAll(chainPaths, uiPaths);
             java.util.Collections.addAll(chainPaths, graphqlPaths);
             java.util.Collections.addAll(chainPaths, openapiPaths);
@@ -226,6 +230,8 @@ public class GatewaySecurityConfig implements org.springframework.context.Enviro
             authz.pathMatchers(org.springframework.http.HttpMethod.POST, trafficPaths)
                     .authenticated();
             authz.pathMatchers(org.springframework.http.HttpMethod.DELETE, trafficPaths)
+                    .authenticated();
+            authz.pathMatchers(org.springframework.http.HttpMethod.DELETE, cachePaths)
                     .authenticated();
             if (pushOn) {
                 authz.pathMatchers(org.springframework.http.HttpMethod.POST, pushAdminPaths)

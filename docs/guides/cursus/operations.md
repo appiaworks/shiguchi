@@ -64,7 +64,7 @@ shiguchi:
 | `GET .../jobs`, `GET .../jobs/{id}`, `DELETE .../jobs/{id}` | the bulk republish jobs on this instance: state, matched, published, failed; cancel one |
 | `DELETE .../messages/{id}?topic=` | tombstone: the payload becomes `null`, attributes and time stay, history skips it, a republish of it is refused (409) |
 | `GET .../messages/{id}/deliveries?topic=&limit=` | what happened to one event: `delivered` and `dropped` counts, and for a namespace with `delivery-log: true` the per-connection `log` (connection id, principal, transport, time, outcome) from the store, cluster-wide (`scope: cluster`); otherwise the counts of this instance's recent events only (`scope: instance`) |
-| `GET <cursus.path>/export?topic=&from=&to=&after=&before=&attr=&type=&q=&limit=` | the archive query as NDJSON, one event per line as the message views render it, `Content-Disposition: attachment`; `limit` default 10 000, at most 100 000. On the push path, not the actuator (whose layer collects a stream into one body); the same gate as the writes: an authenticated caller with `admin.role` when set; recorded in the audit log |
+| `GET <cursus.path>/export?topic=&from=&to=&after=&before=&attr=&type=&q=&limit=` | the archive query as NDJSON, one event per line as the message views render it, `Content-Disposition: attachment`; `limit` default 10 000, at most 100 000. On the push path, not the actuator (whose layer collects a stream into one body); needs an authenticated caller holding `admin.role`; with no role set it answers `403`, because it dumps the archive across every namespace; recorded in the audit log |
 | `GET .../audit?limit=` | the last writes made through the endpoint on this instance: principal, action, arguments, result |
 | `GET .../groups?q=<prefix>&limit=`, `DELETE .../groups/{group}` | consumer groups per topic: pending claims, members, position; forget one |
 | `POST .../groups/{group}/seek`, `POST .../sessions/{session}/seek` `{"topic", "to"}` | move a group's position or a session's cursor to an id, `first` or `head` (404 for an unknown group or session); audited |
@@ -74,9 +74,11 @@ shiguchi:
 | `POST .../dlq/{id}/retry` `{"topic"?}` | publishes the record again, to its intended topic or the one given (needed when mapping failed), stamped `retried_by` and `dlq_id`; the entry leaves the queue once published |
 | `DELETE .../dlq/{id}` | drops the entry |
 
-Reads follow the actuator's own exposure and the gateway's security mode. Writes need an
-authenticated caller (the gateway's chain gates them like `gateway-traffic`'s) and, when
-`admin.role` is set, that role (`PUSH_ADMIN`, `ROLE_PUSH_ADMIN` or `SCOPE_PUSH_ADMIN` all
+Reads of namespaces, topics, sources and the overview follow the actuator's own exposure and the
+gateway's security mode. Writes need an authenticated caller (the gateway's chain gates them like
+`gateway-traffic`'s) and, when `admin.role` is set, that role; so do the reads that return user
+data (messages, connections, jobs, audit, DLQ, sessions, groups, deliveries), which answer `403`
+to a caller without it. The export needs the role outright (`PUSH_ADMIN`, `ROLE_PUSH_ADMIN` or `SCOPE_PUSH_ADMIN` all
 count). The view is per instance: with the Redis engine every instance delivers every event, but
 each one reports only its own connections.
 

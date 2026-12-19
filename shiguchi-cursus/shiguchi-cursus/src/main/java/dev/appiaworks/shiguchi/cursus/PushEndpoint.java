@@ -43,8 +43,9 @@ import org.springframework.lang.Nullable;
  * with {@code {"topic", "to"}} ({@code to}: an id, {@code first} or {@code head}) move a group's
  * position or a session's cursor. Exposed only when {@code management.endpoints.web.exposure.include} names
  * {@code gateway-push}. The writes need an authenticated caller (the gateway's security chain
- * gates them) and, when {@code shiguchi.cursus.admin.role} is set, that role; every write is
- * recorded in the audit log.
+ * gates them) and, when {@code shiguchi.cursus.admin.role} is set, that role; so do the reads
+ * that return user data (messages, connections, jobs, audit, DLQ, sessions, groups, deliveries),
+ * which the same role guards as the export. Every write is recorded in the audit log.
  */
 @Endpoint(id = "gatewayPush")
 public class PushEndpoint {
@@ -52,6 +53,9 @@ public class PushEndpoint {
     private static final Duration BLOCK = Duration.ofSeconds(30);
     /** A send may wait up to its own timeout (at most a minute) for an acknowledgement. */
     private static final Duration SEND_BLOCK = Duration.ofSeconds(70);
+
+    /** Reads of configuration, not of user data: open to any caller the actuator layer admits. */
+    private static final java.util.Set<String> OPEN_SECTIONS = java.util.Set.of("namespaces", "topics", "sources");
 
     private static final int DEFAULT_LIMIT = 100;
     private static final int MAX_LIMIT = 1000;
@@ -82,7 +86,12 @@ public class PushEndpoint {
             @Nullable String before,
             @Nullable String attr,
             @Nullable String type,
-            @Nullable String limit) {
+            @Nullable String limit,
+            SecurityContext ctx) {
+        if (!OPEN_SECTIONS.contains(section)) {
+            WebEndpointResponse<Object> refused = gate(ctx);
+            if (refused != null) return refused;
+        }
         try {
             return switch (section) {
                 case "namespaces" -> new WebEndpointResponse<>(Map.of("namespaces", report.namespaces()));
@@ -110,7 +119,10 @@ public class PushEndpoint {
 
     /** {@code jobs/{id}} and {@code messages/{id}?topic=}. */
     @ReadOperation
-    public WebEndpointResponse<Object> item(@Selector String section, @Selector String id, @Nullable String topic) {
+    public WebEndpointResponse<Object> item(
+            @Selector String section, @Selector String id, @Nullable String topic, SecurityContext ctx) {
+        WebEndpointResponse<Object> refused = gate(ctx);
+        if (refused != null) return refused;
         switch (section) {
             case "jobs" -> {
                 Map<String, Object> job = report.job(id);
@@ -150,7 +162,10 @@ public class PushEndpoint {
             @Selector String id,
             @Selector String action,
             @Nullable String topic,
-            @Nullable String limit) {
+            @Nullable String limit,
+            SecurityContext ctx) {
+        WebEndpointResponse<Object> refused = gate(ctx);
+        if (refused != null) return refused;
         if (!"messages".equals(section) || !"deliveries".equals(action)) {
             return notFound("GET with three segments applies to messages/{id}/deliveries?topic=");
         }
@@ -513,7 +528,12 @@ public class PushEndpoint {
                 404);
     }
 
-    /** The role gate for writes; null when the caller may proceed. */
+    /**
+     * The role gate for the writes and for the reads that return user data (messages, connections
+     * and their principals, jobs, audit, DLQ, sessions, groups, deliveries); null when the caller
+     * may proceed. With {@code admin.role} empty it stays open here, as the gateway's security
+     * chain already requires an authenticated caller for the writes.
+     */
     private WebEndpointResponse<Object> gate(SecurityContext ctx) {
         String role = properties.getAdmin().getRole();
         if (role == null || role.isBlank()) return null;

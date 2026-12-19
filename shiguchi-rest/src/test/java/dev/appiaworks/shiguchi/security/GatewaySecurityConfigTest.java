@@ -274,6 +274,12 @@ class GatewaySecurityConfigTest {
         var trafficExchange = org.springframework.mock.web.server.MockServerWebExchange.from(trafficRequest);
         assertThat(chain.matches(trafficExchange).block()).isTrue();
 
+        var cacheRequest = org.springframework.mock.http.server.reactive.MockServerHttpRequest.delete(
+                        "/actuator/gateway-cache")
+                .build();
+        var cacheExchange = org.springframework.mock.web.server.MockServerWebExchange.from(cacheRequest);
+        assertThat(chain.matches(cacheExchange).block()).isTrue();
+
         var graphqlRequest = org.springframework.mock.http.server.reactive.MockServerHttpRequest.post("/graphql")
                 .build();
         var graphqlExchange = org.springframework.mock.web.server.MockServerWebExchange.from(graphqlRequest);
@@ -330,6 +336,24 @@ class GatewaySecurityConfigTest {
                 org.springframework.mock.http.server.reactive.MockServerHttpRequest.get("/actuator/gateway-push/topics")
                         .build());
         assertThat(chain.matches(adminRead).block()).isTrue();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN the open REST bypass WHEN building the chain SHOULD keep the gateway-cache DELETE paths in the chain")
+    void GIVEN_openRestBypass_WHEN_buildingChain_SHOULD_keepCacheDeletePaths() {
+        GatewayProperties props = new GatewayProperties();
+        props.getSecurity().setOpenRestBypassesChain(true);
+
+        SecurityWebFilterChain chain =
+                new GatewaySecurityConfig().securityFilterChain(http(), props, noJwtDecoder(), "", "", "/actuator");
+
+        for (String path : new String[] {"/actuator/gateway-cache", "/actuator/gateway-cache/orders"}) {
+            var delete = org.springframework.mock.web.server.MockServerWebExchange.from(
+                    org.springframework.mock.http.server.reactive.MockServerHttpRequest.delete(path)
+                            .build());
+            assertThat(chain.matches(delete).block()).as(path).isTrue();
+        }
     }
 
     @Test

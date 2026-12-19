@@ -67,7 +67,8 @@ class PushEndpointDeliveriesTest {
         live.delivered(delivered);
         live.delivered(delivered);
 
-        WebEndpointResponse<Object> response = endpoint.deliveries("messages", "5", "deliveries", "ticker:1", null);
+        WebEndpointResponse<Object> response =
+                endpoint.deliveries("messages", "5", "deliveries", "ticker:1", null, null);
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(body(response))
@@ -80,7 +81,7 @@ class PushEndpointDeliveriesTest {
     @Test
     @DisplayName("GIVEN no topic parameter WHEN deliveries are read SHOULD answer 400 bad request")
     void given_noTopic_when_deliveriesRead_should_return400() {
-        WebEndpointResponse<Object> response = endpoint.deliveries("messages", "5", "deliveries", null, null);
+        WebEndpointResponse<Object> response = endpoint.deliveries("messages", "5", "deliveries", null, null, null);
 
         assertThat(response.getStatus()).isEqualTo(400);
     }
@@ -88,7 +89,7 @@ class PushEndpointDeliveriesTest {
     @Test
     @DisplayName("GIVEN the jobs section instead of messages WHEN deliveries are read SHOULD answer 404 not found")
     void given_jobsSection_when_deliveriesRead_should_return404() {
-        WebEndpointResponse<Object> response = endpoint.deliveries("jobs", "5", "deliveries", "ticker:1", null);
+        WebEndpointResponse<Object> response = endpoint.deliveries("jobs", "5", "deliveries", "ticker:1", null, null);
 
         assertThat(response.getStatus()).isEqualTo(404);
     }
@@ -96,7 +97,7 @@ class PushEndpointDeliveriesTest {
     @Test
     @DisplayName("GIVEN an unknown action instead of deliveries WHEN read SHOULD answer 404 not found")
     void given_unknownAction_when_read_should_return404() {
-        WebEndpointResponse<Object> response = endpoint.deliveries("messages", "5", "foo", "ticker:1", null);
+        WebEndpointResponse<Object> response = endpoint.deliveries("messages", "5", "foo", "ticker:1", null, null);
 
         assertThat(response.getStatus()).isEqualTo(404);
     }
@@ -104,7 +105,8 @@ class PushEndpointDeliveriesTest {
     @Test
     @DisplayName("GIVEN a limit of zero WHEN deliveries are read SHOULD answer 400 bad request")
     void given_zeroLimit_when_deliveriesRead_should_return400() {
-        WebEndpointResponse<Object> response = endpoint.deliveries("messages", "5", "deliveries", "ticker:1", "0");
+        WebEndpointResponse<Object> response =
+                endpoint.deliveries("messages", "5", "deliveries", "ticker:1", "0", null);
 
         assertThat(response.getStatus()).isEqualTo(400);
     }
@@ -112,7 +114,8 @@ class PushEndpointDeliveriesTest {
     @Test
     @DisplayName("GIVEN a topic without a namespace separator WHEN deliveries are read SHOULD answer 400 bad request")
     void given_topicWithoutColon_when_deliveriesRead_should_return400() {
-        WebEndpointResponse<Object> response = endpoint.deliveries("messages", "5", "deliveries", "nocolon", null);
+        WebEndpointResponse<Object> response =
+                endpoint.deliveries("messages", "5", "deliveries", "nocolon", null, null);
 
         assertThat(response.getStatus()).isEqualTo(400);
     }

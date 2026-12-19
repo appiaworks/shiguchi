@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTTP passthrough (`REST_DOWNSTREAM`) routes now replace `x-principal` with the authenticated caller's name (`anonymous` when there is none), as the gRPC path already did. A backend that trusts the header was handed whatever the caller sent.
 - The rate-limit key could be forged: `shiguchi.rate-limit.client-ip-header` defaulted to `X-Forwarded-For` and the leftmost entry, which the caller writes, was used. It is now empty by default (socket peer), and when set the client is the entry `shiguchi.rate-limit.trusted-proxies` (default 1) places from the right. **Upgrade note:** behind a proxy, set `client-ip-header: X-Forwarded-For` to keep per-client buckets; without it all callers share the proxy's address. Applies to the REST limiter, rules and GraphQL cost budgets.
 
+- The push NDJSON export (`GET <cursus.path>/export`) was open to any authenticated user when `shiguchi.cursus.admin.role` was empty, and it dumps the archive across all namespaces. It now answers `403` until the role is set. With a role set, the `gateway-push` reads that return user data (messages, connections, jobs, audit, DLQ, sessions, groups, deliveries) need it too, as the writes and the export already did. **Upgrade note:** set `shiguchi.cursus.admin.role` to keep using the export.
+- `DELETE` on the `gateway-cache` actuator endpoint (flush or evict the response cache) now always needs an authenticated caller, like `gateway-traffic`, instead of following the security mode.
+
 ### Changed
 
 - Refusing a request for its size, media type or gRPC-Web framing no longer fills an exception stack trace.
