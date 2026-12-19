@@ -8,6 +8,9 @@ image:
   repository: ghcr.io/appiaworks/shiguchi/sample-full
   pullPolicy: IfNotPresent
   tag: ""  # defaults to v<Chart.appVersion>
+  # Pin the image by content: when set, the image is <repository>@<digest> and the tag is ignored
+  # (e.g. sha256:abc...).
+  digest: ""
 
 imagePullSecrets: []
 nameOverride: ""
@@ -25,6 +28,18 @@ podSecurityContext:
   runAsNonRoot: true
   runAsUser: 1000
   fsGroup: 1000
+  # Required by the Pod Security "restricted" profile.
+  seccompProfile:
+    type: RuntimeDefault
+
+# Mount the ServiceAccount token into the pod. The gateway does not call the Kubernetes API, so it
+# is off. Set true only for Spring Cloud Kubernetes discovery, and grant the ServiceAccount the
+# RBAC it needs (the chart creates none).
+automountServiceAccountToken: false
+
+# Size limit of the /tmp emptyDir (the root filesystem is read-only), so a runaway writer cannot
+# fill the node's ephemeral storage. Set "" for no limit.
+tmpSizeLimit: 128Mi
 
 securityContext:
   allowPrivilegeEscalation: false
@@ -79,10 +94,11 @@ jvm:
   # Heap as a share of the container memory limit. The rest holds Netty's direct buffers,
   # metaspace, the code cache and thread stacks; 75%+ risks an off-heap OOMKill at 512Mi.
   maxRamPercentage: 65
-  # Cap on direct (off-heap) buffers, e.g. 96m. Empty leaves the JVM's limit, which equals the
-  # maximum heap, so heap plus buffers can exceed the memory limit and get the pod OOMKilled.
-  # Too low a cap fails requests with OutOfDirectMemoryError: load-test before setting it.
-  maxDirectMemorySize: ""
+  # Cap on direct (off-heap) buffers. Empty leaves the JVM's limit, which equals the maximum
+  # heap, so heap plus buffers can exceed the memory limit and get the pod OOMKilled. 96m fits
+  # the 512Mi default; raise it with resources.limits.memory. Too low a cap fails requests with
+  # OutOfDirectMemoryError: watch jvm_buffer_memory_used_bytes{id="direct"}.
+  maxDirectMemorySize: 96m
   # CPUs the JVM assumes. Below 2 it picks SerialGC and sizes Netty's event loops and the
   # common pool for one core. Set it to the CPU limit rounded up (minimum 2).
   activeProcessorCount: 2

@@ -68,9 +68,9 @@ the JVM falls back to its own ergonomics for that setting.
 {{- $opts := list -}}
 {{- with $jvm.gc }}{{ $opts = append $opts (printf "-XX:+Use%sGC" .) }}{{ end -}}
 {{- with $jvm.maxRamPercentage }}{{ $opts = append $opts (printf "-XX:MaxRAMPercentage=%v" .) }}{{ end -}}
-{{- with $jvm.maxDirectMemorySize }}{{ $opts = append $opts (printf "-XX:MaxDirectMemorySize=%v" .) }}{{ end -}}
 {{- with $jvm.activeProcessorCount }}{{ $opts = append $opts (printf "-XX:ActiveProcessorCount=%v" .) }}{{ end -}}
 {{- with $jvm.options }}{{ $opts = append $opts . }}{{ end -}}
+{{- with $jvm.maxDirectMemorySize }}{{ $opts = append $opts (printf "-XX:MaxDirectMemorySize=%v" .) }}{{ end -}}
 {{- with $jvm.extraOptions }}{{ $opts = append $opts . }}{{ end -}}
 {{- join " " $opts -}}
 {{- end }}

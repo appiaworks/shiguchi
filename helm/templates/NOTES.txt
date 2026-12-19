@@ -18,3 +18,10 @@
 {{- end }}
 
 2. Configure your downstream gRPC services in values.yaml under applicationConfig.shiguchi.services[].
+
+{{- if and .Values.ingress.enabled (eq (toString .Values.applicationConfig.shiguchi.security.mode) "PERMIT_ALL") }}
+
+WARNING: the ingress is enabled and shiguchi.security.mode is PERMIT_ALL, so every route is
+open to anyone who can reach it. Set applicationConfig.shiguchi.security.mode to AUTHENTICATED
+and configure an OAuth2 JWT issuer, or restrict the ingress. See docs/guides/security.md.
+{{- end }}

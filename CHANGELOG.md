@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Helm: `jvm.maxDirectMemorySize` sets `-XX:MaxDirectMemorySize`. Empty by default.
+- Helm: `jvm.maxDirectMemorySize` sets `-XX:MaxDirectMemorySize`, `96m` by default. **Upgrade note:** raise it together with `resources.limits.memory`; `""` restores the old behaviour.
+- Helm: `image.digest` pins the image by content, `tmpSizeLimit` (`128Mi`) limits the `/tmp` emptyDir, and NOTES.txt warns when the ingress is enabled with `security.mode: PERMIT_ALL`.
 - Access log settings, all off by default: `shiguchi.access-log.redact-query-params` masks the named query parameters, `structured-fields` attaches the fields as SLF4J key-values so structured log formats write them one by one, and `connection-details` adds `peerAddress` (when the remote IP came from `X-Forwarded-For`) and `aborted`. The observability guide now covers structured and asynchronous log output.
 
 ### Security
+
+- The `sample-full` image now runs as `1000:1000` instead of root, its base image is pinned by digest, and `JAVA_TOOL_OPTIONS` carries `-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError`. **Upgrade note:** a volume mounted into the container outside Kubernetes must be readable by uid 1000.
+- Helm: the pod sets `seccompProfile: RuntimeDefault` and `automountServiceAccountToken: false` (value of the same name). **Upgrade note:** set it `true` for Spring Cloud Kubernetes discovery.
 
 - HTTP passthrough (`REST_DOWNSTREAM`) routes now replace `x-principal` with the authenticated caller's name (`anonymous` when there is none), as the gRPC path already did. A backend that trusts the header was handed whatever the caller sent.
 - The rate-limit key could be forged: `shiguchi.rate-limit.client-ip-header` defaulted to `X-Forwarded-For` and the leftmost entry, which the caller writes, was used. It is now empty by default (socket peer), and when set the client is the entry `shiguchi.rate-limit.trusted-proxies` (default 1) places from the right. **Upgrade note:** behind a proxy, set `client-ip-header: X-Forwarded-For` to keep per-client buckets; without it all callers share the proxy's address. Applies to the REST limiter, rules and GraphQL cost budgets.
