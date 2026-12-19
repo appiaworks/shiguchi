@@ -19,9 +19,9 @@ public class LimitsConfig {
     /**
      * Maximum cost of one operation. Every selected field costs its {@code cost} proto option
      * ({@code (shiguchi.graphql).cost} on a root or resolver field, {@code (shiguchi.field).cost}
-     * on a message field; 1 when unset), a list field multiplied by its {@code first} argument or
-     * {@link #defaultListSize}, plus the cost of the fields selected under it. {@code 0} =
-     * unlimited.
+     * on a message field; 1 when unset) plus the cost of the fields selected under it, and a list
+     * field's whole cost is multiplied by its {@code first} argument or {@link #defaultListSize},
+     * so nested lists multiply. {@code 0} = unlimited (the default: the guards are opt-in).
      */
     private int maxComplexity = 0;
     /**
@@ -32,8 +32,8 @@ public class LimitsConfig {
      */
     private int maxStreamItems = 0;
     /**
-     * Multiplier for a list field whose query sends no {@code first} argument, when computing the
-     * cost of an operation.
+     * Expected size of a list field whose query sends no {@code first} argument, when computing the
+     * cost of an operation: the field's cost, children included, is multiplied by it.
      */
     private int defaultListSize = 10;
     /** Put the operation's computed cost in the response's {@code extensions.cost}. */
