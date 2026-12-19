@@ -283,4 +283,25 @@ class JdbcPushBrokerTest {
         failing.set(true);
         return publish(a, "{\"during\":\"outage\"}");
     }
+
+    @Test
+    @DisplayName(
+            "GIVEN rows of a topic nobody here subscribed to WHEN the poller reads THEN their payload columns are never decoded")
+    void given_rows_of_an_unsubscribed_topic_when_polled_should_not_read_their_payload() throws Exception {
+        JdbcPushBroker a = broker(dataSource, null);
+        List<PushEvent> seen = listen(a);
+        Topic other = Topic.parse("invoices:9");
+        PushEvent foreign = store.append(
+                        new PushEvent(other, null, "{}".getBytes(), null, null, Instant.now()), 100, Duration.ZERO)
+                .block(Duration.ofSeconds(10));
+        // A payload the decoder cannot parse: reading it would fail the round and starve the subscriber.
+        new JdbcTemplate(dataSource)
+                .update("UPDATE " + TABLE + " SET attributes = 'not json' WHERE id = ?", Long.parseLong(foreign.id()));
+
+        PushEvent mine = publish(a, "{\"n\":1}");
+
+        assertThat(await(() -> seen.size() == 1, 5000)).isTrue();
+        assertThat(seen.get(0).id()).isEqualTo(mine.id());
+        assertThat(a.position()).isGreaterThanOrEqualTo(Long.parseLong(mine.id()));
+    }
 }
