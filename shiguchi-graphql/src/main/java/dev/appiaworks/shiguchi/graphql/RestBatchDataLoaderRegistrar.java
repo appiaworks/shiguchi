@@ -51,7 +51,7 @@ public class RestBatchDataLoaderRegistrar {
             .build();
 
     /** What a scan built, kept so an unchanged entry keeps its loader. */
-    private record Built<L>(String baseUrl, RestBatchLoaderConfig config, int maxChildren, L loader) {}
+    private record Built<L>(String service, String baseUrl, RestBatchLoaderConfig config, int maxChildren, L loader) {}
 
     private volatile Map<String, Built<OpenApiBatchLoader>> byId = Map.of();
     private volatile Map<String, Built<GroupedBatchLoader>> grouped = Map.of();
@@ -109,6 +109,7 @@ public class RestBatchDataLoaderRegistrar {
                 Built<?> previous = many ? grouped.get(name) : byId.get(name);
                 int cap = many ? maxChildren : 0;
                 if (previous != null
+                        && previous.service().equals(svcDef.getName())
                         && previous.baseUrl().equals(baseUrl)
                         && previous.maxChildren() == cap
                         && previous.config().equals(cfg)) {
@@ -123,9 +124,15 @@ public class RestBatchDataLoaderRegistrar {
                 if (many) {
                     String groupBy = cfg.getGroupBy().trim();
                     nextGrouped.put(
-                            name, new Built<>(baseUrl, snapshot, cap, new GroupedBatchLoader(flat, groupBy, cap)));
+                            name,
+                            new Built<>(
+                                    svcDef.getName(),
+                                    baseUrl,
+                                    snapshot,
+                                    cap,
+                                    new GroupedBatchLoader(flat, groupBy, cap)));
                 } else {
-                    nextById.put(name, new Built<>(baseUrl, snapshot, 0, flat));
+                    nextById.put(name, new Built<>(svcDef.getName(), baseUrl, snapshot, 0, flat));
                 }
                 log.debug(
                         "[RestBatchLoaderRegistrar] Registered REST {} loader: name={} baseUrl={} endpoint={}",
@@ -204,6 +211,15 @@ public class RestBatchDataLoaderRegistrar {
         out.setMaxConcurrency(c.getMaxConcurrency());
         out.setGroupBy(c.getGroupBy());
         return out;
+    }
+
+    /** The service and endpoint path a REST loader (by-id or one-to-many) calls; null when {@code name} is no REST loader. */
+    String[] sourceOf(String name) {
+        Built<?> built = byId.get(name);
+        if (built == null) built = grouped.get(name);
+        return built == null
+                ? null
+                : new String[] {built.service(), built.config().getEndpoint()};
     }
 
     /** The by-id loaders by type: the entity loaders {@code _entities} and the relationships use. */

@@ -193,6 +193,26 @@ takes.
 
 Methods can also carry `tags` (`(shiguchi.method).tags`, or `operation-tags` for `REST_DOWNSTREAM`): free-form labels such as `pii`. They are facts on the route (`RouteDefinition.getTags()`, listed in the routes report) and do nothing unless your `GatewayAuthorizer` or another hook reads them.
 
+### Nested GraphQL loads
+
+A GraphQL relationship (or a federation `_entities` representation) does not call the target's route: a
+DataLoader loads the child from the backend. The gateway authorizes that load for the caller of the request
+against the route that serves the loader, so scopes and `authz` rules cannot be bypassed by reaching a type
+through another field.
+
+- A gRPC loader is checked against the route it comes from; a REST loader against the GET route of its
+  service whose path matches the loader's endpoint (`{x}` segments match anything). A bean loader
+  (`BatchLoaderDefinition`), or a REST endpoint no route describes, has no route and is not checked.
+- A route with no `auth_scopes` and no `authz` rules is not checked.
+- Without rules the check runs once per batch, with the keys as the `keys` argument. With rules it runs per
+  key, and the key is offered as the rule's `id_field` under `id`, `key`, the route's loader ids field and each
+  path variable of the route's HTTP path; a rule whose field is none of these cannot be resolved, which denies.
+- It runs before the cross-request cache, so a cached entity is never served to a caller who may not read it.
+- A denial fails only its keys: an error on that field with a null value, while the other keys of the batch
+  load. `data-loader.on-error: NULL` turns the error into a log line.
+- A load with no caller (an enrichment run by a Kafka or lambda host through `GraphQlEnricher`) runs as the
+  host and is not checked.
+
 ### Policies
 
 A `GatewayPolicy` bean adds a check **after** the authorizer, without replacing it. The scope check

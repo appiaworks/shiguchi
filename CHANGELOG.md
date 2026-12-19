@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- GraphQL relationships and `_entities` loaded a child type straight from its backend, so a caller who could not call the route that serves it (its `auth_scopes`, or its `authz` rules) could still read its data as a child of another field. A load made for a GraphQL request is now authorized per caller against the route that serves the loader (gRPC: the loader's route; REST: the GET route whose path matches the loader's endpoint), before the cross-request cache and the backend. Without `authz` rules the check runs once per batch; with rules it runs per key, and a denial fails only the keys it covers (an error on their field, null value, the other keys load). Routes with no scopes and no rules are unaffected. **Upgrade note:** a relationship to a scoped route now fails for callers without the scope. Loads with no caller (an enrichment run by a Kafka or lambda host) and bean loaders (`BatchLoaderDefinition`) are not checked.
 - The `sample-full` image now runs as `1000:1000` instead of root, its base image is pinned by digest, and `JAVA_TOOL_OPTIONS` carries `-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError`. **Upgrade note:** a volume mounted into the container outside Kubernetes must be readable by uid 1000.
 - Helm: the pod sets `seccompProfile: RuntimeDefault` and `automountServiceAccountToken: false` (value of the same name). **Upgrade note:** set it `true` for Spring Cloud Kubernetes discovery.
 

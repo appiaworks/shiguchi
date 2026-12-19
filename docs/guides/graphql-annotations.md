@@ -311,6 +311,8 @@ only a log warning, as releases before this setting did (quote it: a bare `NULL`
 A failed key is `null` for every relationship shape. In an id list (`repeated string author_ids`) the failed
 entries are dropped from the list, and a list whose every entry failed is `null`, not `[]`.
 
+A relationship to a type whose route has `auth_scopes` or `authz` rules is authorized for the caller like the route itself; a denied key fails as above. See [Nested GraphQL loads](security.md#nested-graphql-loads).
+
 An unset key schedules no load: a missing or empty id, and a string id that is blank (`"  "`), resolve to null
 (an empty list for a one-to-many field) without a backend call, and blank entries of an id list are skipped.
 

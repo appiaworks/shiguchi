@@ -194,8 +194,10 @@ public class GrpcDataLoaderRegistryFactory implements SchemaReloadListener {
             }
             batchLoaderRegistry.<String, Object>forName(typeName).registerMappedBatchLoader((keys, env) -> {
                 GraphQLContext context = env.getContext();
-                return GraphQlMetadata.build(context, metadataPopulator)
-                        .flatMap(metadata -> pipeline.loadOutcome(typeName, keys, metadata))
+                return GraphQlRequestContext.withCaller(
+                                context,
+                                GraphQlMetadata.build(context, metadataPopulator)
+                                        .flatMap(metadata -> pipeline.loadOutcome(typeName, keys, metadata)))
                         .map(outcome -> resolve(typeName, outcome, context));
             });
             log.debug("Registered DataLoader for type: {}", typeName);
@@ -206,8 +208,10 @@ public class GrpcDataLoaderRegistryFactory implements SchemaReloadListener {
             added++;
             batchLoaderRegistry.<String, Object>forName(name).registerMappedBatchLoader((keys, env) -> {
                 GraphQLContext context = env.getContext();
-                return GraphQlMetadata.build(context, metadataPopulator)
-                        .flatMap(metadata -> pipeline.loadGrouped(name, keys, metadata))
+                return GraphQlRequestContext.withCaller(
+                                context,
+                                GraphQlMetadata.build(context, metadataPopulator)
+                                        .flatMap(metadata -> pipeline.loadGrouped(name, keys, metadata)))
                         .map(outcome -> resolve(name, outcome, context));
             });
             log.debug("Registered one-to-many DataLoader: {}", name);
