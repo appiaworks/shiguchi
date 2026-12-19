@@ -183,6 +183,34 @@ class GatewayAccessLogFilterTest {
     }
 
     @Test
+    @DisplayName("GIVEN the access logger below INFO WHEN a routed request finishes SHOULD log nothing")
+    void given_loggerOff_when_routedRequest_should_logNothing() {
+        var original = accessLog.getLevel();
+        accessLog.setLevel(ch.qos.logback.classic.Level.WARN);
+        try {
+            var exchange = exchange(MockServerHttpRequest.get("/v1/x"));
+            filter(AccessLogConfig.Format.JSON)
+                    .filter(exchange, chain(HttpStatus.OK, GatewayAccessLogFilter.ROUTE_ATTR, "a.B/C"))
+                    .block();
+            assertThat(appender.list).isEmpty();
+        } finally {
+            accessLog.setLevel(original);
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN a plain user agent WHEN logged as JSON SHOULD leave it unescaped")
+    void given_plainValue_when_loggedAsJson_should_notAlterIt() {
+        var exchange = exchange(MockServerHttpRequest.get("/v1/x").header("User-Agent", "portal/2.3 (x)"));
+
+        filter(AccessLogConfig.Format.JSON)
+                .filter(exchange, chain(HttpStatus.OK, GatewayAccessLogFilter.ROUTE_ATTR, "a.B/C"))
+                .block();
+
+        assertThat(onlyLine()).contains("\"userAgent\":\"portal/2.3 (x)\"");
+    }
+
+    @Test
     @DisplayName("GIVEN X-Forwarded-For WHEN logged SHOULD use its first hop as the remote IP")
     void given_forwardedFor_when_logged_should_useFirstHop() {
         var exchange = exchange(MockServerHttpRequest.get("/v1/x").header("X-Forwarded-For", "203.0.113.7, 10.0.0.1"));

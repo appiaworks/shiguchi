@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Request-path logging does no work when its level is off: the outbound gRPC logging interceptor no longer wraps calls without DEBUG or TRACE, the access log builds no line when `dev.appiaworks.shiguchi.access` is below INFO, and the gRPC proxy builds its DEBUG caller hint only when DEBUG is on.
+
 ### Added
 
 - Helm: `jvm.maxDirectMemorySize` sets `-XX:MaxDirectMemorySize`, `96m` by default. **Upgrade note:** raise it together with `resources.limits.memory`; `""` restores the old behaviour.

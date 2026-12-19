@@ -36,6 +36,12 @@ public class GrpcLoggingInterceptor implements ClientInterceptor {
     public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
             MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
 
+        // Neither level on: hand back the plain call, with no wrapper, listener or clock read.
+        // Checked per call, so a level raised at runtime applies to the next call.
+        if (!log.isDebugEnabled() && !log.isTraceEnabled()) {
+            return next.newCall(method, callOptions);
+        }
+
         String fullMethod = method.getFullMethodName();
         long startNanos = System.nanoTime();
 

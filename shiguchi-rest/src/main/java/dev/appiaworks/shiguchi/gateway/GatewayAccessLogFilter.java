@@ -92,6 +92,9 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
     }
 
     private void log(ServerWebExchange exchange, long startNanos, boolean cancelled) {
+        // The line is many string builds per request: skip them when the logger is switched off
+        // (logging.level.dev.appiaworks.shiguchi.access=WARN or OFF) so a muted access log costs nothing.
+        if (!accessLog.isInfoEnabled()) return;
         long durationMs = (System.nanoTime() - startNanos) / 1_000_000;
         ServerHttpRequest request = exchange.getRequest();
 
@@ -227,8 +230,17 @@ public class GatewayAccessLogFilter implements WebFilter, Ordered {
         return printable(s.replace("\\", "\\\\").replace("\"", "\\\""));
     }
 
+    private static boolean needsEscaping(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\\' || c < 0x20) return true;
+        }
+        return false;
+    }
+
     /** Minimal JSON string escaping — quotes, backslashes, and control characters. */
     private static String json(String s) {
+        if (!needsEscaping(s)) return s;
         StringBuilder sb = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
