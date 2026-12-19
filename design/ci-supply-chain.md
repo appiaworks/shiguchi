@@ -35,19 +35,15 @@ with an empty signing key. So it needs the owner to do the settings change in th
 workflow PR. Required reviewers would also stop the unattended tag run, so leave them off, or accept an approval click per release.
 
 ### Gradle dependency verification (`gradle/verification-metadata.xml`)
-Not added. It is a per-build file, and this repository has four builds that would each need one:
-the root, `buildSrc`, `samples/` (a standalone build) and the Maven sample. Plugin and toolchain
-resolution (foojay, protobuf, node-gradle) must be covered too. The file has to be regenerated
-(`--write-verification-metadata sha256`, with every task and configuration resolved, including the
-samples against locally published artifacts) on every Renovate dependency bump, and Renovate
-automerges, so without automation each bump would fail CI. The `io.github.appiaworks` artifacts
-published from mavenLocal change on every build and would need trusting by group. Worth doing as its
-own project: generate in CI, trust our group, and let Renovate regenerate the file (its `gradle`
-manager runs `--write-verification-metadata` via a post-upgrade task).
+Added for the root build and `buildSrc` (SHA-256 checksums, signatures off). `samples/` and the Maven
+sample are not covered: they resolve this project's own artifacts from `~/.m2`, which change on every
+build. Platform binaries (protoc, protoc-gen-grpc-java, Node) are added by hand for the platforms the
+generating machine did not download; CONTRIBUTING.md has the regenerate steps. Open: Renovate must
+regenerate the file on its PRs (check the first one after merge), or automerge breaks on every bump.
 
 ### Trivy as a gate on the tag job
-Left non-blocking. The image is already pushed when the scan runs, so failing the job does not stop
-a bad image, it only turns the tag run red (and Trivy's own DB download fails now and then, v0.16.1).
-The action is pinned to a commit SHA that was checked against the upstream tag `v0.36.0`. A real gate
-belongs before the push (scan the built image, push only if clean) or in a scheduled scan of the
-published image; neither exists today.
+The `image` job's final scan step now fails on fixable HIGH or CRITICAL findings (`ignore-unfixed`),
+after the SARIF report is uploaded; accepted findings go in `.trivyignore` with a reason and expiry.
+The image is already pushed when the scan runs, so the gate turns the tag run red rather than
+stopping a bad image, and a Trivy DB download failure turns it red too (re-run the job). A gate
+before the push, or a scheduled scan of the published image, still does not exist.
