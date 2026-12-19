@@ -42,6 +42,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
@@ -70,6 +71,18 @@ class RestCachingSpringEndToEndTest {
     @SpringBootConfiguration
     @EnableAutoConfiguration
     static class TestApp {
+        /** Accepts any bearer token: the cache flush needs an authenticated caller. */
+        @Bean
+        ReactiveJwtDecoder jwtDecoder() {
+            return token ->
+                    reactor.core.publisher.Mono.just(org.springframework.security.oauth2.jwt.Jwt.withTokenValue(token)
+                            .header("alg", "none")
+                            .subject(token)
+                            .issuedAt(java.time.Instant.now())
+                            .expiresAt(java.time.Instant.now().plusSeconds(3600))
+                            .build());
+        }
+
         @Bean
         CacheManager cacheManager() {
             return new ConcurrentMapCacheManager();
@@ -241,7 +254,12 @@ class RestCachingSpringEndToEndTest {
                 .isEqualTo("SPRING")
                 .jsonPath("$.entries")
                 .doesNotExist();
-        client.delete().uri("/actuator/gateway-cache").exchange().expectStatus().isOk();
+        client.delete()
+                .uri("/actuator/gateway-cache")
+                .header(org.springframework.http.HttpHeaders.AUTHORIZATION, "Bearer ops")
+                .exchange()
+                .expectStatus()
+                .isOk();
 
         client.get()
                 .uri("/v1/items/x1")
