@@ -32,14 +32,16 @@ class JdbcPushSchemaTest {
 
     @ParameterizedTest
     @EnumSource(JdbcDialect.class)
-    @DisplayName("GIVEN any dialect WHEN building the statements SHOULD give thirteen, fourteen with the archive index")
-    void given_anyDialect_when_buildingStatements_should_countThirteenOrFourteen(JdbcDialect dialect) {
+    @DisplayName(
+            "GIVEN any dialect WHEN building the statements SHOULD give twenty, twenty-two with the archive indexes")
+    void given_anyDialect_when_buildingStatements_should_countTwentyOrTwentyTwo(JdbcDialect dialect) {
         List<String> plain = JdbcPushSchema.statements(dialect, "push_event");
         List<String> archive = JdbcPushSchema.statements(dialect, "push_event", true);
 
-        assertThat(plain).hasSize(13);
-        assertThat(archive).hasSize(14);
-        assertThat(archive.get(13)).contains("push_event_time ON push_event (event_time)");
+        assertThat(plain).hasSize(20);
+        assertThat(archive).hasSize(22);
+        assertThat(archive.get(20)).contains("push_event_time ON push_event (event_time)");
+        assertThat(archive.get(21)).contains("push_event_archived ON push_event (archived_until)");
     }
 
     @ParameterizedTest
@@ -81,9 +83,21 @@ class JdbcPushSchemaTest {
     @DisplayName(
             "GIVEN the dialects WHEN naming the counter seed SHOULD select from dual only where a FROM is required")
     void given_dialects_when_namingSeed_should_useDualOnlyWhereRequired() {
-        assertThat(JdbcPushSchema.statements(JdbcDialect.ORACLE, "t").get(4)).contains("FROM dual WHERE NOT EXISTS");
-        assertThat(JdbcPushSchema.statements(JdbcDialect.H2, "t").get(4)).doesNotContain("dual");
-        assertThat(JdbcPushSchema.statements(JdbcDialect.SQLSERVER, "t").get(4)).doesNotContain("dual");
+        assertThat(JdbcPushSchema.statements(JdbcDialect.ORACLE, "t").stream()
+                        .filter(x -> x.startsWith("INSERT INTO t_seq"))
+                        .findFirst()
+                        .orElseThrow())
+                .contains("FROM dual WHERE NOT EXISTS");
+        assertThat(JdbcPushSchema.statements(JdbcDialect.H2, "t").stream()
+                        .filter(x -> x.startsWith("INSERT INTO t_seq"))
+                        .findFirst()
+                        .orElseThrow())
+                .doesNotContain("dual");
+        assertThat(JdbcPushSchema.statements(JdbcDialect.SQLSERVER, "t").stream()
+                        .filter(x -> x.startsWith("INSERT INTO t_seq"))
+                        .findFirst()
+                        .orElseThrow())
+                .doesNotContain("dual");
     }
 
     @Test
@@ -122,5 +136,23 @@ class JdbcPushSchemaTest {
                 .isTrue();
         assertThat(JdbcDialect.H2.isAlreadyExists(new SQLException("syntax", "42000", 42000)))
                 .isFalse();
+    }
+
+    @ParameterizedTest
+    @EnumSource(JdbcDialect.class)
+    @DisplayName(
+            "GIVEN any dialect WHEN building the statements SHOULD index what the sweep, trim and claim queries read")
+    void given_anyDialect_when_buildingStatements_should_indexSweepTrimAndClaimColumns(JdbcDialect dialect) {
+        List<String> statements = JdbcPushSchema.statements(dialect, "push_event");
+
+        assertThat(statements)
+                .anyMatch(s -> s.contains("push_event_history ON push_event (topic, in_history, id)"))
+                .anyMatch(s -> s.contains("push_event_tombstoned ON push_event (tombstoned_at)"))
+                .anyMatch(
+                        s -> s.contains("push_event_group_claimed ON push_event_group (group_name, topic, claimed_at)"))
+                .anyMatch(s -> s.contains("push_event_group_key ON push_event_group (group_name, topic, msg_key)"))
+                .anyMatch(s -> s.contains("push_event_session_expires ON push_event_session (expires_at)"))
+                .anyMatch(s -> s.contains("push_event_connection_expires ON push_event_connection (expires_at)"))
+                .anyMatch(s -> s.contains("push_event_trim_updated ON push_event_trim (updated_at)"));
     }
 }
