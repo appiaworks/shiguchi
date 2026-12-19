@@ -52,9 +52,10 @@ public final class RedisPushArchive implements PushArchive {
     private static final int TRIM_BATCH = 100;
 
     /**
-     * KEYS: the archive stream, the topic index. ARGV: the event id, retention ms, now ms, the
-     * topic, then the stream fields. Answers 1 when the id was not above the stream's newest and
-     * the entry went in under a fresh id with the event id in {@code orig-id}.
+     * KEYS: the archive stream only (a script touching a second key is CROSSSLOT on Redis Cluster;
+     * the topic index is updated by separate commands). ARGV: the event id, retention ms, now ms,
+     * the topic (unused), then the stream fields. Answers 1 when the id was not above the stream's
+     * newest and the entry went in under a fresh id with the event id in {@code orig-id}.
      */
     private static final String APPEND = """
             local fallback = 0
@@ -76,27 +77,10 @@ public final class RedisPushArchive implements PushArchive {
               if t ~= nil and t < cutoff then redis.call('XDEL', KEYS[1], e[1]) else break end
             end
             redis.call('PEXPIRE', KEYS[1], ARGV[2])
-            redis.call('ZADD', KEYS[2], ARGV[3], ARGV[4])
-            redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', cutoff)
-            redis.call('PEXPIRE', KEYS[2], ARGV[2])
             return fallback
             """.formatted(TRIM_BATCH);
 
     private static final RedisScript<Long> APPEND_SCRIPT = new DefaultRedisScript<>(APPEND, Long.class);
-
-    /**
-     * KEYS: the archive stream, the tombstone hash, the live history stream. ARGV: the id, the
-     * tombstone value, retention ms. Answers 1 when this call redacted the event.
-     */
-    private static final String TOMBSTONE = """
-            if #redis.call('XRANGE', KEYS[1], ARGV[1], ARGV[1]) == 0 then return 0 end
-            if redis.call('HSETNX', KEYS[2], ARGV[1], ARGV[2]) == 0 then return 0 end
-            redis.call('PEXPIRE', KEYS[2], ARGV[3])
-            redis.call('XDEL', KEYS[3], ARGV[1])
-            return 1
-            """;
-
-    private static final RedisScript<Long> TOMBSTONE_SCRIPT = new DefaultRedisScript<>(TOMBSTONE, Long.class);
 
     private final ReactiveStringRedisTemplate redis;
     private final String archivePrefix;
@@ -133,7 +117,8 @@ public final class RedisPushArchive implements PushArchive {
             args.add(k);
             args.add(v);
         });
-        return redis.execute(APPEND_SCRIPT, List.of(streamKey(event.topic()), topicsKey), args)
+        long now = Long.parseLong(args.get(2));
+        return redis.execute(APPEND_SCRIPT, List.of(streamKey(event.topic())), args)
                 .next()
                 .doOnNext(fallback -> {
                     if (fallback != null && fallback == 1L && fallbackLogged.compareAndSet(false, true)) {
@@ -144,6 +129,16 @@ public final class RedisPushArchive implements PushArchive {
                                 event.id());
                     }
                 })
+                .then(indexTopic(event.topic(), now));
+    }
+
+    /** Records the topic in the index; a separate step from the append so no script spans two slots. */
+    private Mono<Void> indexTopic(Topic topic, long now) {
+        double cutoff = (double) (now - retention.toMillis());
+        return redis.opsForZSet()
+                .add(topicsKey, topic.toString(), now)
+                .then(redis.opsForZSet().removeRangeByScore(topicsKey, Range.closed(Double.NEGATIVE_INFINITY, cutoff)))
+                .then(redis.expire(topicsKey, retention))
                 .then();
     }
 
@@ -198,13 +193,21 @@ public final class RedisPushArchive implements PushArchive {
     public Mono<Boolean> tombstone(Topic topic, String id, String by) {
         if (id == null || !STREAM_ID.matcher(id).matches()) return Mono.just(false);
         String value = System.currentTimeMillis() + "|" + (by == null ? "" : by);
-        return redis.execute(
-                        TOMBSTONE_SCRIPT,
-                        List.of(streamKey(topic), tombKey(topic), liveStreamPrefix + topic),
-                        List.of(id, value, Long.toString(retention.toMillis())))
-                .next()
-                .map(n -> n != null && n == 1L)
-                .defaultIfEmpty(false);
+        // One command per key (no script): the archive stream, the live stream and the tombstone hash
+        // sit in different cluster slots. The live entry goes first and the hash write decides the
+        // answer, so a retry after a failure in between still finishes the redaction.
+        return redis.opsForStream()
+                .range(streamKey(topic), Range.closed(id, id), Limit.limit().count(1))
+                .hasElements()
+                .flatMap(exists -> {
+                    if (!exists) return Mono.just(false);
+                    return redis.opsForStream()
+                            .delete(liveStreamPrefix + topic, id)
+                            .then(redis.opsForHash().putIfAbsent(tombKey(topic), id, value))
+                            .flatMap(first -> first
+                                    ? redis.expire(tombKey(topic), retention).thenReturn(true)
+                                    : Mono.just(false));
+                });
     }
 
     @Override
