@@ -175,7 +175,9 @@ spring:
 | `shiguchi.rate-limit.backend` | `MEMORY` | `MEMORY` (per instance) or `REDIS` (shared across instances, needs `spring-boot-starter-data-redis-reactive`) |
 | `shiguchi.rate-limit.replenish-rate` | `100` | Tokens per second |
 | `shiguchi.rate-limit.burst-capacity` | `200` | Bucket size |
-| `shiguchi.rate-limit.key` | `PRINCIPAL_OR_IP` | Who gets a bucket: `PRINCIPAL_OR_IP`, `PRINCIPAL`, `IP` (first `client-ip-header` hop, else socket peer) |
+| `shiguchi.rate-limit.key` | `PRINCIPAL_OR_IP` | Who gets a bucket: `PRINCIPAL_OR_IP`, `PRINCIPAL`, `IP` (the `client-ip-header` entry, else socket peer) |
+| `shiguchi.rate-limit.client-ip-header` | empty | Header with the client IP behind a trusted proxy (`X-Forwarded-For`); empty = socket peer. A header the client can set is a key it can forge |
+| `shiguchi.rate-limit.trusted-proxies` | `1` | Proxies in front of the gateway that append to `client-ip-header`; the client is the entry this many places from the right |
 | `shiguchi.rate-limit.paths` / `exclude-paths` | `[]` | Ant patterns; empty `paths` = every gateway route and the GraphQL endpoint, actuator never |
 | `shiguchi.rate-limit.redis.key-prefix` / `fail-open` | `shiguchi:rate-limit:` / `true` | Redis key prefix; allow or refuse when Redis is unreachable |
 | `shiguchi.rate-limit.rules-on-backend-error` | `ALLOW` | What a rule does when its limiter errors: `ALLOW` (fail open, logged) or `DENY` (429, `Retry-After: 1`) |

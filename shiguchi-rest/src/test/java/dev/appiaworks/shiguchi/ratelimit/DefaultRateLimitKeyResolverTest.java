@@ -49,23 +49,39 @@ class DefaultRateLimitKeyResolverTest {
     }
 
     @Test
-    @DisplayName("GIVEN IP WHEN X-Forwarded-For is present SHOULD key on its first hop, else on the socket peer")
-    void given_ipKey_when_resolving_should_useForwardedForFirstHop() {
+    @DisplayName(
+            "GIVEN IP and the default config WHEN X-Forwarded-For is present SHOULD ignore it and use the socket peer")
+    void given_defaultConfig_when_forwardedForPresent_should_useSocketPeer() {
         var resolver = new DefaultRateLimitKeyResolver(config(InboundRateLimitConfig.Key.IP));
 
-        assertThat(resolver.resolve(exchange("alice", "203.0.113.7, 10.0.0.1")).block())
-                .isEqualTo("ip:203.0.113.7");
-        assertThat(resolver.resolve(exchange("alice", null)).block()).isEqualTo("ip:192.168.1.9");
+        assertThat(resolver.resolve(exchange("alice", "203.0.113.7")).block()).isEqualTo("ip:192.168.1.9");
     }
 
     @Test
     @DisplayName(
-            "GIVEN client-ip-header is empty WHEN X-Forwarded-For is present SHOULD ignore it and use the socket peer")
-    void given_noClientIpHeader_when_forwardedForPresent_should_useSocketPeer() {
+            "GIVEN client-ip-header is set WHEN the caller prepends a fake entry SHOULD key on the entry the proxy added")
+    void given_clientIpHeader_when_callerForgesLeftmostEntry_should_useProxyAddedEntry() {
         var c = config(InboundRateLimitConfig.Key.IP);
-        c.setClientIpHeader("");
+        c.setClientIpHeader("X-Forwarded-For");
         var resolver = new DefaultRateLimitKeyResolver(c);
 
-        assertThat(resolver.resolve(exchange(null, "203.0.113.7")).block()).isEqualTo("ip:192.168.1.9");
+        assertThat(resolver.resolve(exchange(null, "1.2.3.4, 203.0.113.7")).block())
+                .isEqualTo("ip:203.0.113.7");
+        assertThat(resolver.resolve(exchange(null, "203.0.113.7")).block()).isEqualTo("ip:203.0.113.7");
+        assertThat(resolver.resolve(exchange(null, null)).block()).isEqualTo("ip:192.168.1.9");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN trusted-proxies is 2 WHEN X-Forwarded-For has three entries SHOULD key on the second from the right")
+    void given_twoTrustedProxies_when_resolving_should_skipOneHop() {
+        var c = config(InboundRateLimitConfig.Key.IP);
+        c.setClientIpHeader("X-Forwarded-For");
+        c.setTrustedProxies(2);
+        var resolver = new DefaultRateLimitKeyResolver(c);
+
+        assertThat(resolver.resolve(exchange(null, "9.9.9.9, 203.0.113.7, 10.0.0.1"))
+                        .block())
+                .isEqualTo("ip:203.0.113.7");
     }
 }

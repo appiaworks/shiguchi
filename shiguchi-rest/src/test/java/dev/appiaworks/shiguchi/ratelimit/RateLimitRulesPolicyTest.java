@@ -113,7 +113,7 @@ class RateLimitRulesPolicyTest {
     @DisplayName("GIVEN an anonymous caller WHEN key is principal SHOULD fall back to the client ip")
     void given_anonymous_when_principalKey_should_fallBackToIp() {
         RateLimitRulesPolicy p = policy(rule("r", "acme.Orders/*", null, "principal", 1));
-        assertThat(allowed(p, req(ORDERS_GET, ANON, "1.1.1.1, 10.0.0.1"))).isTrue();
+        assertThat(allowed(p, req(ORDERS_GET, ANON, "9.9.9.9, 1.1.1.1"))).isTrue();
         assertThat(allowed(p, req(ORDERS_GET, ANON, "1.1.1.1"))).isFalse();
         assertThat(allowed(p, req(ORDERS_GET, ANON, "2.2.2.2"))).isTrue();
     }

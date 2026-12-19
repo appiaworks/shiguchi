@@ -4,6 +4,7 @@ import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import dev.appiaworks.shiguchi.authz.AuthorizationRequest;
 import dev.appiaworks.shiguchi.authz.GatewayPolicy;
 import dev.appiaworks.shiguchi.authz.ThrottledException;
+import dev.appiaworks.shiguchi.config.ForwardedClientIp;
 import dev.appiaworks.shiguchi.config.InboundRateLimitConfig;
 import dev.appiaworks.shiguchi.logging.LogThrottle;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
@@ -42,13 +43,14 @@ public class RateLimitRulesPolicy implements GatewayPolicy {
 
     private final List<CompiledRule> rules;
     private final String clientIpHeader;
+    private final int trustedProxies;
     private final boolean failOpen;
 
     /**
      * @param rules the configured rules (validated here: startup fails on a bad one)
      * @param defaultReplenishRate used by a rule without {@code replenish-rate}
      * @param defaultBurstCapacity used by a rule without {@code burst-capacity}
-     * @param clientIpHeader header whose first value is the client IP, or empty
+     * @param clientIpHeader header that carries the client IP (read from the right), or empty
      * @param limiters builds the limiter of each rule
      */
     public RateLimitRulesPolicy(
@@ -71,6 +73,19 @@ public class RateLimitRulesPolicy implements GatewayPolicy {
             String clientIpHeader,
             RuleLimiterFactory limiters,
             InboundRateLimitConfig.BackendError onBackendError) {
+        this(rules, defaultReplenishRate, defaultBurstCapacity, clientIpHeader, 1, limiters, onBackendError);
+    }
+
+    /** @param trustedProxies proxies in front of the gateway that append to {@code clientIpHeader} */
+    public RateLimitRulesPolicy(
+            List<InboundRateLimitConfig.Rule> rules,
+            double defaultReplenishRate,
+            int defaultBurstCapacity,
+            String clientIpHeader,
+            int trustedProxies,
+            RuleLimiterFactory limiters,
+            InboundRateLimitConfig.BackendError onBackendError) {
+        this.trustedProxies = trustedProxies;
         this.failOpen = onBackendError != InboundRateLimitConfig.BackendError.DENY;
         this.clientIpHeader = clientIpHeader == null || clientIpHeader.isBlank() ? null : clientIpHeader;
         List<CompiledRule> compiled = new ArrayList<>();
@@ -161,9 +176,8 @@ public class RateLimitRulesPolicy implements GatewayPolicy {
                     && !values.isEmpty()
                     && values.get(0) != null
                     && !values.get(0).isBlank()) {
-                String value = values.get(0);
-                int comma = value.indexOf(',');
-                return "ip:" + (comma > 0 ? value.substring(0, comma) : value).trim();
+                String client = ForwardedClientIp.pick(values, trustedProxies);
+                if (client != null) return "ip:" + client;
             }
         }
         // The policy sees no socket peer: callers without the header share one bucket.

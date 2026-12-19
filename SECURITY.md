@@ -115,8 +115,7 @@ never gain permissive CORS by accident.
 - **Rate-limit callers** — `shiguchi.rate-limit.enabled: true` gives every principal (or
   client IP) a token bucket on the REST and GraphQL surfaces and answers 429 before a backend
   is called; use `backend: REDIS` when more than one gateway instance is behind the load
-  balancer. Trust `client-ip-header` (`X-Forwarded-For`) only when a proxy you control sets
-  it, otherwise a direct caller can choose its own bucket. → [docs/guides/rate-limiting.md](docs/guides/rate-limiting.md)
+  balancer. `client-ip-header` is empty by default (socket peer); set it to `X-Forwarded-For` only behind a proxy you control, with `trusted-proxies` the number of proxies in front. The client is read from the right, so entries the caller wrote are ignored. → [docs/guides/rate-limiting.md](docs/guides/rate-limiting.md)
 - **Restrict actuator exposure** — keep `management.endpoints.web.exposure.include` minimal.
 - **Never commit credentials.** Inject OAuth client secrets via environment variables /
   Kubernetes secrets (see `extraEnv` in `helm/values.yaml`).

@@ -52,6 +52,7 @@ import org.springframework.web.reactive.function.client.WebClient;
             "shiguchi.ui.enabled=false",
             "shiguchi.graphql.enabled=false",
             "shiguchi.openapi.enabled=false",
+            "shiguchi.rate-limit.client-ip-header=X-Forwarded-For",
             "shiguchi.rate-limit.rules[0].id=tagged",
             "shiguchi.rate-limit.rules[0].tag=limited",
             "shiguchi.rate-limit.rules[0].key=ip",

@@ -54,6 +54,7 @@ public class RateLimitRulesConfiguration {
                 c.getReplenishRate(),
                 c.getBurstCapacity(),
                 c.getClientIpHeader(),
+                c.getTrustedProxies(),
                 factory,
                 c.getRulesOnBackendError());
     }

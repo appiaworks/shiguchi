@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.graphql;
 
+import dev.appiaworks.shiguchi.config.ForwardedClientIp;
 import dev.appiaworks.shiguchi.config.InboundRateLimitConfig;
 import dev.appiaworks.shiguchi.ratelimit.RateLimiter;
 import dev.appiaworks.shiguchi.ratelimit.RateLimiter.Decision;
@@ -70,11 +71,8 @@ final class GraphQlCostBudget {
     private String ip(WebGraphQlRequest request) {
         String header = keys.getClientIpHeader();
         if (header != null && !header.isBlank()) {
-            String value = request.getHeaders().getFirst(header);
-            if (value != null && !value.isBlank()) {
-                int comma = value.indexOf(',');
-                return "ip:" + (comma > 0 ? value.substring(0, comma) : value).trim();
-            }
+            String client = ForwardedClientIp.pick(request.getHeaders().get(header), keys.getTrustedProxies());
+            if (client != null) return "ip:" + client;
         }
         InetSocketAddress remote = request.getRemoteAddress();
         return remote != null && remote.getAddress() != null

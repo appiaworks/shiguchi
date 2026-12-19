@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.ratelimit;
 
+import dev.appiaworks.shiguchi.config.ForwardedClientIp;
 import dev.appiaworks.shiguchi.config.InboundRateLimitConfig;
 import java.net.InetSocketAddress;
 import java.security.Principal;
@@ -9,7 +10,7 @@ import reactor.core.publisher.Mono;
 
 /**
  * Keys per {@code shiguchi.rate-limit.key}: the authenticated principal's name ({@code
- * user:<name>}), the client IP ({@code ip:<address>}: first value of {@code client-ip-header}
+ * user:<name>}), the client IP ({@code ip:<address>}: the client entry of {@code client-ip-header}, counted from the right past {@code trusted-proxies},
  * when set and present, else the socket peer), or the principal with the IP as fallback. Spring
  * Security's anonymous principal does not count as authenticated.
  */
@@ -17,6 +18,7 @@ public class DefaultRateLimitKeyResolver implements RateLimitKeyResolver {
 
     private final InboundRateLimitConfig.Key key;
     private final String clientIpHeader;
+    private final int trustedProxies;
 
     public DefaultRateLimitKeyResolver(InboundRateLimitConfig config) {
         this.key = config.getKey() == null ? InboundRateLimitConfig.Key.PRINCIPAL_OR_IP : config.getKey();
@@ -24,6 +26,7 @@ public class DefaultRateLimitKeyResolver implements RateLimitKeyResolver {
                 config.getClientIpHeader() == null || config.getClientIpHeader().isBlank()
                         ? null
                         : config.getClientIpHeader();
+        this.trustedProxies = config.getTrustedProxies();
     }
 
     @Override
@@ -46,11 +49,8 @@ public class DefaultRateLimitKeyResolver implements RateLimitKeyResolver {
     /** {@code ip:<address>}, or null when neither the header nor the socket says. */
     String ip(ServerHttpRequest request) {
         if (clientIpHeader != null) {
-            String value = request.getHeaders().getFirst(clientIpHeader);
-            if (value != null && !value.isBlank()) {
-                int comma = value.indexOf(',');
-                return "ip:" + (comma > 0 ? value.substring(0, comma) : value).trim();
-            }
+            String client = ForwardedClientIp.pick(request.getHeaders().get(clientIpHeader), trustedProxies);
+            if (client != null) return "ip:" + client;
         }
         InetSocketAddress remote = request.getRemoteAddress();
         return remote != null && remote.getAddress() != null
