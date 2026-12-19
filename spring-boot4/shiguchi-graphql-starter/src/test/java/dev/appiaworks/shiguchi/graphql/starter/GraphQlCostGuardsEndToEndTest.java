@@ -62,6 +62,7 @@ import org.springframework.web.reactive.function.client.WebClient;
             "shiguchi.openapi.enabled=false",
             "shiguchi.graphql.limits.report-cost=true",
             "shiguchi.graphql.limits.budget.per-minute=12",
+            "shiguchi.rate-limit.client-ip-header=X-Forwarded-For",
             "shiguchi.graphql.introspection=AUTHENTICATED",
             "shiguchi.graphql.batch.max-operations=3"
         })
