@@ -15,10 +15,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Computes the cost of an operation. A field costs its declared weight (1 when none), a list
- * field that many times over: its own {@code first} argument, else the enclosing field's, else
- * {@code default-list-size}. The cost of the fields selected under a field is added, not
- * multiplied.
+ * Computes the cost of an operation. A field costs its declared weight (1 when none) plus the
+ * cost of the fields selected under it. A list field costs that whole amount once per expected
+ * item, so nested lists multiply: {@code a(first: 100) { b(first: 100) { c } }} costs about
+ * 100 * (1 + 100 * (1 + 1)) rather than the sum of its fields. The expected size is the field's
+ * own {@code first} argument, else the {@code first} of the enclosing field when that one is not
+ * itself a list (the connection pattern: {@code connection(first: 10) { edges }}), else
+ * {@code default-list-size}. The result saturates at {@link Integer#MAX_VALUE}.
  */
 final class GraphQlCostCalculator {
 
@@ -56,7 +59,8 @@ final class GraphQlCostCalculator {
         String parent = env.getParentType() == null ? "" : env.getParentType().getName();
         long weight = costs.getOrDefault(parent + "." + env.getField().getName(), 1);
         long multiplier = isList(env) ? listSize(env) : 1;
-        return (int) Math.min(Integer.MAX_VALUE, weight * multiplier + childCost);
+        long total = (weight + (long) childCost) * multiplier;
+        return (int) Math.min(Integer.MAX_VALUE, total);
     }
 
     private static boolean isList(FieldComplexityEnvironment env) {
@@ -70,7 +74,8 @@ final class GraphQlCostCalculator {
         Integer own = first(env);
         if (own != null) return own;
         FieldComplexityEnvironment parent = env.getParentEnvironment();
-        Integer inherited = parent == null ? null : first(parent);
+        // a list under a list is not sized by its parent's first: the multiplication already counts it
+        Integer inherited = parent == null || isList(parent) ? null : first(parent);
         return inherited != null ? inherited : defaultListSize;
     }
 

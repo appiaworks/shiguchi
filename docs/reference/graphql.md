@@ -216,9 +216,10 @@ All off by default. Keys under `shiguchi.graphql.limits`.
 | List size | `default-list-size` | multiplier for list fields without a `first` argument; minimum 1 |
 | Cost report | `report-cost` | puts `extensions.cost` on the response |
 
-Cost of a field is `weight * multiplier + childCost`. Weight comes from the `cost` option (default
-1). The multiplier applies to list-typed fields (including non-null lists): the field's own `first`
-argument if greater than 0, else the parent field's `first`, else `default-list-size`. The total is
+Cost of a field is `(weight + childCost) * multiplier`, so nested lists multiply. Weight comes from
+the `cost` option (default 1). The multiplier is 1 for a field that is not a list; for list-typed
+fields (including non-null lists) it is the field's own `first` argument if greater than 0, else the
+parent field's `first` when the parent is not itself a list, else `default-list-size`. The total is
 capped at `Integer.MAX_VALUE`. The cost is also in the GraphQL context under
 `shiguchi.graphql.cost`.
 

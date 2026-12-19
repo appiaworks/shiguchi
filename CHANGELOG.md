@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- GraphQL query cost now multiplies across nested list fields. A list field costs its own weight plus its children, times its `first` argument or `limits.default-list-size`, so `a(first: 100) { b(first: 100) { c } }` costs about 20 000 instead of 300 (it was added before). A list under a list is no longer sized by its parent's `first`; it uses its own or `default-list-size`. **Upgrade note:** with `limits.max-complexity` or `limits.budget` set, queries with nested lists cost more and may now be refused; raise the limit or lower `default-list-size`. The guards stay off by default (`max-complexity: 0`).
 - Refusing a request for its size, media type or gRPC-Web framing no longer fills an exception stack trace.
 - WARN lines that every request can trigger are now limited to 10 a minute per source: rate limiter and
   authorization policy failures, merge source failures, GraphQL upstream errors, federation representations,
