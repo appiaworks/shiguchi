@@ -10,8 +10,13 @@ import graphql.execution.preparsed.PreparsedDocumentProvider;
 import graphql.execution.preparsed.persisted.ApolloPersistedQuerySupport;
 import graphql.execution.preparsed.persisted.PersistedQueryCache;
 import graphql.execution.preparsed.persisted.PersistedQueryCacheMiss;
+import graphql.execution.preparsed.persisted.PersistedQueryIdInvalid;
 import graphql.execution.preparsed.persisted.PersistedQueryNotFound;
 import graphql.execution.preparsed.persisted.PersistedQuerySupport;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
@@ -100,17 +105,33 @@ public class GatewayDocumentCache implements PreparsedDocumentProvider, SchemaRe
         public CompletableFuture<PreparsedDocumentEntry> getPersistedQueryDocumentAsync(
                 Object persistedQueryId, ExecutionInput executionInput, PersistedQueryCacheMiss onCacheMiss)
                 throws PersistedQueryNotFound {
+            String query = executionInput.getQuery();
+            boolean hasText =
+                    query != null && !query.isBlank() && !query.equals(PersistedQuerySupport.PERSISTED_QUERY_MARKER);
+            // Text sent with a hash must hash to it, or a client could register its own query
+            // under another query's hash and have every other client run it.
+            if (hasText && !matchesHash(persistedQueryId, query)) {
+                throw new PersistedQueryIdInvalid(persistedQueryId);
+            }
             PreparsedDocumentEntry entry = cache.getIfPresent(persistedQueryId);
             if (entry != null) return CompletableFuture.completedFuture(entry);
-            String query = executionInput.getQuery();
-            if (query == null || query.isBlank() || query.equals(PersistedQuerySupport.PERSISTED_QUERY_MARKER)) {
-                throw new PersistedQueryNotFound(persistedQueryId);
-            }
+            if (!hasText) throw new PersistedQueryNotFound(persistedQueryId);
             entry = onCacheMiss.apply(query);
             // A query that failed to parse or validate is not registered: the client should be able
             // to fix it and register the corrected text under its own hash.
             if (!entry.hasErrors()) cache.put(persistedQueryId, entry);
             return CompletableFuture.completedFuture(entry);
+        }
+    }
+
+    /** Whether {@code query}'s SHA-256, in hex, is {@code id} (case-insensitive, as Apollo clients vary). */
+    private static boolean matchesHash(Object id, String query) {
+        try {
+            String actual = HexFormat.of()
+                    .formatHex(MessageDigest.getInstance("SHA-256").digest(query.getBytes(StandardCharsets.UTF_8)));
+            return actual.equalsIgnoreCase(String.valueOf(id));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 }
