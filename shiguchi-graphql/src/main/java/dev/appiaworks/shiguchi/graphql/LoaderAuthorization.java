@@ -58,10 +58,10 @@ final class LoaderAuthorization {
     @Autowired
     LoaderAuthorization(
             ObjectProvider<GatewayAuthorizationEnforcer> enforcer,
-            GrpcBatchDataLoaderRegistrar grpc,
+            Optional<GrpcBatchDataLoaderRegistrar> grpc,
             Optional<RestBatchDataLoaderRegistrar> rest,
             ObjectProvider<GrpcRouteRegistry> registry) {
-        this(enforcer, grpc, rest.orElse(null), registry);
+        this(enforcer, grpc.orElse(null), rest.orElse(null), registry);
     }
 
     LoaderAuthorization(
