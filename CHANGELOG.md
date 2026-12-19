@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Cursus JDBC engine: every statement now has a query timeout, `shiguchi.cursus.jdbc.query-timeout` (default `60s`, `0` disables). A stalled database no longer pins the shared blocking pool until the driver gives up.
+- Cursus JDBC and Postgres engines: the broker poll reads payloads only for topics this instance subscribes to, the Postgres broker skips decoding and row reads for topics without a local sink, the per-topic trim counters use a fixed striped array instead of an unbounded map (topics sharing a stripe share a count, so `trim-every` is a soft bound), and the JDBC append mints its id in one statement on H2 and Postgres.
 
 ### Security
 
