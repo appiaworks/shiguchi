@@ -217,6 +217,15 @@ public class PushProperties {
         private int maxInflight = 64;
 
         /**
+         * Consumer groups: when false (default) an authenticated member's group is private to its
+         * principal (stored as {@code <group>@<principal>}), so another principal that names the
+         * same group neither joins it, takes a member's name nor acknowledges its events. An
+         * anonymous member (no principal) keeps the plain name. Set true to let several principals
+         * share one group by name, as before; anyone allowed to subscribe can then join any group.
+         */
+        private boolean sharedGroups = false;
+
+        /**
          * Index who listens to each topic of this namespace in the store, so {@code GetSubscribers}
          * lists members across every instance. Off: only a count of this instance's subscribers.
          */

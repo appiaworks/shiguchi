@@ -46,6 +46,7 @@ Part of the [cursus guide](index.md).
 | `…namespaces.<name>.session-expiry` | `0` | Above zero: a persistent session per subscriber, remembered that long since its last ack or resume |
 | `…namespaces.<name>.session-key` / `max-queued` | `PRINCIPAL` / `0` | What names the session (`PRINCIPAL`, `CLIENT`, `GROUP` for competing consumers); most events a resuming session may have pending (`0`: `history-size`) |
 | `…namespaces.<name>.ack-deadline` / `max-deliveries` / `max-inflight` | `30s` / `5` / `64` | Consumer groups: how long a member may hold an event unacknowledged, deliveries before the dead-letter queue, unacknowledged events per member |
+| `…namespaces.<name>.shared-groups` | `false` | Consumer groups: `false` scopes an authenticated member's group to its principal (`<group>@<principal>`); `true` shares one group per name across principals |
 | `…namespaces.<name>.ordering` | `NONE` | Consumer groups: `NONE`, `KEY` (per-key order, a key at one member; `MEMORY`/`POSTGRES`/`JDBC` stores) or `STRICT` (one active member) |
 | `…namespaces.<name>.client-queue-size` | `256` | Events queued for a connection that is not reading |
 | `…namespaces.<name>.auth` / `roles` / `claim` | `NONE` / `[]` / `push.subscribe` | Who may subscribe |

@@ -105,6 +105,28 @@ public final class PushGroups {
         return v;
     }
 
+    /**
+     * The group as the store knows it: {@code <group>@<principal>} for an authenticated caller (the
+     * name pattern has no '@', so a client cannot spell a scoped name itself), the plain name for an
+     * anonymous one or when the namespace sets {@code shared-groups}. Binding the group to its
+     * principal keeps another principal from joining it, taking a member's name or acknowledging its
+     * events.
+     */
+    static String scoped(PushProperties.Namespace ns, Authentication auth, String group) {
+        if (ns.isSharedGroups() || !TopicAuthorizer.isAuthenticated(auth)) return group;
+        return group + "@" + auth.getName();
+    }
+
+    /** A group as the store names it (an operator's input): a client name or {@code <group>@<principal>}. */
+    static String storedName(String value) {
+        if (value == null || value.isBlank()) throw PushException.badRequest("group is required");
+        String v = value.trim();
+        if (v.length() > 512 || v.chars().anyMatch(Character::isISOControl)) {
+            throw PushException.badRequest("group must be at most 512 characters without control characters");
+        }
+        return v;
+    }
+
     /** How many members are subscribed on this instance. */
     public int members() {
         return members.size();
@@ -245,20 +267,21 @@ public final class PushGroups {
                     + "' is not a consumer-group namespace (session-key is not GROUP)"));
         }
         if (id == null || id.isBlank()) return Mono.error(PushException.badRequest("id is required"));
+        String sg = scoped(ns, auth, g);
         return authorizer
                 .authorizeSubscribe(auth, topic, ns)
-                .then(store.ackGroup(g, topic, mb, id))
+                .then(Mono.defer(() -> store.ackGroup(sg, topic, mb, id)))
                 .flatMap(acked -> {
                     if (!acked) {
                         // The claim is gone (expired, taken over or dropped by an admin seek): stop counting it.
-                        Member gone = members.get(memberKey(g, topic, mb));
+                        Member gone = members.get(memberKey(sg, topic, mb));
                         if (gone != null && gone.held.remove(id)) gone.wake.tryEmitNext(1L);
                         log.debug("Push: {} of group {} acked {} on {} without a claim", mb, g, id, topic);
                         return Mono.error(PushException.notFound(
                                 "member " + mb + " of group " + g + " holds no claim of " + id + " on " + topic));
                     }
                     metrics.groupAck();
-                    Member m = members.get(memberKey(g, topic, mb));
+                    Member m = members.get(memberKey(sg, topic, mb));
                     if (m != null) {
                         m.held.remove(id);
                         m.wake.tryEmitNext(1L);

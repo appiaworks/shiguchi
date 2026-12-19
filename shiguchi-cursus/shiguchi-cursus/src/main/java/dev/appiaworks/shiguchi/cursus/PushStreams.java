@@ -260,11 +260,16 @@ final class PushStreams {
      * {@code member}'s share of {@code topic} in consumer group {@code group} (a {@code session-key: GROUP}
      * namespace): what the store hands it, acknowledged member by member.
      */
-    Flux<PushEvent> groupStream(Topic topic, PushProperties.Namespace ns, String group, String member) {
+    Flux<PushEvent> groupStream(
+            Topic topic, PushProperties.Namespace ns, Authentication auth, String group, String member) {
         PushGroups groups = sessions == null ? null : sessions.groups();
         if (groups == null) return Flux.error(PushException.badRequest("consumer groups are not configured"));
         return groups.memberStream(
-                topic, ns, PushGroups.name("group", group), PushGroups.name("member", member), live(topic));
+                topic,
+                ns,
+                PushGroups.scoped(ns, auth, PushGroups.name("group", group)),
+                PushGroups.name("member", member),
+                live(topic));
     }
 
     /** What a subscription over several topics delivers, and whether any of them is {@code AT_LEAST_ONCE}. */
@@ -323,7 +328,7 @@ final class PushStreams {
                     throw PushException.badRequest(topic.namespace()
                             + " is a consumer-group namespace: name the group (and the member) when subscribing");
                 }
-                perTopic.add(groupStream(topic, ns, caller.group(), caller.member()));
+                perTopic.add(groupStream(topic, ns, auth, caller.group(), caller.member()));
                 continue;
             }
             if (caller.group() != null && !caller.group().isBlank()) {
