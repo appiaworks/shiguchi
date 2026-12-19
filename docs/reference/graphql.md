@@ -475,6 +475,7 @@ All under `shiguchi.graphql`. See [configuration.md](configuration.md).
 | `enabled` | `true` |
 | `selection-projection` | `true` |
 | `federation.enabled` | `false` |
+| `federation.max-representations` | `100` |
 | `fail-on-type-collision` | `false` |
 | `limits.max-depth` | `0` |
 | `limits.max-complexity` | `0` |

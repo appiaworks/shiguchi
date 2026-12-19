@@ -1,6 +1,7 @@
 package dev.appiaworks.shiguchi.graphql;
 
 import com.netflix.graphql.dgs.DgsFederationResolver;
+import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.gateway.GrpcMetadataPopulator;
 import graphql.execution.DataFetcherResult;
 import graphql.schema.DataFetcher;
@@ -25,8 +26,15 @@ public class FederationConfiguration {
     @Bean
     @ConditionalOnProperty(prefix = "shiguchi.graphql.federation", name = "enabled", havingValue = "true")
     public FederationDataFetcher federationDataFetcher(
-            GraphQlSchemaBuilder schemaBuilder, BatchLoaderPipeline pipeline, GrpcMetadataPopulator metadataPopulator) {
-        return new FederationDataFetcher(schemaBuilder, pipeline, metadataPopulator);
+            GraphQlSchemaBuilder schemaBuilder,
+            BatchLoaderPipeline pipeline,
+            GrpcMetadataPopulator metadataPopulator,
+            GatewayProperties properties) {
+        return new FederationDataFetcher(
+                schemaBuilder,
+                pipeline,
+                metadataPopulator,
+                properties.getGraphql().getFederation().getMaxRepresentations());
     }
 
     /**
@@ -59,6 +67,7 @@ public class FederationConfiguration {
     private static DataFetcherResult<List<Object>> tagged(
             DataFetcherResult<List<Object>> result, List<Map<String, Object>> representations) {
         List<Object> entities = result.getData();
+        if (entities == null) return result;
         List<Object> out = new ArrayList<>(entities.size());
         for (int i = 0; i < entities.size(); i++) {
             Object entity = entities.get(i);

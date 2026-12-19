@@ -114,6 +114,13 @@ shiguchi:
   `?group=&member=` (both required; the member name is what the HTTP ack carries). A group
   namespace cannot be subscribed without a group, nor at a lower `qos`; `after` is ignored. A
   new group starts at the topic's head.
+- **Whose group.** An authenticated member's group belongs to its principal: the store keeps it as
+  `<group>@<principal>` (so the `GET .../groups` list and `DELETE`/seek take that name), and another
+  principal that names the same group gets a group of its own. It cannot join the group, take a
+  member's name or acknowledge its events. Anonymous members (no principal, as under the default
+  `PERMIT_ALL`) keep the plain name. Replicas of one service must authenticate as the same
+  principal. `shared-groups: true` on the namespace restores one group per name for every
+  caller, which lets any caller allowed to subscribe join any group.
 - **Exactly one member per event.** The store hands each event to one member
   (`PushStore.claim`: Redis consumer groups natively, Postgres rows claimed with
   `FOR UPDATE SKIP LOCKED`, JDBC rows claimed by optimistic update, the in-memory store per instance), up to `max-inflight`

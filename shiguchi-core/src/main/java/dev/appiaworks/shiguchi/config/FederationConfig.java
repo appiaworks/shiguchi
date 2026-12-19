@@ -17,4 +17,12 @@ public class FederationConfig {
      *  - Exposes _entities(representations) query for cross-service entity resolution
      */
     private boolean enabled = false;
+
+    /**
+     * Most representations one {@code _entities} call may carry; a larger call is rejected with a
+     * GraphQL error and loads nothing. Each representation can cost a backend call, and the query
+     * cost budget counts {@code _entities} as a single field, so the cap bounds the fan-out. 0 or
+     * negative disables the cap.
+     */
+    private int maxRepresentations = 100;
 }
