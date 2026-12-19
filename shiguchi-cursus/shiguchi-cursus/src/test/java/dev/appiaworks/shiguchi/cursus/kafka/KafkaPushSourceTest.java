@@ -130,6 +130,39 @@ class KafkaPushSourceTest {
     }
 
     @Test
+    @DisplayName(
+            "GIVEN a polled batch larger than downstream demand WHEN records are emitted SHOULD hand over only the requested count and keep the rest queued")
+    void given_batchLargerThanDemand_when_emitting_should_keepSurplusQueued() {
+        KafkaPushSource source = new KafkaPushSource(
+                "kafka-orders", brokerConfig("kafka-orders", "orders", "orders:{key}"), null, null, new PushDlq(10));
+        java.util.Deque<ConsumerRecord<byte[], byte[]>> pending = new java.util.ArrayDeque<>();
+        for (int i = 0; i < 5; i++) pending.add(record("k" + i, "{\"id\":\"" + i + "\"}"));
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+        List<SourcedEvent> received = new CopyOnWriteArrayList<>();
+        reactor.core.publisher.Flux<SourcedEvent> flux = reactor.core.publisher.Flux.create(
+                sink -> sink.onRequest(n -> source.emitPending(sink, pending, stop)),
+                reactor.core.publisher.FluxSink.OverflowStrategy.BUFFER);
+        reactor.core.publisher.BaseSubscriber<SourcedEvent> subscriber = new reactor.core.publisher.BaseSubscriber<>() {
+            @Override
+            protected void hookOnSubscribe(org.reactivestreams.Subscription subscription) {}
+
+            @Override
+            protected void hookOnNext(SourcedEvent value) {
+                received.add(value);
+            }
+        };
+        flux.subscribe(subscriber);
+
+        subscriber.request(2);
+
+        assertThat(received).hasSize(2);
+        assertThat(pending).hasSize(3);
+        subscriber.request(10);
+        assertThat(received).hasSize(5);
+        assertThat(pending).isEmpty();
+    }
+
+    @Test
     @DisplayName("GIVEN a template over the record key WHEN the record has a null key SHOULD dead-letter the record")
     void given_keyTemplate_when_recordHasNullKey_should_deadLetterRecord() {
         PushDlq dlq = new PushDlq(10);

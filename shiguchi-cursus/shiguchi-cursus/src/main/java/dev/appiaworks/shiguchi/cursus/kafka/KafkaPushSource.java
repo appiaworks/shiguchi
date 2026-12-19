@@ -12,7 +12,9 @@ import dev.appiaworks.shiguchi.cursus.Topic;
 import dev.appiaworks.shiguchi.cursus.TopicTemplate;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,7 +23,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
@@ -149,17 +150,16 @@ public final class KafkaPushSource implements PushSource {
                     partitions.size(),
                     kafka.getTopics(),
                     kafka.getStart());
+            // Records wait here, not in the sink's unbounded buffer: they are handed over only while
+            // downstream has demand, and the next poll waits until this batch is out.
+            Deque<ConsumerRecord<byte[], byte[]>> pending = new ArrayDeque<>();
             while (!stop.get()) {
-                if (sink.requestedFromDownstream() == 0) {
+                emitPending(sink, pending, stop);
+                if (!pending.isEmpty() || sink.requestedFromDownstream() == 0) {
                     Thread.sleep(5);
                     continue;
                 }
-                ConsumerRecords<byte[], byte[]> records = consumer.poll(timeout);
-                for (ConsumerRecord<byte[], byte[]> record : records) {
-                    if (stop.get()) break;
-                    SourcedEvent event = map(record);
-                    if (event != null) sink.next(event);
-                }
+                for (ConsumerRecord<byte[], byte[]> record : consumer.poll(timeout)) pending.add(record);
             }
             sink.complete();
         } catch (WakeupException e) {
@@ -169,6 +169,14 @@ public final class KafkaPushSource implements PushSource {
             sink.complete();
         } catch (Exception e) {
             sink.error(e);
+        }
+    }
+
+    /** Maps and emits records from {@code pending} while downstream has demand; the rest stay queued. */
+    void emitPending(FluxSink<SourcedEvent> sink, Deque<ConsumerRecord<byte[], byte[]>> pending, AtomicBoolean stop) {
+        while (!pending.isEmpty() && !stop.get() && sink.requestedFromDownstream() > 0) {
+            SourcedEvent event = map(pending.poll());
+            if (event != null) sink.next(event);
         }
     }
 

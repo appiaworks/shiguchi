@@ -296,4 +296,29 @@ class RedisPushArchiveTest {
         assertThat(caps.fullText()).isFalse();
         assertThat(caps.retention()).isEqualTo(HOUR);
     }
+
+    @Test
+    @DisplayName("GIVEN an archive WHEN appending and tombstoning SHOULD never run a script over several keys")
+    void given_archive_when_appending_and_tombstoning_should_use_single_key_scripts() {
+        List<Integer> keyCounts = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var recording = new ReactiveStringRedisTemplate(connections) {
+            @Override
+            public <T> reactor.core.publisher.Flux<T> execute(
+                    org.springframework.data.redis.core.script.RedisScript<T> script, List<String> keys, List<?> args) {
+                keyCounts.add(keys.size());
+                return super.execute(script, keys, args);
+            }
+        };
+        var clusterSafe = new RedisPushArchive(recording, prefix, HOUR, 10_000);
+        Topic topic = Topic.parse("orders:1");
+
+        clusterSafe.append(event("orders:1", 1, "{\"a\":1}", Map.of())).block();
+        assertThat(clusterSafe.tombstone(topic, id(1), "ops").block()).isTrue();
+
+        assertThat(keyCounts).isNotEmpty().allMatch(n -> n == 1);
+        assertThat(archive.search(query("orders:*", Map.of(), null, null, 10))
+                        .count()
+                        .block())
+                .isEqualTo(1L);
+    }
 }

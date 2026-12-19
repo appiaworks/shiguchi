@@ -780,4 +780,46 @@ class GrpcReflectionAggregatorTest {
                 .extracting(com.google.protobuf.DescriptorProtos.MethodDescriptorProto::getName)
                 .containsExactly("Pub");
     }
+
+    // -------------------------------------------------------------------------
+    // Per-generation index: lookups stay correct as the registry changes
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName(
+            "GIVEN a symbol looked up once WHEN its context is removed and another added SHOULD follow the registry")
+    void GIVEN_symbolLookedUp_WHEN_registryChanges_SHOULD_followTheRegistry() {
+        registry.registerContext(buildContext(
+                "backend-1",
+                "dev.example.GreetingService",
+                testServiceDescriptor,
+                unchecked_buildTestFileDescriptorSet()));
+        assertThat(symbolLookup("dev.example.GreetingService").hasFileDescriptorResponse())
+                .isTrue();
+        assertThat(symbolLookup("dev.example.FarewellService").hasErrorResponse())
+                .isTrue();
+
+        registry.removeContext("backend-1");
+        registry.registerContext(buildContext(
+                "backend-2",
+                "dev.example.FarewellService",
+                secondServiceDescriptor,
+                unchecked_buildSecondFileDescriptorSet()));
+
+        assertThat(symbolLookup("dev.example.GreetingService").hasErrorResponse())
+                .isTrue();
+        assertThat(symbolLookup("dev.example.FarewellService").hasFileDescriptorResponse())
+                .isTrue();
+    }
+
+    private ServerReflectionResponse symbolLookup(String symbol) {
+        TestResponseObserver observer = new TestResponseObserver();
+        aggregator
+                .serverReflectionInfo(observer)
+                .onNext(ServerReflectionRequest.newBuilder()
+                        .setHost("localhost")
+                        .setFileContainingSymbol(symbol)
+                        .build());
+        return observer.responses.get(0);
+    }
 }

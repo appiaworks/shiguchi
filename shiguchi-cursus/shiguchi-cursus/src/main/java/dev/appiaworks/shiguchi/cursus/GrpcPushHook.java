@@ -14,8 +14,10 @@ import dev.appiaworks.shiguchi.proto.cursus.SubscribeHook;
 import dev.appiaworks.shiguchi.proto.cursus.TopicActivity;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
+import io.grpc.Deadline;
 import io.grpc.Metadata;
 import io.grpc.Status;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -57,8 +59,18 @@ public final class GrpcPushHook implements PushHook {
     private final String serviceFqn;
     private final Caller caller;
     private final Set<String> unimplemented = ConcurrentHashMap.newKeySet();
+    private final Duration timeout;
 
     public GrpcPushHook(GrpcRouteRegistry registry, String serviceFqn, Caller caller) {
+        this(registry, serviceFqn, caller, null);
+    }
+
+    /**
+     * @param timeout {@code hooks.timeout}: each call carries it as a gRPC deadline, so the backend
+     *     sees it and a timed-out hook is cancelled on the wire; null or non-positive sets none
+     */
+    public GrpcPushHook(GrpcRouteRegistry registry, String serviceFqn, Caller caller, Duration timeout) {
+        this.timeout = timeout != null && !timeout.isZero() && !timeout.isNegative() ? timeout : null;
         this.registry = registry;
         this.serviceFqn = serviceFqn.trim();
         this.caller = caller;
@@ -165,7 +177,15 @@ public final class GrpcPushHook implements PushHook {
         } catch (InvalidProtocolBufferException e) {
             return Mono.error(e);
         }
-        return caller.call(ctx, serviceFqn, method, request).onErrorResume(e -> {
+        Mono<DynamicMessage> call = caller.call(ctx, serviceFqn, method, request);
+        // The dispatcher reads an io.grpc.Deadline from the subscriber context and applies it when
+        // it is sooner than the call's own, so the hook timeout reaches the backend as grpc-timeout.
+        Mono<DynamicMessage> bounded = timeout == null
+                ? call
+                : Mono.defer(() -> call.contextWrite(c -> c.put(
+                        Deadline.class,
+                        Deadline.after(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS))));
+        return bounded.onErrorResume(e -> {
             if (Status.fromThrowable(e).getCode() == Status.Code.UNIMPLEMENTED) {
                 if (unimplemented.add(method)) {
                     log.info("Push: {} does not implement {}; it is not called again", serviceFqn, method);

@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - HTTP passthrough (`REST_DOWNSTREAM`) routes now replace `x-principal` with the authenticated caller's name (`anonymous` when there is none), as the gRPC path already did. A backend that trusts the header was handed whatever the caller sent.
 - The rate-limit key could be forged: `shiguchi.rate-limit.client-ip-header` defaulted to `X-Forwarded-For` and the leftmost entry, which the caller writes, was used. It is now empty by default (socket peer), and when set the client is the entry `shiguchi.rate-limit.trusted-proxies` (default 1) places from the right. **Upgrade note:** behind a proxy, set `client-ip-header: X-Forwarded-For` to keep per-client buckets; without it all callers share the proxy's address. Applies to the REST limiter, rules and GraphQL cost budgets.
+- The console client_credentials token endpoint no longer returns the exception message of a failed exchange; it answers with a generic message and logs the details server-side.
 
 ### Changed
 
@@ -53,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The GraphQL response cache is bounded by size:** new `shiguchi.graphql.response-cache.max-size` (default `64MB`) and `max-entry-size` (default `1MB`), measured as the approximate JSON size of a response. A response over `max-entry-size`, stored before, is now returned and not cached (both providers). With the default provider an entry is also dropped once past its TTL and stale window instead of staying until the `max-entries` bound evicts it.
 - **Identical concurrent GraphQL queries share one execution:** with the response cache on, requests that miss on a key already being executed wait for that execution and answer `Cache-Status: shiguchi; fwd=miss; collapsed` (counter tag `result=coalesced`) instead of calling the backends again. Waiting requests skip the authorizer and policies, as hits do. Errors and failures are not shared.
 - **BFF decoded-token cache:** still bounded at 10,000 entries, but past that it now evicts single entries instead of emptying itself, and an entry is dropped when its token expires.
+- gRPC reflection aggregation: the file and symbol indexes are built once per route registry change instead of on every lookup.
+- Cursus Redis archive: appending and tombstoning no longer use a script that touches keys in different cluster slots (CROSSSLOT on Redis Cluster). Keys are unchanged, so existing archives stay readable. The topic index entry is written right after the append, and a tombstone is a delete plus a hash write, so a crash between the two steps is repaired by retrying.
+- Cursus hooks: `shiguchi.cursus.hooks.timeout` is also sent as a gRPC deadline, so a timed-out hook call is cancelled instead of left running.
+- Cursus Kafka source: records wait for downstream demand before they are emitted, so the source buffer stays bounded under a slow consumer.
 
 ### Fixed
 

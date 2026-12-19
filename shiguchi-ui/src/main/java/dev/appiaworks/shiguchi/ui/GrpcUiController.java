@@ -2,6 +2,8 @@ package dev.appiaworks.shiguchi.ui;
 
 import dev.appiaworks.shiguchi.gateway.GrpcMetadataPopulator;
 import java.util.Collections;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.core.ParameterizedTypeReference;
@@ -23,6 +25,8 @@ import reactor.core.publisher.Mono;
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
 @ConditionalOnProperty(prefix = "shiguchi.ui", name = "enabled", havingValue = "true")
 public class GrpcUiController {
+
+    private static final Logger log = LoggerFactory.getLogger(GrpcUiController.class);
 
     private static final ParameterizedTypeReference<ServerSentEvent<String>> SSE_TYPE =
             new ParameterizedTypeReference<>() {};
@@ -90,9 +94,10 @@ public class GrpcUiController {
                 .flatMap(tok -> ServerResponse.ok()
                         .contentType(MediaType.APPLICATION_JSON)
                         .bodyValue(tok))
-                .onErrorResume(
-                        Exception.class,
-                        ex -> ServerResponse.badRequest()
-                                .bodyValue(Collections.singletonMap("error", ex.getMessage())));
+                .onErrorResume(Exception.class, ex -> {
+                    log.warn("Client credentials exchange failed for scheme {}", schemeId, ex);
+                    return ServerResponse.badRequest()
+                            .bodyValue(Collections.singletonMap("error", GrpcUiService.TOKEN_ERROR_MESSAGE));
+                });
     }
 }
