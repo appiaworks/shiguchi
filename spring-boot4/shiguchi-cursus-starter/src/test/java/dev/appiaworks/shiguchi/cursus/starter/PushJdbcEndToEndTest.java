@@ -296,8 +296,8 @@ class PushJdbcEndToEndTest {
                     "{\"topic\":\"" + topic + "\",\"id\":\"" + e1 + "\",\"group\":\"g1\",\"member\":\"m1\"}",
                     null)[1]);
             assertThat(acked.get("cursor").asString()).isEqualTo(e1);
-            JsonNode groups =
-                    body(exchange("GET", ADMIN + "/groups?q=g1", null, null)[1]).get("groups");
+            JsonNode groups = body(exchange("GET", ADMIN + "/groups?q=g1", null, ADMIN_TOKEN)[1])
+                    .get("groups");
             assertThat(groups).hasSize(1);
             assertThat(groups.get(0).get("pending").asLong()).isZero();
         }
@@ -311,7 +311,7 @@ class PushJdbcEndToEndTest {
         String middle = publish(secondClient, "orders:arch", "{\"n\":2}", "{\"batch\":\"e1\"}");
         String last = publish(secondClient, "orders:arch", "{\"n\":3}", "{\"batch\":\"e1\"}");
 
-        JsonNode found = body(exchange("GET", ADMIN + "/messages?topic=orders:arch", null, null)[1]);
+        JsonNode found = body(exchange("GET", ADMIN + "/messages?topic=orders:arch", null, ADMIN_TOKEN)[1]);
         assertThat(found.get("messages"))
                 .extracting(m -> m.get("id").asString())
                 .containsExactlyInAnyOrder(first, middle, last);
@@ -324,6 +324,7 @@ class PushJdbcEndToEndTest {
         for (WebClient via : List.of(client, secondClient)) {
             JsonNode redacted = body(via.get()
                     .uri(ADMIN + "/messages/" + middle + "?topic=orders:arch")
+                    .headers(h -> h.setBearerAuth(ADMIN_TOKEN))
                     .retrieve()
                     .bodyToMono(String.class)
                     .block(Duration.ofSeconds(30)));

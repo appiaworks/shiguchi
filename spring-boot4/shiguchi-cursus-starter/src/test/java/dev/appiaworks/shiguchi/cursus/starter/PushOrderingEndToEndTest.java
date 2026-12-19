@@ -209,7 +209,7 @@ class PushOrderingEndToEndTest {
             String e1 = publish(topic, "{\"n\":1}");
             awaitTrue(() -> m.events().contains(e1));
             ackAll(m, topic);
-            awaitTrue(() -> get(ADMIN + "/groups?q=sk", null)
+            awaitTrue(() -> get(ADMIN + "/groups?q=sk", ADMIN_TOKEN)
                             .get("groups")
                             .get(0)
                             .get("pending")
@@ -228,7 +228,7 @@ class PushOrderingEndToEndTest {
                     .isTrue();
 
             awaitTrue(() -> m.events().stream().filter(e1::equals).count() >= 2);
-            assertThat(get(ADMIN + "/audit", null).get("audit"))
+            assertThat(get(ADMIN + "/audit", ADMIN_TOKEN).get("audit"))
                     .extracting(a -> a.get("action").asString())
                     .contains("seek_group");
         }

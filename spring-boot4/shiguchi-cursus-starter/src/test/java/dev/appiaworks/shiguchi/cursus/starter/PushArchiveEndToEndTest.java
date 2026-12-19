@@ -129,24 +129,27 @@ class PushArchiveEndToEndTest {
         String b = publish("ticker:search/b", "{\"n\":2}", "{\"region\":\"us\"}");
         publish("orders:search", "{\"n\":3}", "{\"region\":\"eu\"}");
 
-        JsonNode overview = get(ADMIN, null);
+        JsonNode overview = get(ADMIN, ADMIN_TOKEN);
         assertThat(overview.at("/engine/archive/enabled").asBoolean()).isTrue();
         assertThat(overview.at("/engine/archive/retention").asString()).isEqualTo("PT1H");
 
-        JsonNode all = get(ADMIN + "/messages?topic=ticker:search/*", null).get("messages");
+        JsonNode all =
+                get(ADMIN + "/messages?topic=ticker:search/*", ADMIN_TOKEN).get("messages");
         assertThat(all).extracting(m -> m.get("id").asString()).containsExactly(b, a);
         assertThat(all.get(0).get("data").asString()).isEqualTo("{\"n\":2}");
         assertThat(all.get(0).get("attributes").get("region").asString()).isEqualTo("us");
 
-        JsonNode eu = get(ADMIN + "/messages?attr=region:eu&limit=10", null).get("messages");
+        JsonNode eu =
+                get(ADMIN + "/messages?attr=region:eu&limit=10", ADMIN_TOKEN).get("messages");
         assertThat(eu).extracting(m -> m.get("topic").asString()).containsExactly("orders:search", "ticker:search/a");
 
-        JsonNode one = get(ADMIN + "/messages/" + a + "?topic=ticker:search/a", null);
+        JsonNode one = get(ADMIN + "/messages/" + a + "?topic=ticker:search/a", ADMIN_TOKEN);
         assertThat(one.get("id").asString()).isEqualTo(a);
         assertThat(one.get("tombstoned").asBoolean()).isFalse();
-        assertThat(status("GET", ADMIN + "/messages/nope?topic=ticker:search/a", null))
+        assertThat(status("GET", ADMIN + "/messages/nope?topic=ticker:search/a", ADMIN_TOKEN))
                 .isEqualTo(404);
-        assertThat(status("GET", ADMIN + "/messages?from=yesterday", null)).isEqualTo(400);
+        assertThat(status("GET", ADMIN + "/messages?from=yesterday", ADMIN_TOKEN))
+                .isEqualTo(400);
     }
 
     @Test
@@ -181,7 +184,7 @@ class PushArchiveEndToEndTest {
             assertThat(frames.get(0).id()).isEqualTo(copy);
             assertThat(frames.get(0).data()).isEqualTo("{\"n\":7}");
 
-            JsonNode archived = get(ADMIN + "/messages/" + copy + "?topic=orders:repub", null);
+            JsonNode archived = get(ADMIN + "/messages/" + copy + "?topic=orders:repub", ADMIN_TOKEN);
             JsonNode attrs = archived.get("attributes");
             assertThat(attrs.get("origin_id").asString()).isEqualTo(id);
             assertThat(attrs.get("origin_topic").asString()).isEqualTo("orders:repub");
@@ -216,7 +219,7 @@ class PushArchiveEndToEndTest {
         assertThat(status("DELETE", ADMIN + "/messages/" + second + "?topic=orders:tomb", ADMIN_TOKEN))
                 .isEqualTo(404);
 
-        JsonNode redacted = get(ADMIN + "/messages/" + second + "?topic=orders:tomb", null);
+        JsonNode redacted = get(ADMIN + "/messages/" + second + "?topic=orders:tomb", ADMIN_TOKEN);
         assertThat(redacted.get("tombstoned").asBoolean()).isTrue();
         assertThat(redacted.get("tombstonedBy").asString()).isEqualTo("ops");
         assertThat(redacted.get("data").asString()).isEqualTo("null");
@@ -255,22 +258,24 @@ class PushArchiveEndToEndTest {
                     ADMIN_TOKEN));
             String jobId = started.get("job").get("id").asString();
             awaitTrue(() -> "DONE"
-                    .equals(get(ADMIN + "/jobs/" + jobId, null).get("state").asString()));
-            JsonNode job = get(ADMIN + "/jobs/" + jobId, null);
+                    .equals(get(ADMIN + "/jobs/" + jobId, ADMIN_TOKEN)
+                            .get("state")
+                            .asString()));
+            JsonNode job = get(ADMIN + "/jobs/" + jobId, ADMIN_TOKEN);
             assertThat(job.get("matched").asInt()).isEqualTo(3);
             assertThat(job.get("published").asInt()).isEqualTo(3);
             assertThat(job.get("failed").asInt()).isZero();
-            assertThat(get(ADMIN + "/jobs", null).get("jobs"))
+            assertThat(get(ADMIN + "/jobs", ADMIN_TOKEN).get("jobs"))
                     .anyMatch(j -> jobId.equals(j.get("id").asString()));
             awaitTrue(() -> !frames.isEmpty());
             assertThat(frames.get(0).data()).isEqualTo("{\"i\":1}");
 
-            JsonNode copies = get(ADMIN + "/messages?attr=origin_topic:ticker:bulk/1", null)
+            JsonNode copies = get(ADMIN + "/messages?attr=origin_topic:ticker:bulk/1", ADMIN_TOKEN)
                     .get("messages");
             assertThat(copies).hasSize(1);
             assertThat(copies.get(0).get("attributes").get("reason").asString()).isEqualTo("bulk");
 
-            JsonNode audit = get(ADMIN + "/audit", null).get("audit");
+            JsonNode audit = get(ADMIN + "/audit", ADMIN_TOKEN).get("audit");
             assertThat(audit).extracting(e -> e.get("action").asString()).contains("republish_all");
             assertThat(audit).allMatch(e -> "ops".equals(e.get("principal").asString()));
             assertThat(status("DELETE", ADMIN + "/jobs/" + jobId, ADMIN_TOKEN)).isEqualTo(404);
@@ -294,8 +299,8 @@ class PushArchiveEndToEndTest {
             awaitTrue(() -> frames.size() == 2 && tickerFrames.size() == 1);
 
             String path = ADMIN + "/messages/" + id + "/deliveries?topic=orders:deliv";
-            awaitTrue(() -> get(path, null).get("delivered").asLong() == 1);
-            JsonNode logged = get(path, null);
+            awaitTrue(() -> get(path, ADMIN_TOKEN).get("delivered").asLong() == 1);
+            JsonNode logged = get(path, ADMIN_TOKEN);
             assertThat(logged.get("logged").asBoolean()).isTrue();
             assertThat(logged.get("scope").asString()).isEqualTo("cluster");
             assertThat(logged.get("dropped").asLong()).isZero();
@@ -306,14 +311,14 @@ class PushArchiveEndToEndTest {
             assertThat(log.get(0).get("connectionId").asString()).isNotBlank();
             assertThat(log.get(0).get("principal").isNull()).isTrue();
 
-            JsonNode counted = get(ADMIN + "/messages/" + tick + "/deliveries?topic=ticker:deliv", null);
+            JsonNode counted = get(ADMIN + "/messages/" + tick + "/deliveries?topic=ticker:deliv", ADMIN_TOKEN);
             assertThat(counted.get("logged").asBoolean()).isFalse();
             assertThat(counted.get("scope").asString()).isEqualTo("instance");
             assertThat(counted.get("delivered").asLong()).isEqualTo(1);
             assertThat(counted.get("log")).isEmpty();
-            assertThat(status("GET", ADMIN + "/messages/" + id + "/deliveries", null))
+            assertThat(status("GET", ADMIN + "/messages/" + id + "/deliveries", ADMIN_TOKEN))
                     .isEqualTo(400);
-            assertThat(status("GET", ADMIN + "/jobs/" + id + "/deliveries?topic=orders:deliv", null))
+            assertThat(status("GET", ADMIN + "/jobs/" + id + "/deliveries?topic=orders:deliv", ADMIN_TOKEN))
                     .isEqualTo(404);
 
             String export = "/push/export?attr=batch:d1";
@@ -343,7 +348,7 @@ class PushArchiveEndToEndTest {
             assertThat(body(lines[1]).get("id").asString()).isEqualTo(id);
             assertThat(body(lines[0]).get("data").asString()).isEqualTo("{\"n\":2}");
 
-            JsonNode audit = get(ADMIN + "/audit", null).get("audit");
+            JsonNode audit = get(ADMIN + "/audit", ADMIN_TOKEN).get("audit");
             assertThat(audit)
                     .anyMatch(e -> "export".equals(e.get("action").asString())
                             && e.get("result").asString().startsWith("ok 2"));

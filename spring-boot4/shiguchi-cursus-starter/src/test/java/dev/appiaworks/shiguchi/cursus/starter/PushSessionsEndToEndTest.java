@@ -183,15 +183,15 @@ class PushSessionsEndToEndTest {
         assertThat(fifth).extracting(ServerSentEvent::id).containsExactly(d);
         s5.dispose();
 
-        JsonNode sessions = get(ADMIN + "/sessions?q=alice", null).get("sessions");
+        JsonNode sessions = get(ADMIN + "/sessions?q=alice", ADMIN_TOKEN).get("sessions");
         assertThat(sessions).hasSize(1);
         assertThat(sessions.get(0).get("session").asString()).isEqualTo("alice");
         assertThat(sessions.get(0).get("topic").asString()).isEqualTo(topic);
         assertThat(sessions.get(0).get("cursor").asString()).isEqualTo(c);
-        assertThat(get(ADMIN, null).at("/engine/sessions/namespaces"))
+        assertThat(get(ADMIN, ADMIN_TOKEN).at("/engine/sessions/namespaces"))
                 .extracting(JsonNode::asText)
                 .containsExactlyInAnyOrder("inbox", "alerts");
-        assertThat(get(ADMIN, null).at("/engine/sessions/supported").asBoolean())
+        assertThat(get(ADMIN, ADMIN_TOKEN).at("/engine/sessions/supported").asBoolean())
                 .isTrue();
     }
 
@@ -241,7 +241,7 @@ class PushSessionsEndToEndTest {
                             .noneMatch(f -> "event".equals(f.path("type").asString())))
                     .isTrue();
         }
-        JsonNode sessions = get(ADMIN + "/sessions?q=dev-7", null).get("sessions");
+        JsonNode sessions = get(ADMIN + "/sessions?q=dev-7", ADMIN_TOKEN).get("sessions");
         assertThat(sessions)
                 .extracting(s -> s.get("session").asString())
                 .containsExactlyInAnyOrder("dev-7@-", "dev-7@alice");
@@ -266,7 +266,7 @@ class PushSessionsEndToEndTest {
                 "{\"topic\":\"" + topic + "\",\"id\":\"" + e1 + "\",\"session\":\"cli-1\"}",
                 null));
         assertThat(acked.get("cursor").asString()).isEqualTo(e1);
-        assertThat(get(ADMIN + "/sessions?q=cli-1", null)
+        assertThat(get(ADMIN + "/sessions?q=cli-1", ADMIN_TOKEN)
                         .get("sessions")
                         .get(0)
                         .get("cursor")
@@ -278,7 +278,7 @@ class PushSessionsEndToEndTest {
         assertThat(dropped.get("dropped").asLong()).isEqualTo(1);
         assertThat(status("DELETE", ADMIN + "/sessions/cli-1@-", null, ADMIN_TOKEN))
                 .isEqualTo(404);
-        assertThat(get(ADMIN + "/audit", null).get("audit"))
+        assertThat(get(ADMIN + "/audit", ADMIN_TOKEN).get("audit"))
                 .extracting(a -> a.get("action").asString())
                 .contains("drop_session");
 
