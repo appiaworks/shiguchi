@@ -163,6 +163,32 @@ public class GraphQlResponseCacheBenchmark {
         }
     }
 
+    /** An empty cache; each invocation stores {@code matching} entries of the query's own services. */
+    @State(Scope.Thread)
+    public static class Refilled {
+        @Param({"10", "1000"})
+        public int matching;
+
+        private GraphQlResponseCache cache;
+        private GraphQlResponseCache.Plan plan;
+        private ExecutionResult result;
+        private long round;
+
+        @Setup
+        public void setUp() {
+            cache = cache(2000);
+            plan = cache.plan(QUERY, null);
+            result = list(1);
+        }
+
+        void fill() {
+            for (int i = 0; i < matching; i++) {
+                cache.store(cache.lookup("key-" + round + "-" + i, plan).block(), result, plan);
+            }
+            round++;
+        }
+    }
+
     /** One interceptor for all callers; consecutive tickets share a key. */
     @State(Scope.Benchmark)
     public static class Shared {
@@ -226,5 +252,19 @@ public class GraphQlResponseCacheBenchmark {
     @Benchmark
     public void evictUnrelatedService(Filled state) {
         state.cache.evictServices(Set.of("bench.Other"));
+    }
+
+    /** Baseline for {@link #refillAndEvict}: the same stores, no eviction. */
+    @Benchmark
+    public void refillOnly(Refilled state) {
+        state.fill();
+        state.cache.invalidateAll();
+    }
+
+    /** Stores {@code matching} entries then evicts them by service; subtract {@link #refillOnly}. */
+    @Benchmark
+    public void refillAndEvict(Refilled state) {
+        state.fill();
+        state.cache.evictServices(state.plan.services());
     }
 }
