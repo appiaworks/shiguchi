@@ -89,6 +89,13 @@ and Boot's `spring.r2dbc.*` settings; the gateway uses Boot's `DatabaseClient` a
   history gets a local numeric id nobody resumes from.
 - Expect 1–5 ms from publish to delivery on a database on the same network, against under a
   millisecond with Redis; the numbers are in [the benchmarks](../../../shiguchi-benchmarks/README.md#push-jdk-25-windows-11-loopback-2026-10-08).
+- **Statement timeout.** R2DBC has no per-statement timeout, so `postgres.statement-timeout`
+  (default `0`, off) is applied through the connection: the store and the broker's own client set
+  the session `statement_timeout` when they take a connection and reset it to `0` before it goes
+  back to the pool, so a pool you share is not left limited. That costs two extra round trips per
+  operation. The long-lived LISTEN connection is not limited. It builds a plain `DatabaseClient`
+  over your `ConnectionFactory`. To limit every statement at no per-operation cost, put
+  `options=-c statement_timeout=60000` in the R2DBC URL of a pool dedicated to the gateway.
 
 Mixing is allowed (`broker: REDIS, store: POSTGRES`); with `broker: POSTGRES` and another store,
 events above the notification cap cannot be read back and are refused.
@@ -173,8 +180,8 @@ R2DBC and JDBC on the classpath), so declare the `DataSource` as a bean of your 
 - **Query timeout.** Every statement of the store and the broker carries `query-timeout` (default
   `60s`, `0` disables), so a stalled database fails the call instead of holding a blocking-pool thread
   until the driver gives up. The Postgres engine (R2DBC) has no per-statement limit in the driver
-  API: set `statement_timeout` on the connection (for example `options=-c statement_timeout=60000`
-  in the R2DBC URL).
+  API: use `postgres.statement-timeout` (see above) or set `statement_timeout` on the connection
+  (for example `options=-c statement_timeout=60000` in the R2DBC URL).
 - **Cost.** On an in-memory H2 (JDK 25, loopback, 50 ms poll interval) an append through
   `PushPublisher.publish` is about 40 µs, and an HTTP publish reaches an SSE subscriber in about
   51 ms, which is the poll interval: the engine is as fast as it is polled. See

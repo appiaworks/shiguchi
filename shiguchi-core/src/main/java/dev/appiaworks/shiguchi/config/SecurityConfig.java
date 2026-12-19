@@ -71,6 +71,16 @@ public class SecurityConfig {
      */
     private boolean endStreamsAtTokenExpiry = true;
 
+    /**
+     * The authority a caller needs for the destructive actuator writes of the default chain
+     * ({@code DELETE} on {@code gateway-cache}). Empty (default): any authenticated caller, as the
+     * endpoint has always been. Set (say {@code GATEWAY_ADMIN}): the caller must hold it as
+     * {@code GATEWAY_ADMIN}, {@code ROLE_GATEWAY_ADMIN} or {@code SCOPE_GATEWAY_ADMIN}, else 403.
+     * Authentication stays required either way. Has no effect when you define your own
+     * {@code SecurityWebFilterChain}.
+     */
+    private String adminAuthority = "";
+
     public enum Mode {
         PERMIT_ALL,
         AUTHENTICATED

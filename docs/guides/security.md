@@ -540,7 +540,7 @@ means the endpoint is treated like any other transcoded route (open under `PERMI
 | `gateway-traffic` | traffic split, drained versions | `POST` sets weights or a rollout step, `DELETE` resets | **Always gated** |
 | `gateway-push` ([push](cursus/index.md), when `shiguchi.cursus.enabled`) | overview, namespaces, messages and more | `POST`, `DELETE` (publish, republish, tombstone, ...) | **Always gated** (the endpoint also authorizes per namespace) |
 | `gateway-bff-sessions` (BFF, when `shiguchi.bff.enabled`) | one subject's sessions | `DELETE` ends them | **Always gated**, reads too, and needs `shiguchi.bff.admin.role` |
-| `gateway-cache` (`rest.response-cache`) | hit, miss and size counters | `DELETE` empties it or one service's entries | **`DELETE` always gated**; reads follow the mode |
+| `gateway-cache` (`rest.response-cache`) | hit, miss and size counters | `DELETE` empties it or one service's entries | **`DELETE` always gated** (any authenticated caller, or `shiguchi.security.admin-authority` when set); reads follow the mode |
 
 The table names each endpoint by its URL, `/actuator/<name>`. Since 1.0 the endpoint ids are camelCase
 (`gatewayRoutes`, `gatewayTraffic`, ...), the form Spring Boot accepts without a startup warning; the URLs keep

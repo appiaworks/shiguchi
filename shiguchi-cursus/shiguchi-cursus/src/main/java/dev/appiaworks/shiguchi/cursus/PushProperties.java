@@ -376,6 +376,17 @@ public class PushProperties {
          * keep a history.
          */
         private int notifyMaxBytes = 7900;
+
+        /**
+         * Server-side time limit for each statement the engine runs (store and archive queries,
+         * sweeps, claims); a statement over it fails with {@code canceling statement due to
+         * statement timeout} and the operation reports an error. R2DBC has no per-statement
+         * timeout, so it is set as the session {@code statement_timeout} on each connection the
+         * engine takes from the pool and cleared when it is released (two extra round trips per
+         * operation; the application's other queries on a shared pool are untouched). Zero (the
+         * default) sets nothing. The {@code LISTEN} connection of the broker is not limited.
+         */
+        private Duration statementTimeout = Duration.ZERO;
     }
 
     /**

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `shiguchi.security.admin-authority`: the authority `DELETE /actuator/gateway-cache` needs (matched as `X`, `ROLE_X` or `SCOPE_X`); empty keeps "any authenticated caller".
+- `shiguchi.cursus.postgres.statement-timeout`: a server-side time limit for the Postgres push store and broker statements. R2DBC has no per-statement timeout, so it is applied as the connection's `statement_timeout` for the time a connection is in use, then reset; off by default.
+
+### Security
+
+- With `shiguchi.cursus.admin.role` empty, the `gateway-push` endpoint's writes now answer `401` to an anonymous caller on their own, instead of relying on the security chain; reads are unchanged.
+
 ### Changed
 
 - Request-path logging does no work when its level is off: the outbound gRPC logging interceptor no longer wraps calls without DEBUG or TRACE, the access log builds no line when `dev.appiaworks.shiguchi.access` is below INFO, and the gRPC proxy builds its DEBUG caller hint only when DEBUG is on.
