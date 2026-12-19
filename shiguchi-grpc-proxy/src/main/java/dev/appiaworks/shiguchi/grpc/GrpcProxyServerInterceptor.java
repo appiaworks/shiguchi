@@ -140,7 +140,9 @@ public class GrpcProxyServerInterceptor implements ServerInterceptor, org.spring
             }
         }
 
-        log.debug("gRPC proxy: {} caller={}", fullMethod, extractCallerHint(headers));
+        if (log.isDebugEnabled()) {
+            log.debug("gRPC proxy: {} caller={}", fullMethod, extractCallerHint(headers));
+        }
 
         if (!enforcing() || isHosted(fullMethod)) {
             return next.startCall(call, headers);
