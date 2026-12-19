@@ -83,6 +83,58 @@ class PushEndpointWriteGateTest {
     }
 
     @Test
+    @DisplayName("a caller without the admin role is refused the archive, connections, audit and DLQ reads")
+    void given_caller_without_admin_role_when_user_data_read_should_respond_forbidden() {
+        SecurityContext user = context(authenticated("bob", "ROLE_USER"));
+
+        for (String section : new String[] {"messages", "connections", "audit", "dlq", "sessions", "groups", "jobs"}) {
+            assertThat(endpoint.section(section, null, null, null, null, null, null, null, null, null, null, null, user)
+                            .getStatus())
+                    .as(section)
+                    .isEqualTo(403);
+        }
+        assertThat(endpoint.item("messages", "1", "orders:1", user).getStatus()).isEqualTo(403);
+        assertThat(endpoint.deliveries("messages", "1", "deliveries", "orders:1", null, user)
+                        .getStatus())
+                .isEqualTo(403);
+    }
+
+    @Test
+    @DisplayName("a caller holding the admin role reads the connections")
+    void given_admin_role_when_connections_read_should_respond_ok() {
+        WebEndpointResponse<Object> response = endpoint.section(
+                "connections",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                context(authenticated("alice", "ROLE_PUSH_ADMIN")));
+
+        assertThat(response.getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    @DisplayName("namespaces and topics stay readable without the admin role")
+    void given_caller_without_admin_role_when_configuration_read_should_respond_ok() {
+        SecurityContext user = context(authenticated("bob", "ROLE_USER"));
+
+        assertThat(endpoint.section(
+                                "namespaces", null, null, null, null, null, null, null, null, null, null, null, user)
+                        .getStatus())
+                .isEqualTo(200);
+        assertThat(endpoint.section("topics", null, null, null, null, null, null, null, null, null, null, null, user)
+                        .getStatus())
+                .isEqualTo(200);
+    }
+
+    @Test
     @DisplayName("a test publish to an undeclared namespace responds 404")
     void given_undeclared_namespace_when_published_should_respond_not_found() {
         WebEndpointResponse<Object> response =

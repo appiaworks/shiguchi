@@ -194,17 +194,17 @@ class PushSourcesHooksEndToEndTest {
             assertThat(frames.get(0).event()).isEqualTo("orders:42");
             assertThat(metrics.sources()).isEqualTo(1);
 
-            JsonNode overview = get(ADMIN, null);
+            JsonNode overview = get(ADMIN, ADMIN_TOKEN);
             JsonNode source = overview.at("/engine/sources/0");
             assertThat(source.get("name").asString()).isEqualTo("orders-stream");
             assertThat(source.get("state").asString()).isEqualTo("owner");
             assertThat(source.get("shared").asBoolean()).isTrue();
             assertThat(source.get("published").asLong()).isPositive();
             assertThat(source.get("kind").asString()).contains("GRPC_STREAM", "ev.Orders/Events");
-            assertThat(get(ADMIN + "/sources", null).get("sources")).hasSize(1);
+            assertThat(get(ADMIN + "/sources", ADMIN_TOKEN).get("sources")).hasSize(1);
             assertThat(overview.at("/engine/hooks/count").asInt()).isEqualTo(1);
             assertThat(overview.at("/engine/hooks/names").get(0).asString()).isEqualTo("GrpcPushHook");
-            JsonNode namespaces = get(ADMIN + "/namespaces", null).get("namespaces");
+            JsonNode namespaces = get(ADMIN + "/namespaces", ADMIN_TOKEN).get("namespaces");
             assertThat(namespaces).extracting(n -> n.get("name").asString()).contains("orders");
         } finally {
             stream.dispose();
@@ -260,8 +260,8 @@ class PushSourcesHooksEndToEndTest {
     @DisplayName(
             "GIVEN messages the template cannot map WHEN they arrive SHOULD land in the dead-letter queue, where the admin retries one to a chosen topic and deletes the other; other callers are refused")
     void given_unmappableMessages_when_arrived_should_deadLetterForRetryOrDelete() {
-        awaitTrue(() -> get(ADMIN + "/dlq", null).get("dlq").size() >= 2);
-        JsonNode dlq = get(ADMIN + "/dlq?q=orders-stream", null).get("dlq");
+        awaitTrue(() -> get(ADMIN + "/dlq", ADMIN_TOKEN).get("dlq").size() >= 2);
+        JsonNode dlq = get(ADMIN + "/dlq?q=orders-stream", ADMIN_TOKEN).get("dlq");
         JsonNode first = dlq.get(0);
         assertThat(first.get("source").asString()).isEqualTo("orders-stream");
         assertThat(first.get("reason").asString()).startsWith("topic:");
@@ -270,8 +270,9 @@ class PushSourcesHooksEndToEndTest {
         assertThat(first.get("data").asString()).contains("\"status\":\"no-order\"");
         String retryId = first.get("id").asString();
         String deleteId = dlq.get(1).get("id").asString();
-        assertThat(get(ADMIN + "/dlq/" + retryId, null).get("id").asString()).isEqualTo(retryId);
-        assertThat(get(ADMIN + "/dlq?q=nope", null).get("dlq")).isEmpty();
+        assertThat(get(ADMIN + "/dlq/" + retryId, ADMIN_TOKEN).get("id").asString())
+                .isEqualTo(retryId);
+        assertThat(get(ADMIN + "/dlq?q=nope", ADMIN_TOKEN).get("dlq")).isEmpty();
 
         List<ServerSentEvent<String>> frames = new CopyOnWriteArrayList<>();
         Disposable stream = subscribe("orders:manual", frames);
@@ -287,16 +288,17 @@ class PushSourcesHooksEndToEndTest {
             assertThat(retried.get("eventId").asString()).isNotBlank();
             awaitTrue(() -> !frames.isEmpty());
             assertThat(parse(frames.get(0).data()).get("status").asString()).isEqualTo("no-order");
-            assertThat(status("GET", ADMIN + "/dlq/" + retryId, null, null)).isEqualTo(404);
+            assertThat(status("GET", ADMIN + "/dlq/" + retryId, null, ADMIN_TOKEN))
+                    .isEqualTo(404);
 
             assertThat(status("DELETE", ADMIN + "/dlq/" + deleteId, null, null)).isEqualTo(401);
             assertThat(status("DELETE", ADMIN + "/dlq/" + deleteId, null, ADMIN_TOKEN))
                     .isEqualTo(200);
             assertThat(status("DELETE", ADMIN + "/dlq/" + deleteId, null, ADMIN_TOKEN))
                     .isEqualTo(404);
-            JsonNode audit = get(ADMIN + "/audit", null).get("audit");
+            JsonNode audit = get(ADMIN + "/audit", ADMIN_TOKEN).get("audit");
             assertThat(audit).extracting(e -> e.get("action").asString()).contains("dlq_retry", "dlq_delete");
-            assertThat(get(ADMIN, null).at("/engine/dlq/added").asLong()).isGreaterThanOrEqualTo(2);
+            assertThat(get(ADMIN, ADMIN_TOKEN).at("/engine/dlq/added").asLong()).isGreaterThanOrEqualTo(2);
         } finally {
             stream.dispose();
         }

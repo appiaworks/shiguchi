@@ -16,8 +16,9 @@ import reactor.core.publisher.Mono;
  * query streamed as NDJSON, one event per line as the message views render it
  * ({@code admin.payload-visibility} applies), up to {@code limit} (default 10 000, at most
  * 100 000). Served on the push path rather than the actuator endpoint, whose layer collects a
- * stream into one body; gated the same way: an authenticated caller holding {@code admin.role}
- * when one is set. Recorded in the audit log with the number of lines.
+ * stream into one body; an authenticated caller holding {@code admin.role}. With no role set
+ * the export is off ({@code 403}): it dumps the archive across every namespace, so it is not
+ * left to "any authenticated user". Recorded in the audit log with the number of lines.
  */
 public final class PushExportHandler {
 
@@ -41,6 +42,10 @@ public final class PushExportHandler {
                         return Mono.error(PushException.unauthenticated("the export needs an authenticated caller"));
                     }
                     String role = properties.getAdmin().getRole();
+                    if (role == null || role.isBlank()) {
+                        return Mono.error(PushException.forbidden(
+                                "the export is off until shiguchi.cursus.admin.role names the role that may use it"));
+                    }
                     if (!PushAdminGate.holdsRole(auth, role)) {
                         return Mono.error(
                                 PushException.forbidden("role " + role + " required (shiguchi.cursus.admin.role)"));

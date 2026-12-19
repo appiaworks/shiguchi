@@ -65,8 +65,8 @@ class PushEndpointArchiveTest {
         PushReport plain = new PushReport(props, broker, store, metrics, connections, publisher);
         PushEndpoint plainEndpoint = new PushEndpoint(plain, props);
 
-        WebEndpointResponse<Object> response =
-                plainEndpoint.section("messages", null, null, null, null, null, null, null, null, null, null, null);
+        WebEndpointResponse<Object> response = plainEndpoint.section(
+                "messages", null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(response.getStatus()).isEqualTo(404);
         assertThat(body(response)).containsEntry("error", "no_archive");
@@ -94,7 +94,7 @@ class PushEndpointArchiveTest {
     void given_archived_event_when_fetched_should_respond_ok() {
         String id = publish("orders:1");
 
-        WebEndpointResponse<Object> response = endpoint.item("messages", id, "orders:1");
+        WebEndpointResponse<Object> response = endpoint.item("messages", id, "orders:1", null);
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(body(response)).containsEntry("id", id);
@@ -132,7 +132,7 @@ class PushEndpointArchiveTest {
         endpoint.delete("messages", id, "orders:1", null);
 
         WebEndpointResponse<Object> response =
-                endpoint.section("audit", null, null, null, null, null, null, null, null, null, null, null);
+                endpoint.section("audit", null, null, null, null, null, null, null, null, null, null, null, null);
 
         List<Map<String, Object>> audit =
                 (List<Map<String, Object>>) body(response).get("audit");
@@ -162,7 +162,7 @@ class PushEndpointArchiveTest {
     }
 
     private WebEndpointResponse<Object> messages(String topic, String from, String limit) {
-        return endpoint.section("messages", null, null, topic, null, from, null, null, null, null, null, limit);
+        return endpoint.section("messages", null, null, topic, null, from, null, null, null, null, null, limit, null);
     }
 
     @SuppressWarnings("unchecked")

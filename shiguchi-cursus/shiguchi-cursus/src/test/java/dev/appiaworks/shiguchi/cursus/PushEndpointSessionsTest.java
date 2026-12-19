@@ -136,7 +136,7 @@ class PushEndpointSessionsTest {
 
     /** The sessions section with a name prefix (q) and a limit; every other filter left unset. */
     private WebEndpointResponse<Object> sessions(String prefix, String limit) {
-        return endpoint.section("sessions", prefix, null, null, null, null, null, null, null, null, null, limit);
+        return endpoint.section("sessions", prefix, null, null, null, null, null, null, null, null, null, limit, null);
     }
 
     @SuppressWarnings("unchecked")

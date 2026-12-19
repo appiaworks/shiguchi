@@ -520,7 +520,7 @@ means the endpoint is treated like any other transcoded route (open under `PERMI
 | `gateway-traffic` | traffic split, drained versions | `POST` sets weights or a rollout step, `DELETE` resets | **Always gated** |
 | `gateway-push` ([push](cursus/index.md), when `shiguchi.cursus.enabled`) | overview, namespaces, messages and more | `POST`, `DELETE` (publish, republish, tombstone, ...) | **Always gated** (the endpoint also authorizes per namespace) |
 | `gateway-bff-sessions` (BFF, when `shiguchi.bff.enabled`) | one subject's sessions | `DELETE` ends them | **Always gated**, reads too, and needs `shiguchi.bff.admin.role` |
-| `gateway-cache` (`rest.response-cache`) | hit, miss and size counters | `DELETE` empties it or one service's entries | **Follows the mode**: not gated by the gateway |
+| `gateway-cache` (`rest.response-cache`) | hit, miss and size counters | `DELETE` empties it or one service's entries | **`DELETE` always gated**; reads follow the mode |
 
 The table names each endpoint by its URL, `/actuator/<name>`. Since 1.0 the endpoint ids are camelCase
 (`gatewayRoutes`, `gatewayTraffic`, ...), the form Spring Boot accepts without a startup warning; the URLs keep
@@ -531,9 +531,9 @@ An endpoint moved with `management.endpoints.web.path-mapping` (under either spe
 `/actuator/admin/refresh` here.
 
 Reads of every endpoint follow the mode. Under the default `PERMIT_ALL`, an exposed read is therefore open to
-anyone who can reach the port, and so is the `DELETE` of `gateway-cache`. The routes, relationships and
+anyone who can reach the port. The routes, relationships and
 discovery reports describe your backends (service names, paths, types), and `gateway-push` reads can list
-messages; do not expose them to an untrusted network without restricting them.
+messages (set `shiguchi.cursus.admin.role` to put the message, connection, audit, DLQ, session, group and delivery reads behind a role); do not expose them to an untrusted network without restricting them.
 
 Expose only what you use, and keep `health` for probes:
 

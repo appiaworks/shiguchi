@@ -19,7 +19,7 @@ Part of the [cursus guide](index.md).
 | `shiguchi.cursus.session-check-interval` | `30s` | How often a connection opened with the session cookie checks that its session is still active (at least `5s`); the longest it outlives a logout on another instance |
 | `shiguchi.cursus.ws.enabled` | `true` | Serve `GET <path>/ws` |
 | `shiguchi.cursus.ws.allowed-origins` | `[]` | Browser origins allowed besides the gateway's own; `*` for any |
-| `shiguchi.cursus.admin.role` | `` | Role the `gateway-push` writes need; empty: any authenticated caller |
+| `shiguchi.cursus.admin.role` | `` | Role the `gateway-push` writes and user-data reads need, and the NDJSON export; empty: writes need any authenticated caller, reads stay open, export is off (`403`) |
 | `shiguchi.cursus.admin.payload-visibility` | `METADATA` | What the message views show of an archived event: `NONE`, `METADATA` (no payload), `FULL` |
 | `shiguchi.cursus.admin.republish.max-batch` / `rate-per-second` / `namespaces` | `10000` / `500` / `[]` | Bulk republish: most events per job, events per second, namespaces a republish may target (empty: any) |
 | `shiguchi.cursus.archive.retention` | `0` | How long every event stays searchable and republishable; `0` turns the archive off. Needs store `POSTGRES` or `JDBC` (its table), `REDIS` (Streams shared by every instance) or `MEMORY` (a per-instance ring), or a `PushArchive` bean |

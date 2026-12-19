@@ -195,7 +195,7 @@ class PushEndpointGroupsTest {
 
     /** The groups section with a name prefix (q) and every other filter, limit included, left unset. */
     private WebEndpointResponse<Object> groupsSection(String prefix) {
-        return endpoint.section("groups", prefix, null, null, null, null, null, null, null, null, null, null);
+        return endpoint.section("groups", prefix, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     @SuppressWarnings("unchecked")

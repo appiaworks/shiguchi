@@ -48,7 +48,7 @@ class PushEndpointTest {
     @DisplayName("the namespaces section responds 200 with a namespaces key")
     void given_namespaces_section_when_read_should_respond_ok_with_namespaces_key() {
         WebEndpointResponse<Object> response =
-                endpoint.section("namespaces", null, null, null, null, null, null, null, null, null, null, null);
+                endpoint.section("namespaces", null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(response.getBody())
@@ -60,7 +60,7 @@ class PushEndpointTest {
     @DisplayName("the topics section responds 200 with a topics key")
     void given_topics_section_when_read_should_respond_ok_with_topics_key() {
         WebEndpointResponse<Object> response =
-                endpoint.section("topics", null, null, null, null, null, null, null, null, null, null, null);
+                endpoint.section("topics", null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(response.getBody())
@@ -72,7 +72,7 @@ class PushEndpointTest {
     @DisplayName("the connections section responds 200 with a connections key")
     void given_connections_section_when_read_should_respond_ok_with_connections_key() {
         WebEndpointResponse<Object> response =
-                endpoint.section("connections", null, null, null, null, null, null, null, null, null, null, null);
+                endpoint.section("connections", null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(response.getBody())
@@ -84,7 +84,7 @@ class PushEndpointTest {
     @DisplayName("an unknown section responds 404")
     void given_unknown_section_when_read_should_respond_not_found() {
         WebEndpointResponse<Object> response =
-                endpoint.section("bogus", null, null, null, null, null, null, null, null, null, null, null);
+                endpoint.section("bogus", null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(response.getStatus()).isEqualTo(404);
     }

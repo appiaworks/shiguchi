@@ -157,24 +157,27 @@ class PushRedisArchiveEndToEndTest {
         String b = publish("ticker:search/b", "{\"n\":2}", "{\"region\":\"us\"}");
         publish("orders:search", "{\"n\":3}", "{\"region\":\"eu\"}");
 
-        JsonNode overview = get(ADMIN, null);
+        JsonNode overview = get(ADMIN, ADMIN_TOKEN);
         assertThat(overview.at("/engine/archive/enabled").asBoolean()).isTrue();
         assertThat(overview.at("/engine/archive/retention").asString()).isEqualTo("PT1H");
 
-        JsonNode all = get(ADMIN + "/messages?topic=ticker:search/*", null).get("messages");
+        JsonNode all =
+                get(ADMIN + "/messages?topic=ticker:search/*", ADMIN_TOKEN).get("messages");
         assertThat(all).extracting(m -> m.get("id").asString()).containsExactly(b, a);
         assertThat(all.get(0).get("data").asString()).isEqualTo("{\"n\":2}");
         assertThat(all.get(0).get("attributes").get("region").asString()).isEqualTo("us");
 
-        JsonNode eu = get(ADMIN + "/messages?attr=region:eu&limit=10", null).get("messages");
+        JsonNode eu =
+                get(ADMIN + "/messages?attr=region:eu&limit=10", ADMIN_TOKEN).get("messages");
         assertThat(eu).extracting(m -> m.get("topic").asString()).containsExactly("orders:search", "ticker:search/a");
 
-        JsonNode one = get(ADMIN + "/messages/" + a + "?topic=ticker:search/a", null);
+        JsonNode one = get(ADMIN + "/messages/" + a + "?topic=ticker:search/a", ADMIN_TOKEN);
         assertThat(one.get("id").asString()).isEqualTo(a);
         assertThat(one.get("tombstoned").asBoolean()).isFalse();
-        assertThat(status("GET", ADMIN + "/messages/nope?topic=ticker:search/a", null))
+        assertThat(status("GET", ADMIN + "/messages/nope?topic=ticker:search/a", ADMIN_TOKEN))
                 .isEqualTo(404);
-        assertThat(status("GET", ADMIN + "/messages?from=yesterday", null)).isEqualTo(400);
+        assertThat(status("GET", ADMIN + "/messages?from=yesterday", ADMIN_TOKEN))
+                .isEqualTo(400);
     }
 
     @Test
@@ -209,7 +212,7 @@ class PushRedisArchiveEndToEndTest {
             assertThat(frames.get(0).id()).isEqualTo(copy);
             assertThat(frames.get(0).data()).isEqualTo("{\"n\":7}");
 
-            JsonNode archived = get(ADMIN + "/messages/" + copy + "?topic=orders:repub", null);
+            JsonNode archived = get(ADMIN + "/messages/" + copy + "?topic=orders:repub", ADMIN_TOKEN);
             JsonNode attrs = archived.get("attributes");
             assertThat(attrs.get("origin_id").asString()).isEqualTo(id);
             assertThat(attrs.get("origin_topic").asString()).isEqualTo("orders:repub");
@@ -244,7 +247,7 @@ class PushRedisArchiveEndToEndTest {
         assertThat(status("DELETE", ADMIN + "/messages/" + second + "?topic=orders:tomb", ADMIN_TOKEN))
                 .isEqualTo(404);
 
-        JsonNode redacted = get(ADMIN + "/messages/" + second + "?topic=orders:tomb", null);
+        JsonNode redacted = get(ADMIN + "/messages/" + second + "?topic=orders:tomb", ADMIN_TOKEN);
         assertThat(redacted.get("tombstoned").asBoolean()).isTrue();
         assertThat(redacted.get("tombstonedBy").asString()).isEqualTo("ops");
         assertThat(redacted.get("data").asString()).isEqualTo("null");

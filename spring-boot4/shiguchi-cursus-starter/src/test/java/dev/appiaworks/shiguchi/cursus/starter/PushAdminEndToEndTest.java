@@ -115,16 +115,18 @@ class PushAdminEndToEndTest {
     @Test
     @DisplayName("GIVEN the endpoint exposed WHEN read anonymously SHOULD answer the overview and the lists")
     void given_exposed_when_readAnonymously_should_answerOverviewAndLists() {
-        JsonNode overview = get("/actuator/gateway-push", null);
+        JsonNode overview = get("/actuator/gateway-push", ADMIN_TOKEN);
         assertThat(overview.get("engine").get("broker").asString()).isEqualTo("MEMORY");
         assertThat(overview.get("namespaces").asInt()).isEqualTo(2);
         assertThat(overview.get("path").asString()).isEqualTo("/push");
-        JsonNode namespaces = get("/actuator/gateway-push/namespaces", null).get("namespaces");
+        JsonNode namespaces =
+                get("/actuator/gateway-push/namespaces", ADMIN_TOKEN).get("namespaces");
         assertThat(namespaces).extracting(n -> n.get("name").asString()).containsExactlyInAnyOrder("ticker", "orders");
-        assertThat(get("/actuator/gateway-push/topics", null).get("topics")).isEmpty();
-        assertThat(get("/actuator/gateway-push/connections", null).get("connections"))
+        assertThat(get("/actuator/gateway-push/topics", ADMIN_TOKEN).get("topics"))
                 .isEmpty();
-        assertThat(status("GET", "/actuator/gateway-push/bogus", null)).isEqualTo(404);
+        assertThat(get("/actuator/gateway-push/connections", ADMIN_TOKEN).get("connections"))
+                .isEmpty();
+        assertThat(status("GET", "/actuator/gateway-push/bogus", ADMIN_TOKEN)).isEqualTo(404);
     }
 
     @Test
@@ -142,12 +144,13 @@ class PushAdminEndToEndTest {
                 .subscribe(frames::add);
         awaitTrue(() -> metrics.connections() == before + 1);
 
-        JsonNode topics = get("/actuator/gateway-push/topics?q=ticker", null).get("topics");
+        JsonNode topics =
+                get("/actuator/gateway-push/topics?q=ticker", ADMIN_TOKEN).get("topics");
         assertThat(topics).hasSize(1);
         assertThat(topics.get(0).get("topic").asString()).isEqualTo("ticker:btc");
         assertThat(topics.get(0).get("subscribers").asInt()).isEqualTo(1);
-        JsonNode connections =
-                get("/actuator/gateway-push/connections?topic=ticker:btc", null).get("connections");
+        JsonNode connections = get("/actuator/gateway-push/connections?topic=ticker:btc", ADMIN_TOKEN)
+                .get("connections");
         assertThat(connections).hasSize(1);
         String id = connections.get(0).get("id").asString();
         assertThat(connections.get(0).get("transport").asString()).isEqualTo("sse");
