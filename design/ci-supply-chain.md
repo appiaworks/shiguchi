@@ -35,9 +35,12 @@ with an empty signing key. So it needs the owner to do the settings change in th
 workflow PR. Required reviewers would also stop the unattended tag run, so leave them off, or accept an approval click per release.
 
 ### Gradle dependency verification (`gradle/verification-metadata.xml`)
-Added for the root build and `buildSrc` (SHA-256 checksums, signatures off). `samples/` and the Maven
-sample are not covered: they resolve this project's own artifacts from `~/.m2`, which change on every
-build. Platform binaries (protoc, protoc-gen-grpc-java, Node) are added by hand for the platforms the
+Added for the root build and `buildSrc` (SHA-256 checksums, signatures off). `samples/` has its own
+file (`samples/gradle/verification-metadata.xml`): it trusts the `io.github.appiaworks` group
+(`trusted-artifacts`) because those artifacts resolve from `~/.m2` and change on every build, and
+pins everything third-party. It must be generated from an empty Gradle user home, or the `.pom`
+files a warm cache skips are missing and CI's cold cache fails. The Maven sample is still not
+covered. Platform binaries (protoc, protoc-gen-grpc-java, Node) are added by hand for the platforms the
 generating machine did not download; CONTRIBUTING.md has the regenerate steps. Open: Renovate must
 regenerate the file on its PRs (check the first one after merge), or automerge breaks on every bump.
 

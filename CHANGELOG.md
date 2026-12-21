@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The `samples/` Gradle build now verifies third-party dependency checksums (`samples/gradle/verification-metadata.xml`), like the root build and `buildSrc`; this project's own `io.github.appiaworks` artifacts are trusted, not pinned.
 - With `shiguchi.cursus.admin.role` empty, the `gateway-push` endpoint's writes now answer `401` to an anonymous caller on their own, instead of relying on the security chain; reads are unchanged.
 
 ### Changed
