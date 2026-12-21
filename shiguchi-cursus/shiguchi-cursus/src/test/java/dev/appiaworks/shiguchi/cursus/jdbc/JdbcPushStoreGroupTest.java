@@ -55,6 +55,13 @@ abstract class JdbcPushStoreGroupTest {
         store.afterPropertiesSet();
     }
 
+    private JdbcPushStore newStore() {
+        PushProperties.Jdbc config = new PushProperties.Jdbc();
+        config.setTable(table);
+        config.setSweepInterval(Duration.ZERO);
+        return new JdbcPushStore(jdbc.getDataSource(), config);
+    }
+
     @AfterAll
     void stop() {
         if (store != null) store.destroy();
@@ -226,5 +233,86 @@ abstract class JdbcPushStoreGroupTest {
         assertThat(claim("m1", 10)).isEmpty();
         PushEvent e2 = append();
         assertHandedOut(claim("m1", 10), e2, 1);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a group with 250 new events WHEN one member claims them all in one call SHOULD hand out every event once, in order, with one claim row each")
+    void given_manyEvents_when_oneMemberClaimsAll_should_handOutEachOnceInOrder() {
+        openGroup();
+        List<String> expected = new java.util.ArrayList<>();
+        for (int i = 0; i < 250; i++) {
+            PushEvent event = new PushEvent(jobs, null, "{}".getBytes(), null, null, null);
+            expected.add(store.append(event, 1000, HOUR).block().id());
+        }
+
+        List<Claimed> claimed = claim("m1", 1000);
+
+        assertThat(ids(claimed)).containsExactlyElementsOf(expected);
+        assertThat(claimed).allMatch(c -> c.deliveries() == 1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM " + groupTable, Long.class))
+                .isEqualTo(250L);
+        assertThat(claim("m2", 1000)).isEmpty();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN a group whose claims lapsed WHEN another member reclaims with a smaller max SHOULD take the oldest events and count one more delivery for each")
+    void given_lapsedClaims_when_reclaimedWithSmallerMax_should_takeOldestAndCountDelivery() throws Exception {
+        openGroup();
+        List<String> expected = new java.util.ArrayList<>();
+        for (int i = 0; i < 10; i++) expected.add(append().id());
+        assertThat(claim("m1", 10)).hasSize(10);
+        jdbc.update("UPDATE " + groupTable + " SET claimed_at = 1");
+
+        List<Claimed> taken = claim("m2", 4);
+
+        assertThat(ids(taken)).containsExactlyElementsOf(expected.subList(0, 4));
+        assertThat(taken).allMatch(c -> c.deliveries() == 2);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM " + groupTable + " WHERE claimed_by = 'm2'", Long.class))
+                .isEqualTo(4L);
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN an event another member already staged WHEN a member claims that range SHOULD skip it and keep the cursor consistent")
+    void given_eventAlreadyClaimedByRival_when_memberClaims_should_skipIt() {
+        openGroup();
+        PushEvent e1 = append();
+        PushEvent e2 = append();
+        PushEvent e3 = append();
+        jdbc.update(
+                "INSERT INTO " + groupTable
+                        + " (group_name, topic, event_id, claimed_by, claimed_at, deliveries, msg_key)"
+                        + " VALUES (?, ?, ?, 'rival', ?, 1, NULL)",
+                GROUP,
+                jobs.toString(),
+                Long.parseLong(e2.id()),
+                System.currentTimeMillis());
+
+        List<Claimed> claimed = claim("m1", 10);
+
+        assertThat(ids(claimed)).containsExactly(e1.id(), e3.id());
+        assertThat(claim("m1", 10)).isEmpty();
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN an install created before the claim indexes existed WHEN the schema runs again SHOULD add them and leave the data alone")
+    void given_installWithoutClaimIndexes_when_schemaRunsAgain_should_addThem() {
+        openGroup();
+        PushEvent e1 = append();
+        assertThat(claim("m1", 10)).hasSize(1);
+        String index = table.replace('.', '_') + "_group_claimed";
+        jdbc.execute("DROP INDEX " + index);
+
+        newStore().afterPropertiesSet();
+
+        // Present again: a second drop only succeeds if the run recreated it. Rows are untouched.
+        jdbc.execute("DROP INDEX " + index);
+        newStore().afterPropertiesSet();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM " + groupTable, Long.class))
+                .isEqualTo(1L);
+        assertThat(e1.id()).isNotNull();
     }
 }

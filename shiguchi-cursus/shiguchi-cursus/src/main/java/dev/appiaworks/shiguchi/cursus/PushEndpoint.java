@@ -180,7 +180,7 @@ public class PushEndpoint {
 
     /** {@code POST groups/{group}/seek} and {@code POST sessions/{key}/seek}, body {@code {topic, to}} ({@code to}: an id, {@code first} or {@code head}). */
     private WebEndpointResponse<Object> seek(String section, String id, String topic, String to, SecurityContext ctx) {
-        WebEndpointResponse<Object> refused = gate(ctx);
+        WebEndpointResponse<Object> refused = gateWrite(ctx);
         if (refused != null) return refused;
         String by = principal(ctx);
         boolean group = "groups".equals(section);
@@ -203,7 +203,7 @@ public class PushEndpoint {
 
     /** {@code POST dlq/{id}/retry {"topic"?}}: publish a dead-lettered record again. */
     private WebEndpointResponse<Object> retryDlq(String id, String topic, SecurityContext ctx) {
-        WebEndpointResponse<Object> refused = gate(ctx);
+        WebEndpointResponse<Object> refused = gateWrite(ctx);
         if (refused != null) return refused;
         String by = principal(ctx);
         Map<String, Object> arguments = new LinkedHashMap<>();
@@ -227,7 +227,7 @@ public class PushEndpoint {
     @DeleteOperation
     public WebEndpointResponse<Object> delete(
             @Selector String section, @Selector String id, @Nullable String topic, SecurityContext ctx) {
-        WebEndpointResponse<Object> refused = gate(ctx);
+        WebEndpointResponse<Object> refused = gateWrite(ctx);
         if (refused != null) return refused;
         String by = principal(ctx);
         switch (section) {
@@ -306,7 +306,7 @@ public class PushEndpoint {
     /** {@code POST connections/{id}/send}: an event to one connection, wherever it lives, as the operator. */
     private WebEndpointResponse<Object> sendToConnection(
             String id, String data, boolean requireAck, Long timeoutMs, SecurityContext ctx) {
-        WebEndpointResponse<Object> refused = gate(ctx);
+        WebEndpointResponse<Object> refused = gateWrite(ctx);
         if (refused != null) return refused;
         if (data == null || data.isBlank()) return error(PushException.badRequest("data is required"));
         String by = principal(ctx);
@@ -338,7 +338,7 @@ public class PushEndpoint {
         if (!"publish".equals(section)) {
             return notFound("POST applies to publish, messages/republish and messages/{id}/republish");
         }
-        WebEndpointResponse<Object> refused = gate(ctx);
+        WebEndpointResponse<Object> refused = gateWrite(ctx);
         if (refused != null) return refused;
         if (topic == null || data == null) {
             return new WebEndpointResponse<>(
@@ -376,7 +376,7 @@ public class PushEndpoint {
         if (!"messages".equals(section) || !"republish".equals(action)) {
             return notFound("POST with two segments applies to messages/republish");
         }
-        WebEndpointResponse<Object> refused = gate(ctx);
+        WebEndpointResponse<Object> refused = gateWrite(ctx);
         if (refused != null) return refused;
         WebEndpointResponse<Object> noArchive = noArchive();
         if (noArchive != null) return noArchive;
@@ -435,7 +435,7 @@ public class PushEndpoint {
                     "POST with three segments applies to messages/{id}/republish, dlq/{id}/retry, connections/{id}/send,"
                             + " groups/{group}/seek and sessions/{key}/seek");
         }
-        WebEndpointResponse<Object> refused = gate(ctx);
+        WebEndpointResponse<Object> refused = gateWrite(ctx);
         if (refused != null) return refused;
         WebEndpointResponse<Object> noArchive = noArchive();
         if (noArchive != null) return noArchive;
@@ -534,6 +534,21 @@ public class PushEndpoint {
      * may proceed. With {@code admin.role} empty it stays open here, as the gateway's security
      * chain already requires an authenticated caller for the writes.
      */
+    /**
+     * The gate for a write. Like {@link #gate}, but with {@code admin.role} empty it still
+     * requires an authenticated caller, so a write never runs anonymously even when the gateway's
+     * own security chain is replaced or bypassed. Answers 401 {@code unauthenticated}.
+     */
+    private WebEndpointResponse<Object> gateWrite(SecurityContext ctx) {
+        String role = properties.getAdmin().getRole();
+        if ((role == null || role.isBlank()) && (ctx == null || ctx.getPrincipal() == null)) {
+            return new WebEndpointResponse<>(
+                    Map.of("error", "unauthenticated", "message", "an authenticated caller is required for writes"),
+                    401);
+        }
+        return gate(ctx);
+    }
+
     private WebEndpointResponse<Object> gate(SecurityContext ctx) {
         String role = properties.getAdmin().getRole();
         if (role == null || role.isBlank()) return null;

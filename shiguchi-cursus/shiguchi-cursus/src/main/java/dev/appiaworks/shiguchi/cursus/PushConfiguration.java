@@ -297,9 +297,11 @@ public class PushConfiguration {
         @ConditionalOnMissingBean(PushStore.class)
         @ConditionalOnProperty(prefix = "shiguchi.cursus", name = "store", havingValue = "POSTGRES")
         public dev.appiaworks.shiguchi.cursus.postgres.PostgresPushStore pushPostgresStore(
-                PushProperties properties, ObjectProvider<org.springframework.r2dbc.core.DatabaseClient> clients) {
+                PushProperties properties,
+                ObjectProvider<org.springframework.r2dbc.core.DatabaseClient> clients,
+                ObjectProvider<io.r2dbc.spi.ConnectionFactory> factories) {
             return new dev.appiaworks.shiguchi.cursus.postgres.PostgresPushStore(
-                    client(clients), properties.getPostgres(), properties.getArchive());
+                    client(clients, properties.getPostgres()), properties.getPostgres(), properties.getArchive());
         }
 
         @Bean
@@ -313,14 +315,18 @@ public class PushConfiguration {
             io.r2dbc.spi.ConnectionFactory factory = factories.getIfAvailable();
             if (factory == null) throw new IllegalStateException(NO_R2DBC);
             return new dev.appiaworks.shiguchi.cursus.postgres.PostgresPushBroker(
-                    factory, client(clients), properties.getPostgres(), stores::getIfAvailable);
+                    factory,
+                    client(clients, properties.getPostgres()),
+                    properties.getPostgres(),
+                    stores::getIfAvailable);
         }
 
         private static org.springframework.r2dbc.core.DatabaseClient client(
-                ObjectProvider<org.springframework.r2dbc.core.DatabaseClient> clients) {
+                ObjectProvider<org.springframework.r2dbc.core.DatabaseClient> clients, PushProperties.Postgres config) {
             org.springframework.r2dbc.core.DatabaseClient client = clients.getIfAvailable();
             if (client == null) throw new IllegalStateException(NO_R2DBC);
-            return client;
+            return dev.appiaworks.shiguchi.cursus.postgres.StatementTimeouts.limit(
+                    client, config.getStatementTimeout());
         }
 
         static final String NO_R2DBC = "shiguchi.cursus.broker or .store is POSTGRES but there is no R2DBC"

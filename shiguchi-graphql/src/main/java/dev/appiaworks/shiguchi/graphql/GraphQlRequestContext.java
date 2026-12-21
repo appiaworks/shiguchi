@@ -1,6 +1,8 @@
 package dev.appiaworks.shiguchi.graphql;
 
 import graphql.GraphQLContext;
+import java.util.List;
+import java.util.Map;
 import org.springframework.web.filter.reactive.ServerWebExchangeContextFilter;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
@@ -68,6 +70,17 @@ final class GraphQlRequestContext {
     static <T> Mono<T> within(GraphQLContext graphQlContext, Mono<T> publisher) {
         ContextView saved = saved(graphQlContext);
         return saved == null ? publisher : publisher.contextWrite(c -> c.putAll(saved));
+    }
+
+    /**
+     * As {@link #within(GraphQLContext, Mono)}, and marks the load as made for the request's caller,
+     * so the batch pipeline authorizes it against the route that serves it ({@link LoaderAuthorization}).
+     */
+    static <T> Mono<T> withCaller(GraphQLContext graphQlContext, Mono<T> publisher) {
+        Map<String, List<String>> found = GraphQlMetadata.requestHeaders(graphQlContext);
+        Map<String, List<String>> headers = found == null ? Map.of() : found;
+        Mono<T> marked = publisher.contextWrite(c -> c.put(LoaderAuthorization.CALLER_HEADERS, headers));
+        return within(graphQlContext, marked);
     }
 
     /** As {@link #within(GraphQLContext, Mono)}, for a stream. */

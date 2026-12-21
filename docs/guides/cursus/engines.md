@@ -89,6 +89,13 @@ and Boot's `spring.r2dbc.*` settings; the gateway uses Boot's `DatabaseClient` a
   history gets a local numeric id nobody resumes from.
 - Expect 1–5 ms from publish to delivery on a database on the same network, against under a
   millisecond with Redis; the numbers are in [the benchmarks](../../../shiguchi-benchmarks/README.md#push-jdk-25-windows-11-loopback-2026-10-08).
+- **Statement timeout.** R2DBC has no per-statement timeout, so `postgres.statement-timeout`
+  (default `0`, off) is applied through the connection: the store and the broker's own client set
+  the session `statement_timeout` when they take a connection and reset it to `0` before it goes
+  back to the pool, so a pool you share is not left limited. That costs two extra round trips per
+  operation. The long-lived LISTEN connection is not limited. It builds a plain `DatabaseClient`
+  over your `ConnectionFactory`. To limit every statement at no per-operation cost, put
+  `options=-c statement_timeout=60000` in the R2DBC URL of a pool dedicated to the gateway.
 
 Mixing is allowed (`broker: REDIS, store: POSTGRES`); with `broker: POSTGRES` and another store,
 events above the notification cap cannot be read back and are refused.
@@ -151,11 +158,17 @@ R2DBC and JDBC on the classpath), so declare the `DataSource` as a bean of your 
   The statements are in `JdbcPushSchema`, per dialect, for administrators who run them
   themselves (`create-schema: false`); where the database has no `IF NOT EXISTS` the runner
   ignores the "already exists" error instead. Names (topic, key, group, member) are stored in
-  `VARCHAR(255)`.
+  `VARCHAR(255)`. The schema also creates the indexes the trim, the sweep and the group claim
+  read (`_history`, `_tombstoned`, `_group_claimed`, `_group_key`, `_session_expires`,
+  `_connection_expires`, `_trim_updated`, and with the archive on `_archived`). Every statement is
+  idempotent, so an existing install gets the indexes the next time it starts with `create-schema:
+  true`; with `create-schema: false` run the new `CREATE INDEX` statements from `JdbcPushSchema`
+  once (on a large table, with your database's online-index option).
 - **Consumer groups claim by optimistic update**, not `FOR UPDATE SKIP LOCKED` (which is not
   portable). A member reads candidate rows, then takes each with an `UPDATE ... WHERE claimed_at =
   <the value it read>`; the row count says whether it won, so of two members racing for a row
-  exactly one gets it. `ordering: KEY` works the same way and checks, after winning a row, that no
+  exactly one gets it. A claim sends its inserts and updates as JDBC batches, so claiming N events
+  costs a handful of round trips, not N. `ordering: KEY` works the same way and checks, after winning a row, that no
   other member holds a sibling with the same key live; two members racing for siblings both hand
   their claim back and retry on the next claim rather than break the order.
 - **Archive search** is range (topic, id, time), attributes (`LIKE` over the stored JSON text, an
@@ -167,8 +180,8 @@ R2DBC and JDBC on the classpath), so declare the `DataSource` as a bean of your 
 - **Query timeout.** Every statement of the store and the broker carries `query-timeout` (default
   `60s`, `0` disables), so a stalled database fails the call instead of holding a blocking-pool thread
   until the driver gives up. The Postgres engine (R2DBC) has no per-statement limit in the driver
-  API: set `statement_timeout` on the connection (for example `options=-c statement_timeout=60000`
-  in the R2DBC URL).
+  API: use `postgres.statement-timeout` (see above) or set `statement_timeout` on the connection
+  (for example `options=-c statement_timeout=60000` in the R2DBC URL).
 - **Cost.** On an in-memory H2 (JDK 25, loopback, 50 ms poll interval) an append through
   `PushPublisher.publish` is about 40 µs, and an HTTP publish reaches an SSE subscriber in about
   51 ms, which is the poll interval: the engine is as fast as it is polled. See

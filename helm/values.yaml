@@ -109,6 +109,33 @@ jvm:
   # Appended after options, so extra flags need not restate the defaults.
   extraOptions: ""
 
+# Optional NetworkPolicy for the gateway pods (off by default; the cluster needs a CNI that enforces
+# NetworkPolicy). Ingress is limited to the HTTP port, and to the gRPC port when grpcService.enabled.
+networkPolicy:
+  enabled: false
+  ingress:
+    # NetworkPolicyPeer list allowed to connect. Empty allows any source, on those ports only.
+    # - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+    from: []
+  egress:
+    # false leaves outbound traffic unrestricted. When true only the rules below (and DNS) are
+    # allowed, so list every backend gRPC service, IdP (JWKS), Redis, Kafka and database.
+    enabled: false
+    allowDns: true  # port 53 to any destination
+    # NetworkPolicyEgressRule list, e.g.:
+    # - to:
+    #     - podSelector: {matchLabels: {app: my-service}}
+    #   ports:
+    #     - port: 9090
+    rules: []
+
+# Optional PodDisruptionBudget (off by default). With replicaCount: 1 a minAvailable of 1 blocks
+# node drains: run two or more replicas, or use maxUnavailable. maxUnavailable wins when set.
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+  maxUnavailable: ""
+
 autoscaling:
   enabled: false
   minReplicas: 1

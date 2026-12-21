@@ -7,7 +7,8 @@ import java.util.regex.Pattern;
 
 /**
  * The tables the JDBC engine uses, and the statements that create them, per {@link JdbcDialect}.
- * Run at startup unless {@code cursus.jdbc.create-schema} is off, in which case the same statements
+ * Run at startup (every statement is idempotent, so the indexes a later release adds reach existing
+ * installs on their next start, with no separate migration) unless {@code cursus.jdbc.create-schema} is off, in which case the same statements
  * are what a database administrator applies. Where the database has no {@code IF NOT EXISTS}
  * the statement is plain and the runner ignores the "already exists" error. Every time is epoch
  * milliseconds in a {@code BIGINT}, never a database timestamp (no time zone to drift between
@@ -99,6 +100,9 @@ public final class JdbcPushSchema {
                         + "tombstoned_by " + name + ")",
                 createIndex + index + "_topic_id ON " + t + " (topic, id)",
                 createIndex + index + "_expires ON " + t + " (expires_at)",
+                // The trim reads a topic's history newest first and the sweep finds redacted rows.
+                createIndex + index + "_history ON " + t + " (topic, in_history, id)",
+                createIndex + index + "_tombstoned ON " + t + " (tombstoned_at)",
                 createTable + sequenceTable(t) + " (id INTEGER PRIMARY KEY, last_id " + big + " NOT NULL)",
                 "INSERT INTO " + sequenceTable(t) + " (id, last_id) SELECT 1, 0" + d.fromDual()
                         + " WHERE NOT EXISTS (SELECT 1 FROM " + sequenceTable(t) + " WHERE id = 1)",
@@ -121,6 +125,7 @@ public final class JdbcPushSchema {
                         + "last_ack_id " + big + " NOT NULL, "
                         + "expires_at " + big + " NOT NULL, "
                         + "PRIMARY KEY (session_key, topic))",
+                createIndex + index + "_session_expires ON " + sessionTable(t) + " (expires_at)",
                 createTable + groupTable(t) + " ("
                         + "group_name " + name + " NOT NULL, "
                         + "topic " + name + " NOT NULL, "
@@ -130,6 +135,9 @@ public final class JdbcPushSchema {
                         + "deliveries INTEGER NOT NULL, "
                         + "msg_key " + name + ", "
                         + "PRIMARY KEY (group_name, topic, event_id))",
+                // The reclaim scans a group's lapsed claims, and the keyed one looks a key's holders up.
+                createIndex + index + "_group_claimed ON " + groupTable(t) + " (group_name, topic, claimed_at)",
+                createIndex + index + "_group_key ON " + groupTable(t) + " (group_name, topic, msg_key)",
                 createTable + connectionTable(t) + " ("
                         + "id " + name + " PRIMARY KEY, "
                         + "instance_id " + name + ", "
@@ -142,11 +150,16 @@ public final class JdbcPushSchema {
                         + "expires_at " + big + " NOT NULL, "
                         + "peer_address " + name + ")",
                 createIndex + index + "_connection_principal ON " + connectionTable(t) + " (principal)",
+                createIndex + index + "_connection_expires ON " + connectionTable(t) + " (expires_at)",
                 createTable + trimTable(t) + " ("
                         + "topic " + name + " PRIMARY KEY, "
                         + "trimmed_through " + big + " NOT NULL, "
-                        + "updated_at " + big + " NOT NULL)"));
-        if (archive) out.add(createIndex + index + "_time ON " + t + " (event_time)");
+                        + "updated_at " + big + " NOT NULL)",
+                createIndex + index + "_trim_updated ON " + trimTable(t) + " (updated_at)"));
+        if (archive) {
+            out.add(createIndex + index + "_time ON " + t + " (event_time)");
+            out.add(createIndex + index + "_archived ON " + t + " (archived_until)");
+        }
         return out;
     }
 }

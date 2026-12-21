@@ -44,6 +44,39 @@ Actions tab so it is compared against the stored baseline, and quote the numbers
 (see `shiguchi-benchmarks/README.md`, section CI). The suite is not wired to any
 automatic trigger — a run is 20-30 hosted-runner minutes.
 
+### Dependency verification
+
+Every third-party artifact the root build resolves (libraries, plugins, the Spotless formatter, the
+API-baseline jars from Maven Central) is checked against a SHA-256 in
+`gradle/verification-metadata.xml`; `buildSrc` has its own file in `buildSrc/gradle/`. A changed or
+unlisted artifact fails the build with "Dependency verification failed". Checksums only: signature
+verification is off, because many artifacts are unsigned. The `samples/` builds and the Maven
+sample are not covered (they resolve this project's own artifacts from `~/.m2`, which change on
+every build).
+
+When you add or bump a dependency, regenerate the file (Renovate may do it for its own PRs; check
+the diff if it did not):
+
+```bash
+# Root build. The init script resolves every configuration, so test and tool classpaths are
+# covered, not only what `build` touches.
+./gradlew -I scripts/resolve-all.init.gradle.kts --write-verification-metadata sha256 resolveAll build -x test
+# buildSrc
+(cd buildSrc && ../gradlew -I ../scripts/resolve-all.init.gradle.kts --write-verification-metadata sha256 resolveAll build)
+```
+
+Review the diff before committing: new entries should be the artifacts you meant to add, and a
+changed hash for a version already listed is a red flag, not a routine update. Moving `apiBaseline`
+adds the new baseline jars.
+
+Gradle only checksums what the machine you generate on downloads, so the per-platform binaries of
+other operating systems are missing: `protoc` and `protoc-gen-grpc-java` (`.exe` files for linux and
+osx, x86_64 and aarch_64) and the Node.js distribution (`org.nodejs:node`, linux and darwin, x64 and
+arm64). They are listed with the origin "Computed from the published artifact"; when the
+protobuf, gRPC or Node version moves, download the same files from Maven Central and
+nodejs.org, compute their `sha256`, and add them next to the entry Gradle generated for your own
+platform. CI runs on Linux, so a missing linux entry shows up there as a failed verification.
+
 ### Integration tests
 
 Tests that need real infrastructure (Kafka, OpenSearch, OPA or OpenFGA in containers, through

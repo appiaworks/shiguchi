@@ -124,6 +124,22 @@ The chart's defaults fit the Pod Security "restricted" profile:
 `shiguchi.security.mode` stays `PERMIT_ALL` in the chart. Enabling the ingress with it prints a warning
 in the release notes: set `AUTHENTICATED` and an OAuth2 issuer first (see [security](../guides/security.md)).
 
+## Network policy and disruption budget
+
+Both are off by default and live in the chart's values.
+
+- `networkPolicy.enabled: true` creates a NetworkPolicy that selects the gateway pods and allows
+  ingress to the HTTP port, and to the gRPC port when `grpcService.enabled` is on. `networkPolicy.ingress.from`
+  takes NetworkPolicyPeer entries (for example the ingress controller's namespace); empty allows any
+  source on those ports. Outbound traffic stays open unless `networkPolicy.egress.enabled` is `true`;
+  then only DNS (`egress.allowDns`) and the entries of `egress.rules` are allowed, so list every
+  backend gRPC service, the OAuth2 issuer (JWKS), and Redis, Kafka or the database if you use them.
+  The cluster's CNI must enforce NetworkPolicy, or the object has no effect.
+- `podDisruptionBudget.enabled: true` creates a PodDisruptionBudget with `minAvailable` (default `1`)
+  or, when set, `maxUnavailable`. With `replicaCount: 1` a `minAvailable` of 1 blocks node drains,
+  so run at least two replicas (or enable `autoscaling` with `minReplicas: 2`) or use
+  `maxUnavailable`.
+
 ## JVM tuning
 
 The chart renders `.Values.jvm` into `JAVA_TOOL_OPTIONS`. The defaults are tuned for the chart's

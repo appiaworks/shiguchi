@@ -231,8 +231,15 @@ public class GatewaySecurityConfig implements org.springframework.context.Enviro
                     .authenticated();
             authz.pathMatchers(org.springframework.http.HttpMethod.DELETE, trafficPaths)
                     .authenticated();
-            authz.pathMatchers(org.springframework.http.HttpMethod.DELETE, cachePaths)
-                    .authenticated();
+            String adminAuthority = properties.getSecurity().getAdminAuthority();
+            if (adminAuthority == null || adminAuthority.isBlank()) {
+                authz.pathMatchers(org.springframework.http.HttpMethod.DELETE, cachePaths)
+                        .authenticated();
+            } else {
+                String a = adminAuthority.trim();
+                authz.pathMatchers(org.springframework.http.HttpMethod.DELETE, cachePaths)
+                        .hasAnyAuthority(a, "ROLE_" + a, "SCOPE_" + a);
+            }
             if (pushOn) {
                 authz.pathMatchers(org.springframework.http.HttpMethod.POST, pushAdminPaths)
                         .authenticated();

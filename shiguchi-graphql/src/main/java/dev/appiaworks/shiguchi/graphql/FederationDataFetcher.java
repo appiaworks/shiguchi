@@ -174,7 +174,7 @@ public class FederationDataFetcher {
                 continue;
             }
 
-            CompletableFuture<Void> f = GraphQlRequestContext.within(
+            CompletableFuture<Void> f = GraphQlRequestContext.withCaller(
                             env.getGraphQlContext(), metadata.flatMap(md -> pipeline.loadOutcome(typeName, ids, md)))
                     .toFuture()
                     .thenAccept(outcome -> {

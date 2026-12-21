@@ -106,7 +106,7 @@ class PushEndpointArchiveTest {
         String id = publish("orders:1");
 
         WebEndpointResponse<Object> response = endpoint.republish(
-                "messages", id, "republish", "orders:1", null, null, true, null, null, null, null, null);
+                "messages", id, "republish", "orders:1", null, null, true, null, null, null, null, caller());
 
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(body(response)).containsEntry("dryRun", true);
@@ -117,8 +117,8 @@ class PushEndpointArchiveTest {
     void given_archived_event_when_tombstoned_twice_should_respond_ok_then_not_found() {
         String id = publish("orders:1");
 
-        WebEndpointResponse<Object> first = endpoint.delete("messages", id, "orders:1", null);
-        WebEndpointResponse<Object> second = endpoint.delete("messages", id, "orders:1", null);
+        WebEndpointResponse<Object> first = endpoint.delete("messages", id, "orders:1", caller());
+        WebEndpointResponse<Object> second = endpoint.delete("messages", id, "orders:1", caller());
 
         assertThat(first.getStatus()).isEqualTo(200);
         assertThat(second.getStatus()).isEqualTo(404);
@@ -129,7 +129,7 @@ class PushEndpointArchiveTest {
     @SuppressWarnings("unchecked")
     void given_tombstone_written_when_audit_read_should_list_tombstone_action() {
         String id = publish("orders:1");
-        endpoint.delete("messages", id, "orders:1", null);
+        endpoint.delete("messages", id, "orders:1", caller());
 
         WebEndpointResponse<Object> response =
                 endpoint.section("audit", null, null, null, null, null, null, null, null, null, null, null, null);
@@ -168,5 +168,12 @@ class PushEndpointArchiveTest {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> body(WebEndpointResponse<Object> response) {
         return (Map<String, Object>) response.getBody();
+    }
+
+    private static org.springframework.boot.actuate.endpoint.SecurityContext caller() {
+        org.springframework.security.authentication.TestingAuthenticationToken token =
+                new org.springframework.security.authentication.TestingAuthenticationToken("alice", "pwd");
+        token.setAuthenticated(true);
+        return PushEndpointTest.context(token);
     }
 }

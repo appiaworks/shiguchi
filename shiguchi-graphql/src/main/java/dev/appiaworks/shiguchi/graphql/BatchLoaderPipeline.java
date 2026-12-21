@@ -52,6 +52,9 @@ public class BatchLoaderPipeline {
     private final DataLoaderConfig config;
     private final DataLoaderCaches caches;
 
+    /** Checks a request's nested loads against the route that serves them; null (no check) in unit tests. */
+    private LoaderAuthorization authorization;
+
     private final Map<String, Layered> layers = new ConcurrentHashMap<>();
     private final Set<String> warnedDuplicates = ConcurrentHashMap.newKeySet();
 
@@ -126,6 +129,37 @@ public class BatchLoaderPipeline {
                 throw new IllegalStateException("Two BatchLoaderDefinition beans declare the loader " + name);
             }
         }
+    }
+
+    @Autowired(required = false)
+    void setAuthorization(LoaderAuthorization authorization) {
+        this.authorization = authorization;
+    }
+
+    /**
+     * Runs {@code load} for the keys the caller may load from {@code name}; the denied keys come back as
+     * failures merged into the result, and never reach the cache layer or the backend. A load without
+     * a caller (see {@link LoaderAuthorization}) is not checked.
+     */
+    private <O> Mono<O> authorized(
+            String name,
+            List<String> keys,
+            Function<List<String>, Mono<O>> load,
+            BiFunction<List<String>, Throwable, O> failed,
+            BinaryOperator<O> merge) {
+        if (authorization == null) return load.apply(keys);
+        return authorization.denied(name, keys).flatMap(denied -> {
+            if (denied.isEmpty()) return load.apply(keys);
+            List<String> allowed =
+                    keys.stream().filter(k -> !denied.containsKey(k)).toList();
+            O refused = null;
+            for (Map.Entry<String, Throwable> entry : denied.entrySet()) {
+                O one = failed.apply(List.of(entry.getKey()), entry.getValue());
+                refused = refused == null ? one : merge.apply(refused, one);
+            }
+            O result = refused;
+            return allowed.isEmpty() ? Mono.just(result) : load.apply(allowed).map(ok -> merge.apply(ok, result));
+        });
     }
 
     /** The loader names the beans declare: types for by-id ones, {@code Type#by:field} for grouped ones. */
@@ -206,7 +240,14 @@ public class BatchLoaderPipeline {
     Mono<Map<String, Map<String, Object>>> load(String type, Collection<String> keys, Metadata metadata) {
         BatchLoader raw = rawLoader(type);
         if (raw == null || keys.isEmpty()) return Mono.just(Map.of());
-        return layer(type, raw).loadMapped(distinct(keys), metadata);
+        return authorized(
+                        type,
+                        distinct(keys),
+                        allowed ->
+                                layer(type, raw).loadMapped(allowed, metadata).map(BatchOutcome::ok),
+                        BatchOutcome::failed,
+                        BatchOutcome::merge)
+                .flatMap(BatchOutcome::strict);
     }
 
     /**
@@ -223,7 +264,12 @@ public class BatchLoaderPipeline {
             return Mono.just(BatchOutcome.failed(
                     distinct, new IllegalStateException("No batch loader is available for type " + type)));
         }
-        return BatchOutcome.of(layer(type, raw), distinct, metadata);
+        return authorized(
+                type,
+                distinct,
+                allowed -> BatchOutcome.of(layer(type, raw), allowed, metadata),
+                BatchOutcome::failed,
+                BatchOutcome::merge);
     }
 
     /**
@@ -316,11 +362,16 @@ public class BatchLoaderPipeline {
             return Mono.just(GroupedOutcome.failed(
                     distinct, new IllegalStateException("No batch loader is available for " + name)));
         }
-        return Mono.deferContextual(ctx -> chunkedGrouped(
+        return authorized(
+                name,
                 distinct,
-                effectiveChunk(groupedChunkSize(name), ctx),
-                config.getMaxConcurrentBatches(),
-                chunk -> GroupedOutcome.of(raw, chunk, metadata)));
+                allowed -> Mono.deferContextual(ctx -> chunkedGrouped(
+                        allowed,
+                        effectiveChunk(groupedChunkSize(name), ctx),
+                        config.getMaxConcurrentBatches(),
+                        chunk -> GroupedOutcome.of(raw, chunk, metadata))),
+                GroupedOutcome::failed,
+                GroupedOutcome::merge);
     }
 
     /** Runs the REST registrar's scan again: services whose documents loaded since get their loaders. */

@@ -224,8 +224,11 @@ skips both. Validation errors are kept too, so a broken query is not re-validate
 2. The client resends the request with the text, which registers it.
 3. From then on, the hash alone runs the query.
 
-This cuts request size for large queries. A hash that does not match
-its text is refused. A query that fails to parse or validate is not registered.
+This cuts request size for large queries. When the text arrives with a hash, the gateway checks
+that the hash is the text's SHA-256 (hex, case-insensitive) and refuses a mismatch with a
+`PersistedQueryIdInvalid` error, so a client cannot register its own query under another query's
+hash. This holds for every request that carries text, including one for a hash already registered.
+A query that fails to parse or validate is not registered.
 
 Both caches are emptied whenever the schema reloads. A validation result is only true of the schema
 it ran against: kept across a reload, a query using a field a backend just dropped would pass

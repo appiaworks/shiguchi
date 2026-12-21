@@ -7,12 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `shiguchi.security.admin-authority`: the authority `DELETE /actuator/gateway-cache` needs (matched as `X`, `ROLE_X` or `SCOPE_X`); empty keeps "any authenticated caller".
+- `shiguchi.cursus.postgres.statement-timeout`: a server-side time limit for the Postgres push store and broker statements. R2DBC has no per-statement timeout, so it is applied as the connection's `statement_timeout` for the time a connection is in use, then reset; off by default.
+
+### Security
+
+- With `shiguchi.cursus.admin.role` empty, the `gateway-push` endpoint's writes now answer `401` to an anonymous caller on their own, instead of relying on the security chain; reads are unchanged.
+
 ### Changed
 
 - Request-path logging does no work when its level is off: the outbound gRPC logging interceptor no longer wraps calls without DEBUG or TRACE, the access log builds no line when `dev.appiaworks.shiguchi.access` is below INFO, and the gRPC proxy builds its DEBUG caller hint only when DEBUG is on.
+- Cursus JDBC engine: a consumer-group claim sends its claim inserts and its reclaim updates as JDBC batches instead of one statement per event, which cuts the round trips of a large claim on a remote database. Behaviour is unchanged on H2 and PostgreSQL.
+- Cursus JDBC engine: the schema adds indexes for the trim, the sweep and the group claim (history, tombstones, lapsed claims, claim keys, session, connection and trim-watermark expiry, and with the archive on `archived_until`). They are created at startup with `IF NOT EXISTS` where the database has it, so existing installs get them on their next start. **Upgrade note:** with `create-schema: false`, run the new `CREATE INDEX` statements from `JdbcPushSchema` yourself.
 
 ### Added
 
+- Helm: optional `networkPolicy` (ingress limited to the HTTP and gRPC ports, optional egress allow-list with DNS) and `podDisruptionBudget` templates, both off by default.
+- Gradle dependency verification: `gradle/verification-metadata.xml` (and one for `buildSrc`) pins SHA-256 checksums of every third-party artifact the build resolves. See CONTRIBUTING.md to regenerate.
 - Helm: `jvm.maxDirectMemorySize` sets `-XX:MaxDirectMemorySize`, `96m` by default. **Upgrade note:** raise it together with `resources.limits.memory`; `""` restores the old behaviour.
 - Helm: `image.digest` pins the image by content, `tmpSizeLimit` (`128Mi`) limits the `/tmp` emptyDir, and NOTES.txt warns when the ingress is enabled with `security.mode: PERMIT_ALL`.
 - Access log settings, all off by default: `shiguchi.access-log.redact-query-params` masks the named query parameters, `structured-fields` attaches the fields as SLF4J key-values so structured log formats write them one by one, and `connection-details` adds `peerAddress` (when the remote IP came from `X-Forwarded-For`) and `aborted`. The observability guide now covers structured and asynchronous log output.
@@ -24,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- GraphQL relationships and `_entities` loaded a child type straight from its backend, so a caller who could not call the route that serves it (its `auth_scopes`, or its `authz` rules) could still read its data as a child of another field. A load made for a GraphQL request is now authorized per caller against the route that serves the loader (gRPC: the loader's route; REST: the GET route whose path matches the loader's endpoint), before the cross-request cache and the backend. Without `authz` rules the check runs once per batch; with rules it runs per key, and a denial fails only the keys it covers (an error on their field, null value, the other keys load). Routes with no scopes and no rules are unaffected. **Upgrade note:** a relationship to a scoped route now fails for callers without the scope. Loads with no caller (an enrichment run by a Kafka or lambda host) and bean loaders (`BatchLoaderDefinition`) are not checked.
+- The release pipeline's image scan is now a gate: a fixable HIGH or CRITICAL Trivy finding fails the `image` job (after the SARIF report is uploaded). Accepted findings go in `.trivyignore` with a reason and an expiry.
+- GraphQL persisted queries: query text sent with a `sha256Hash` must hash to it, otherwise the request fails with `PersistedQueryIdInvalid` and nothing is registered. Before, a client could register its own query under another query's hash and have other clients run it.
 - The `sample-full` image now runs as `1000:1000` instead of root, its base image is pinned by digest, and `JAVA_TOOL_OPTIONS` carries `-XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError`. **Upgrade note:** a volume mounted into the container outside Kubernetes must be readable by uid 1000.
 - Helm: the pod sets `seccompProfile: RuntimeDefault` and `automountServiceAccountToken: false` (value of the same name). **Upgrade note:** set it `true` for Spring Cloud Kubernetes discovery.
 
