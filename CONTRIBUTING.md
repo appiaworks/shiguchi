@@ -56,8 +56,9 @@ project's own `io.github.appiaworks` artifacts instead of pinning them (they res
 and change on every build). The Maven sample is not covered.
 
 When you add or bump a dependency, regenerate the file. On a Renovate PR the *Renovate
-verification* workflow does it and pushes a commit (Linux entries only; the osx/aarch64 and Node
-entries below stay manual):
+verification* workflow does it for the root and `buildSrc` files and pushes a commit (Linux
+entries only; the osx/aarch64 and Node entries below stay manual). The samples file is always by
+hand:
 
 ```bash
 # Root build. The init script resolves every configuration, so test and tool classpaths are
