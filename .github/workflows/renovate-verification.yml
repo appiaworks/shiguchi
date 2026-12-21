@@ -1,0 +1,120 @@
+# Regenerates the Gradle dependency-verification files on a Renovate PR that bumps a Gradle
+# dependency. The hosted Renovate app can't run post-upgrade tasks, so without this every such PR
+# fails with "Dependency verification failed" until someone regenerates the files by hand.
+#
+# The commit is pushed with the release bot App's token so CI runs on it (a GITHUB_TOKEN push
+# doesn't trigger workflows). The PR's build code runs in the first job with a read-only token and
+# no secrets; the token is minted only in the second job, which runs no PR code.
+#
+# Not covered: the osx/aarch64 protoc, protoc-gen-grpc-java and Node entries. When one of those
+# versions moves, add them by hand (CONTRIBUTING.md, "Dependency verification").
+name: Renovate verification
+
+on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "gradle/libs.versions.toml"
+      - "**/build.gradle.kts"
+      - "buildSrc/**"
+      - "gradle/wrapper/**"
+      - "settings.gradle.kts"
+
+permissions:
+  contents: read
+
+jobs:
+  regenerate:
+    name: Regenerate verification metadata
+    if: >-
+      github.event.pull_request.user.login == 'renovate[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - name: Check out the PR branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: "25"
+          distribution: temurin
+
+      # An empty Gradle User Home on purpose: on a warm cache Gradle skips the .pom files it
+      # already holds, and a cold CI cache then fails on their missing checksums.
+      - name: Regenerate both files
+        env:
+          GRADLE_USER_HOME: ${{ runner.temp }}/cold-gradle-home
+        run: |
+          ./gradlew -I scripts/resolve-all.init.gradle.kts --write-verification-metadata sha256 resolveAll build -x test
+          (cd buildSrc && ../gradlew -I ../scripts/resolve-all.init.gradle.kts --write-verification-metadata sha256 resolveAll build)
+
+      - name: Collect the changed files
+        id: diff
+        run: |
+          if git diff --quiet -- gradle/verification-metadata.xml buildSrc/gradle/verification-metadata.xml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            mkdir "$RUNNER_TEMP/out"
+            cp --parents gradle/verification-metadata.xml buildSrc/gradle/verification-metadata.xml "$RUNNER_TEMP/out/"
+          fi
+
+      - name: Upload the regenerated files
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: verification-metadata
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  push:
+    name: Push the regenerated files
+    needs: regenerate
+    if: needs.regenerate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HAS_BOT_KEY: ${{ secrets.RELEASE_BOT_PRIVATE_KEY != '' }}
+    steps:
+      - name: Get the release bot's token
+        id: bot
+        if: env.HAS_BOT_KEY == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Warn when the bot isn't configured
+        if: env.HAS_BOT_KEY != 'true'
+        run: echo "::warning::RELEASE_BOT_PRIVATE_KEY isn't set. Regenerate the verification files by hand (CONTRIBUTING.md)."
+
+      - name: Check out the PR branch
+        if: env.HAS_BOT_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ steps.bot.outputs.token }}
+
+      - name: Download the regenerated files
+        if: env.HAS_BOT_KEY == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: verification-metadata
+          path: ${{ runner.temp }}/out
+
+      - name: Commit and push
+        if: env.HAS_BOT_KEY == 'true'
+        run: |
+          cp -r "$RUNNER_TEMP/out/." .
+          git add gradle/verification-metadata.xml buildSrc/gradle/verification-metadata.xml
+          git -c user.name="shiguchi-release-bot" -c user.email="noreply@users.noreply.github.com" \
+            commit -m "chore(deps): regenerate Gradle verification metadata"
+          git push origin HEAD

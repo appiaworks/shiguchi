@@ -54,8 +54,9 @@ verification is off, because many artifacts are unsigned. The `samples/` builds 
 sample are not covered (they resolve this project's own artifacts from `~/.m2`, which change on
 every build).
 
-When you add or bump a dependency, regenerate the file (Renovate may do it for its own PRs; check
-the diff if it did not):
+When you add or bump a dependency, regenerate the file. On a Renovate PR the *Renovate
+verification* workflow does it and pushes a commit (Linux entries only; the osx/aarch64 and Node
+entries below stay manual):
 
 ```bash
 # Root build. The init script resolves every configuration, so test and tool classpaths are
