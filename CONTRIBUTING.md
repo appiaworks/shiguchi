@@ -48,11 +48,12 @@ automatic trigger — a run is 20-30 hosted-runner minutes.
 
 Every third-party artifact the root build resolves (libraries, plugins, the Spotless formatter, the
 API-baseline jars from Maven Central) is checked against a SHA-256 in
-`gradle/verification-metadata.xml`; `buildSrc` has its own file in `buildSrc/gradle/`. A changed or
-unlisted artifact fails the build with "Dependency verification failed". Checksums only: signature
-verification is off, because many artifacts are unsigned. The `samples/` builds and the Maven
-sample are not covered (they resolve this project's own artifacts from `~/.m2`, which change on
-every build).
+`gradle/verification-metadata.xml`; `buildSrc` has its own file in `buildSrc/gradle/`, and the
+`samples/` build (a separate Gradle build) has `samples/gradle/verification-metadata.xml`. A changed
+or unlisted artifact fails the build with "Dependency verification failed". Checksums only:
+signature verification is off, because many artifacts are unsigned. The samples file trusts this
+project's own `io.github.appiaworks` artifacts instead of pinning them (they resolve from `~/.m2`
+and change on every build). The Maven sample is not covered.
 
 When you add or bump a dependency, regenerate the file (Renovate may do it for its own PRs; check
 the diff if it did not):
@@ -63,6 +64,12 @@ the diff if it did not):
 ./gradlew -I scripts/resolve-all.init.gradle.kts --write-verification-metadata sha256 resolveAll build -x test
 # buildSrc
 (cd buildSrc && ../gradlew -I ../scripts/resolve-all.init.gradle.kts --write-verification-metadata sha256 resolveAll build)
+# samples: needs this checkout published first, under a version of its own (see "Integration
+# tests"). Generate from an EMPTY Gradle user home: Gradle only checksums what it downloads, so a
+# warm cache leaves out the .pom files CI's cold cache then fails on.
+./gradlew publishToMavenLocal -PnexusVersion=0.0.0-local
+GRADLE_USER_HOME="$(mktemp -d)" ./gradlew -p samples -I ../scripts/resolve-all.init.gradle.kts \
+  --write-verification-metadata sha256 resolveAll build -x integrationTest -PgatewayVersion=0.0.0-local
 ```
 
 Review the diff before committing: new entries should be the artifacts you meant to add, and a
