@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `shiguchi.security.admin-authority`: the authority `DELETE /actuator/gateway-cache` needs (matched as `X`, `ROLE_X` or `SCOPE_X`); empty keeps "any authenticated caller".
 - `shiguchi.cursus.postgres.statement-timeout`: a server-side time limit for the Postgres push store and broker statements. R2DBC has no per-statement timeout, so it is applied as the connection's `statement_timeout` for the time a connection is in use, then reset; off by default.
+- Helm chart: `prometheus.enabled` (default `false`) adds the `prometheus` endpoint and the latency histograms to the chart's `applicationConfig`, which replaces the image's own metrics settings.
 
 ### Security
 

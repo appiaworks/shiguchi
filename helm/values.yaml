@@ -197,13 +197,13 @@ applicationConfig:
         exposure:
           include: health,info,gateway-refresh
   # The chart's application.yml replaces the one inside the image, including its metrics
-  # settings. To scrape Prometheus, add "prometheus" to the exposure list above (the endpoint
-  # is on the service port, so check who can reach it) and, for latency quantiles:
-  #   metrics:
-  #     distribution:
-  #       percentiles-histogram:
-  #         grpc.client.call.duration: true
-  #         http.server.requests: true
+  # settings. Set prometheus.enabled below to get them back.
+
+# Exposes the Prometheus endpoint and publishes histogram buckets for gRPC client and HTTP server
+# timers (needed for histogram_quantile). The endpoint is on the service port, so check who can
+# reach it. Merged into applicationConfig; "prometheus" is added to the exposure list you set.
+prometheus:
+  enabled: false
 
 # Extra environment variables (e.g. for secrets injected from a SecretKeyRef)
 extraEnv: []

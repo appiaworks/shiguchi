@@ -190,9 +190,11 @@ path to change. The Reactor property above covers the one place where blocking c
 ### Metrics in the chart
 
 The chart mounts `applicationConfig` as the application's configuration, and it replaces the `application.yml` inside
-the image. The image's `prometheus` exposure and latency histograms are therefore not active in a chart install. Add
-them under `applicationConfig.management` (see the comment in `values.yaml`). The endpoint is served on the service
-port, so restrict who can reach it.
+the image. The image's `prometheus` exposure and latency histograms are therefore not active in a chart install. Set
+`prometheus.enabled=true` to get them back: the chart adds `prometheus` to the exposure list in
+`applicationConfig.management.endpoints.web.exposure.include` (keeping what you set there) and turns on
+`percentiles-histogram` for `grpc.client.call.duration` and `http.server.requests`. The endpoint is served on the
+service port, so restrict who can reach it.
 
 ### The image without the chart
 
