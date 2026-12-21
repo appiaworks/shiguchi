@@ -1,3 +1,17 @@
+{{- /*
+  prometheus.enabled adds the Prometheus endpoint and the latency histograms to applicationConfig.
+  The chart's application.yml replaces the one inside the image, so without this the image's
+  metrics settings are lost.
+*/ -}}
+{{- $config := deepCopy .Values.applicationConfig }}
+{{- if .Values.prometheus.enabled }}
+{{- $include := dig "management" "endpoints" "web" "exposure" "include" "health,info" $config }}
+{{- if not (contains "prometheus" $include) }}
+{{- $include = printf "%s,prometheus" $include }}
+{{- end }}
+{{- $metrics := dict "management" (dict "endpoints" (dict "web" (dict "exposure" (dict "include" $include))) "metrics" (dict "distribution" (dict "percentiles-histogram" (dict "grpc.client.call.duration" true "http.server.requests" true)))) }}
+{{- $config = mustMergeOverwrite $config $metrics }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,4 +20,4 @@ metadata:
     {{- include "shiguchi.labels" . | nindent 4 }}
 data:
   application.yml: |
-    {{- .Values.applicationConfig | toYaml | nindent 4 }}
+    {{- $config | toYaml | nindent 4 }}
