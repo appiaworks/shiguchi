@@ -1,0 +1,6 @@
+{
+  "name": "build",
+  "tags": {"env": "prod", "team": "core"},
+  "limits": {"cpu": {"max": 4, "labels": {"tier": "gold"}}},
+  "body": {"tasks": [{"os": {"environment": {"PATH": "/bin"}}}]}
+}

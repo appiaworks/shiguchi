@@ -181,6 +181,8 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
         args = unwrapInputArg(args);
         if (md != null) {
             args = (Map<String, Object>) stripEmptyPlaceholder(args, md.getInputType());
+            // Map fields arrive as {key,value} entry lists; the request JSON needs a JSON object.
+            args = (Map<String, Object>) ProtoMapFieldConverter.entriesToMaps(args, md.getInputType());
         }
         // applyPaging folds `after` into page_request and strips it; keep the original cursor so the
         // Relay transformer can derive hasPreviousPage/startCursor from it.
@@ -197,6 +199,10 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
 
         final MethodDescriptor finalMd = md;
         final Map<String, Object> finalArgs = args;
+        // Responses carry map fields as JSON objects; the schema exposes them as {key,value} lists.
+        final java.util.function.UnaryOperator<Map<String, Object>> mapsToEntries = finalMd == null
+                ? java.util.function.UnaryOperator.identity()
+                : m -> castMap(ProtoMapFieldConverter.mapsToEntries(m, finalMd.getOutputType()));
 
         // Convert only the composite subtrees the query selected (scalars always convert).
         final dev.appiaworks.protobuf.extras.serde.ProjectionNode projection =
@@ -219,7 +225,7 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
                                     .flatMap(metadata ->
                                             mergeDispatcher.dispatchToMaps(route, finalArgs, metadata, projection)))
                     .map(records -> records.stream()
-                            .map(record -> (Object) applyResponseTransforms(record, route))
+                            .map(record -> (Object) applyResponseTransforms(mapsToEntries.apply(record), route))
                             .toList())
                     .doOnSuccess(items -> log.debug("[GraphQL← merge] {} items={}", fieldName, items.size()))
                     .toFuture();
@@ -241,7 +247,7 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
                                     .then(buildMetadataFromEnv(env, route))
                                     .flatMapMany(metadata -> dispatcher.dispatchStreamingToMap(
                                             route, ctx, finalArgs, metadata, projection)))
-                    .map(item -> applyResponseTransforms(item, route))
+                    .map(item -> applyResponseTransforms(mapsToEntries.apply(item), route))
                     .doOnNext(item -> log.debug("[GraphQL← stream] {} item={}", fieldName, item))
                     .doOnError(t -> warnings.warn(
                             log,
@@ -277,7 +283,8 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
                                 .flatMap(metadata -> route.isPassthrough()
                                         ? httpDispatch(route, ctx, finalArgs, metadata, projection)
                                         : dispatcher.dispatchToMap(route, ctx, finalArgs, metadata, projection)))
-                .map(response -> {
+                .map(rawResponse -> {
+                    Map<String, Object> response = mapsToEntries.apply(rawResponse);
                     // Response pluck: extract a single named field and return it directly
                     String responsePluck = route.getGraphQlResponsePluck();
                     if (responsePluck != null && !responsePluck.isEmpty()) {
@@ -331,6 +338,11 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
     /** The outbound metadata, built the way the REST surface builds it: see {@link GraphQlMetadata}. */
     private Mono<Metadata> buildMetadataFromEnv(DataFetchingEnvironment env, RouteDefinition route) {
         return GraphQlMetadata.build(env.getGraphQlContext(), metadataPopulator, route);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Object o) {
+        return (Map<String, Object>) o;
     }
 
     private Object applyResponseTransforms(Map<String, Object> item, RouteDefinition route) {
