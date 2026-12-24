@@ -23,6 +23,7 @@ class ConventionArgMapperTest {
 
     private static Descriptor inputWithoutPaging;
     private static Descriptor inputWithPaging;
+    private static Descriptor inputWithFlatPaging;
 
     @BeforeAll
     static void buildDescriptors() throws Exception {
@@ -61,6 +62,13 @@ class ConventionArgMapperTest {
                         .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED))
                 .build();
 
+        DescriptorProto flatInput = DescriptorProto.newBuilder()
+                .setName("FlatInput")
+                .addField(scalar("page_size", 1, FieldDescriptorProto.Type.TYPE_INT32))
+                .addField(scalar("page_token", 2, FieldDescriptorProto.Type.TYPE_STRING))
+                .addField(scalar("sort", 3, FieldDescriptorProto.Type.TYPE_STRING))
+                .build();
+
         FileDescriptor file = FileDescriptor.buildFrom(
                 FileDescriptorProto.newBuilder()
                         .setName("convention-mapper-test.proto")
@@ -70,11 +78,13 @@ class ConventionArgMapperTest {
                         .addMessageType(sortField)
                         .addMessageType(plainInput)
                         .addMessageType(pagedInput)
+                        .addMessageType(flatInput)
                         .build(),
                 new FileDescriptor[0]);
 
         inputWithoutPaging = file.findMessageTypeByName("PlainInput");
         inputWithPaging = file.findMessageTypeByName("PagedInput");
+        inputWithFlatPaging = file.findMessageTypeByName("FlatInput");
     }
 
     // ===== applyPaging tests =====
@@ -187,6 +197,35 @@ class ConventionArgMapperTest {
         Map<String, Object> result2 = ConventionArgMapper.applyPaging(args, inputWithoutPaging);
 
         assertThat(result2).containsOnlyKeys("id").doesNotContainKeys("first", "pageToken", "pageRequest");
+    }
+
+    @Test
+    @DisplayName(
+            "GIVEN flat page_size and page_token fields WHEN applyPaging SHOULD keep them and drop the undeclared aliases")
+    void given_flatPagingFields_when_applyPaging_should_keepDeclared() {
+        Map<String, Object> args = Map.of("pageSize", 7, "pageToken", "page-2", "first", 3, "after", "x");
+
+        Map<String, Object> result = ConventionArgMapper.applyPaging(args, inputWithFlatPaging);
+
+        assertThat(result).containsOnly(Map.entry("pageSize", 7), Map.entry("pageToken", "page-2"));
+    }
+
+    @Test
+    @DisplayName("GIVEN a negative flat page size WHEN applyPaging SHOULD fail with INVALID_ARGUMENT")
+    void given_negativeFlatPageSize_when_applyPaging_should_failInvalidArgument() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> ConventionArgMapper.applyPaging(Map.of("pageSize", -5), inputWithFlatPaging))
+                .isInstanceOf(io.grpc.StatusRuntimeException.class);
+    }
+
+    @Test
+    @DisplayName("GIVEN the request's own sort field WHEN applySorting SHOULD keep it")
+    void given_ownSortField_when_applySorting_should_keepIt() {
+        Map<String, Object> args = Map.of("sort", "newest");
+
+        Map<String, Object> result = ConventionArgMapper.applySorting(args, inputWithFlatPaging);
+
+        assertThat(result).isEqualTo(args);
     }
 
     @Test

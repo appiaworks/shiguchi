@@ -9,6 +9,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Type;
 import dev.appiaworks.shiguchi.config.ServiceDefinition;
 import dev.appiaworks.shiguchi.gateway.GatewayAuthorizationEnforcer;
 import dev.appiaworks.shiguchi.gateway.GrpcMetadataPopulator;
@@ -152,6 +153,60 @@ class DynamicGraphQlDataFetcherTest {
         assertThat(metadata.getValue()
                         .get(io.grpc.Metadata.Key.of("x-principal", io.grpc.Metadata.ASCII_STRING_MARSHALLER)))
                 .isEqualTo("anonymous");
+    }
+
+    @Test
+    @DisplayName("GIVEN a request with flat paging fields WHEN they arrive inside input SHOULD dispatch them")
+    void given_flatPagingFields_when_fetchedWithInput_should_dispatchThem() throws Exception {
+        var file = com.google.protobuf.Descriptors.FileDescriptor.buildFrom(
+                com.google.protobuf.DescriptorProtos.FileDescriptorProto.newBuilder()
+                        .setName("flat-paging-test.proto")
+                        .setSyntax("proto3")
+                        .setPackage("t")
+                        .addMessageType(com.google.protobuf.DescriptorProtos.DescriptorProto.newBuilder()
+                                .setName("GetLogsRequest")
+                                .addField(field("page_size", 1, Type.TYPE_INT32))
+                                .addField(field("page_token", 2, Type.TYPE_STRING)))
+                        .addService(com.google.protobuf.DescriptorProtos.ServiceDescriptorProto.newBuilder()
+                                .setName("Logs")
+                                .addMethod(com.google.protobuf.DescriptorProtos.MethodDescriptorProto.newBuilder()
+                                        .setName("GetLogs")
+                                        .setInputType(".t.GetLogsRequest")
+                                        .setOutputType(".t.GetLogsRequest")))
+                        .build(),
+                new com.google.protobuf.Descriptors.FileDescriptor[0]);
+        var method = file.findServiceByName("Logs").findMethodByName("GetLogs");
+        ctx = mock(ServiceEndpointContext.class);
+        when(ctx.lookupMethod(any(), any())).thenReturn(java.util.Optional.of(method));
+        RouteDefinition r = route("getLogs", "localhost:9090").build();
+        register(r);
+        var sent = org.mockito.ArgumentCaptor.<Map<String, Object>>captor();
+        when(grpcDispatcher.dispatchToMap(eq(r), eq(ctx), sent.capture(), any(), any()))
+                .thenReturn(Mono.just(Map.of()));
+        GraphQlFieldMaskInjector masks = mock(GraphQlFieldMaskInjector.class);
+        when(masks.inject(any(), any(), any(), any())).thenAnswer(call -> call.getArgument(0));
+
+        await(new DynamicGraphQlDataFetcher(
+                        registry,
+                        grpcDispatcher,
+                        mock(RelayConnectionTransformer.class),
+                        masks,
+                        mock(GraphQlSelectionProjector.class),
+                        mock(GrpcMetadataPopulator.class),
+                        authEnforcer,
+                        mock(MergeDispatcher.class),
+                        httpDispatcher)
+                .get(env("getLogs", Map.of("input", Map.of("pageSize", 7, "pageToken", "page-2")))));
+
+        assertThat(sent.getValue()).containsOnly(Map.entry("pageSize", 7), Map.entry("pageToken", "page-2"));
+    }
+
+    private static com.google.protobuf.DescriptorProtos.FieldDescriptorProto field(String name, int number, Type type) {
+        return com.google.protobuf.DescriptorProtos.FieldDescriptorProto.newBuilder()
+                .setName(name)
+                .setNumber(number)
+                .setType(type)
+                .build();
     }
 
     @Test
