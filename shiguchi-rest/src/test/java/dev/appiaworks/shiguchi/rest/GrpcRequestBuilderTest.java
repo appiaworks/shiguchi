@@ -24,6 +24,7 @@ class GrpcRequestBuilderTest {
     private static Descriptor plainInput;
     private static Descriptor pagedInput;
     private static Descriptor inputWithFieldMask;
+    private static Descriptor flatPagedInput;
 
     private final GrpcRequestBuilder builder = new GrpcRequestBuilder();
 
@@ -82,6 +83,12 @@ class GrpcRequestBuilderTest {
                         .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL))
                 .build();
 
+        DescriptorProto flat = DescriptorProto.newBuilder()
+                .setName("FlatInput")
+                .addField(scalar("page_size", 1, FieldDescriptorProto.Type.TYPE_INT32))
+                .addField(scalar("page_token", 2, FieldDescriptorProto.Type.TYPE_STRING))
+                .build();
+
         FileDescriptor file = FileDescriptor.buildFrom(
                 FileDescriptorProto.newBuilder()
                         .setName("builder-test.proto")
@@ -93,11 +100,22 @@ class GrpcRequestBuilderTest {
                         .addMessageType(paged)
                         .addMessageType(fieldMask)
                         .addMessageType(maskedInput)
+                        .addMessageType(flat)
                         .build(),
                 new FileDescriptor[0]);
         plainInput = file.findMessageTypeByName("PlainInput");
         pagedInput = file.findMessageTypeByName("PagedInput");
         inputWithFieldMask = file.findMessageTypeByName("MaskedInput");
+        flatPagedInput = file.findMessageTypeByName("FlatInput");
+    }
+
+    @Test
+    @DisplayName("GIVEN flat paging fields WHEN pageSize and pageToken are query params SHOULD keep them")
+    void given_flatPagingFields_when_buildRequestMap_should_keepQueryParams() throws Exception {
+        Map<String, Object> result = builder.buildRequestMap(
+                flatPagedInput, Map.of(), Map.of("pageSize", "7", "pageToken", "page-2"), (String) null);
+
+        assertThat(result).containsEntry("pageSize", "7").containsEntry("pageToken", "page-2");
     }
 
     @Test

@@ -102,6 +102,11 @@ Injected arguments: `first: Int, after: String` when the request has `page_reque
 String!, sortOrder: SortOrder }` and `enum SortOrder { SORT_ORDER_UNSPECIFIED SORT_ORDER_ASC
 SORT_ORDER_DESC }`.
 
+A request without `page_request` can declare its own paging fields (`page_size`, `page_token`). They
+are ordinary arguments and reach the backend unchanged, on REST as well, except that a negative
+page size is still rejected. The same holds for a request's
+own `sort` field when it has no `sort_fields`.
+
 Field-level options on input fields: `default` emits `= value`, `required` adds `!`, `id` forces
 `ID`, `omit` hides, `name` renames. YAML `fieldOverrides` (`TypeName.protoFieldName`) win over
 proto annotations per field.

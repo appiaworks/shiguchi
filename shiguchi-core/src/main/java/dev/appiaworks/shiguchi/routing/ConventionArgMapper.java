@@ -30,13 +30,12 @@ public final class ConventionArgMapper {
 
     /**
      * Folds {@code pageSize} / {@code first} / {@code pageToken} / {@code after} into a nested
-     * {@code pageRequest} entry, removing the flat aliases. No-op when the request message has
-     * no {@code page_request} field — the aliases are stripped either way so they never reach
-     * the backend as unknown fields.
+     * {@code pageRequest} entry, removing the flat aliases. When the request message has no
+     * {@code page_request} field, an alias that is a field of the message (a flat {@code page_size},
+     * say) is left as it is, and the others are removed so they never reach the backend as unknown
+     * fields.
      */
     public static Map<String, Object> applyPaging(Map<String, Object> args, Descriptor inputDescriptor) {
-        boolean hasPageRequest = inputDescriptor.findFieldByName(PAGE_REQUEST_FIELD) != null;
-
         Integer pageSize = firstInt(args.get("pageSize"), args.get("first"));
         String pageToken = asString(args.get("pageToken"));
         String afterCursor = asString(args.get("after"));
@@ -49,6 +48,10 @@ public final class ConventionArgMapper {
                     .asRuntimeException();
         }
 
+        if (inputDescriptor.findFieldByName(PAGE_REQUEST_FIELD) == null) {
+            return removeUndeclared(args, inputDescriptor, "pageSize", "first", "pageToken", "after");
+        }
+
         if (pageSize == null && pageToken == null && afterCursor == null) return args;
 
         Map<String, Object> out = new HashMap<>(args);
@@ -56,8 +59,6 @@ public final class ConventionArgMapper {
         out.remove("first");
         out.remove("pageToken");
         out.remove("after");
-
-        if (!hasPageRequest) return out;
 
         Map<String, Object> pageRequest = new HashMap<>();
         if (pageSize != null) pageRequest.put("pageSize", pageSize);
@@ -72,21 +73,40 @@ public final class ConventionArgMapper {
     /**
      * Renames the {@code sort} argument to the {@code sortFields} field the convention defines.
      * Accepts either the REST string form ({@code "year:desc,author"}) or the GraphQL list form
-     * (a list of {@code {field, sortOrder}} maps), and drops the argument when the request
-     * message has no {@code sort_fields} field.
+     * (a list of {@code {field, sortOrder}} maps). When the request message has no
+     * {@code sort_fields} field, the argument is dropped unless the message has its own
+     * {@code sort} field.
      */
     public static Map<String, Object> applySorting(Map<String, Object> args, Descriptor inputDescriptor) {
         Object sort = args.get("sort");
         if (sort == null) return args;
 
+        if (inputDescriptor.findFieldByName(SORT_FIELDS_FIELD) == null) {
+            return removeUndeclared(args, inputDescriptor, "sort");
+        }
+
         Map<String, Object> out = new HashMap<>(args);
         out.remove("sort");
-
-        if (inputDescriptor.findFieldByName(SORT_FIELDS_FIELD) == null) return out;
 
         List<Map<String, String>> sortFields = sort instanceof String s ? parseSortString(s) : normaliseSortList(sort);
         if (!sortFields.isEmpty()) out.put("sortFields", sortFields);
         return out;
+    }
+
+    /** Removes the named arguments that are not fields of the message, by proto or JSON name. */
+    private static Map<String, Object> removeUndeclared(
+            Map<String, Object> args, Descriptor inputDescriptor, String... names) {
+        Map<String, Object> out = null;
+        for (String name : names) {
+            if (!args.containsKey(name)
+                    || inputDescriptor.getFields().stream()
+                            .anyMatch(f -> name.equals(f.getName()) || name.equals(f.getJsonName()))) {
+                continue;
+            }
+            if (out == null) out = new HashMap<>(args);
+            out.remove(name);
+        }
+        return out == null ? args : out;
     }
 
     /** Parses the REST {@code ?sort=field:asc,other:desc} spelling. */

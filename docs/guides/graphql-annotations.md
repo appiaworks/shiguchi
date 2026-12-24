@@ -95,7 +95,7 @@ rpc ListBooks(ListBooksRequest) returns (ListBooksResponse) {
 
 | Field | Meaning |
 | --- | --- |
-| `name` | GraphQL field name — required to expose the method in GraphQL |
+| `name` | GraphQL field name. Without it the method is still exposed, under a [convention name](../reference/graphql.md#operation-type-and-field-name) |
 | `type` | `QUERY` · `MUTATION` · `SUBSCRIPTION` (server-streaming, one item per event; needs `spring.graphql.websocket.path` set, e.g. `/graphql/ws`, and is then served as graphql-transport-ws) · `RESOLVER` (adds a field to an existing type) |
 | `parent_type` | For `RESOLVER`: the GraphQL type that gains the field |
 | `description` / `deprecation_reason` | Doc-string / `@deprecated`. In `PB_FILE` mode the comment above the `rpc` is used when this is unset — see [Descriptions from proto comments](#descriptions-from-proto-comments) |
