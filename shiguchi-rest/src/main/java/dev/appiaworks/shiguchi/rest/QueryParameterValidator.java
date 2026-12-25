@@ -8,9 +8,11 @@ import io.grpc.Status;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -97,13 +99,29 @@ public final class QueryParameterValidator {
         return new BadRequestFailure(status, Any.pack(badRequest.build()));
     }
 
+    /**
+     * The spellings of a dotted name: as given, then with every segment that names a field written as
+     * its JSON name, then as its proto name.
+     */
+    public static Set<String> spellings(Descriptor input, String dottedName) {
+        Set<String> names = new LinkedHashSet<>();
+        names.add(dottedName);
+        names.add(jsonPath(input, dottedName));
+        names.add(path(input, dottedName, FieldDescriptor::getName));
+        return names;
+    }
+
     /** A dotted name with every segment that names a field written as its JSON name. */
     private static String jsonPath(Descriptor input, String dottedName) {
+        return path(input, dottedName, FieldDescriptor::getJsonName);
+    }
+
+    private static String path(Descriptor input, String dottedName, Function<FieldDescriptor, String> spelling) {
         Descriptor type = input;
         String[] segments = dottedName.split("\\.", -1);
         for (int i = 0; i < segments.length && type != null; i++) {
             FieldDescriptor field = field(type, segments[i]);
-            if (field != null) segments[i] = field.getJsonName();
+            if (field != null) segments[i] = spelling.apply(field);
             type = field != null && field.getJavaType() == FieldDescriptor.JavaType.MESSAGE && !acceptsAnyKey(field)
                     ? field.getMessageType()
                     : null;

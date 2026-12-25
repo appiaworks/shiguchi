@@ -16,6 +16,7 @@ import com.google.protobuf.DescriptorProtos.ServiceDescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.DynamicMessage;
+import dev.appiaworks.shiguchi.authz.GatewayAuthorizer;
 import dev.appiaworks.shiguchi.serde.DynamicMessageMarshaller;
 import io.grpc.MethodDescriptor.MethodType;
 import io.grpc.Server;
@@ -27,6 +28,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,8 +40,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
 
 /** A snake_case path variable reaches the backend, with and without {@code page_info} in the response. */
 @SpringBootTest(
@@ -50,7 +54,17 @@ class RestPathVariableSpellingEndToEndTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    static class TestApp {}
+    static class TestApp {
+        @Bean
+        GatewayAuthorizer recordingAuthorizer() {
+            return request -> {
+                SEEN_BY_AUTHORIZER.set(Map.copyOf(request.arguments()));
+                return Mono.empty();
+            };
+        }
+    }
+
+    private static final AtomicReference<Map<String, Object>> SEEN_BY_AUTHORIZER = new AtomicReference<>();
 
     private static final FileDescriptor FILE = buildFile();
     private static final Descriptor REQUEST = FILE.findMessageTypeByName("ListMessagesRequest");
@@ -144,6 +158,14 @@ class RestPathVariableSpellingEndToEndTest {
     @DisplayName("GIVEN no path variable and agreeing values under both spellings WHEN sent SHOULD pass the value")
     void given_agreeingQuerySpellings_when_sent_should_passValue(String path) {
         assertThat(receivedAfterGet(path + "?channel_id=X&channelId=X")).isEqualTo("X");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/v1/messages?channel_id=X", "/v1/channel?channel_id=X", "/v1/channel?channelId=X"})
+    @DisplayName("GIVEN a query under one spelling WHEN authorizing SHOULD show the authorizer both spellings")
+    void given_oneQuerySpelling_when_authorized_should_exposeBoth(String uri) {
+        assertThat(receivedAfterGet(uri)).isEqualTo("X");
+        assertThat(SEEN_BY_AUTHORIZER.get()).containsEntry("channel_id", "X").containsEntry("channelId", "X");
     }
 
     private int status(String uri) {
