@@ -71,7 +71,7 @@ final class ResourceEtags {
                 && !field.isRepeated()
                 && field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
                 && hasEtag(field.getMessageType())) {
-            return body + "." + FIELD;
+            return field.getJsonName() + "." + FIELD;
         }
         return null;
     }

@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- REST: snake_case path variables and query parameters were dropped or could be bound inconsistently. Query parameters that give one field two different values are now rejected with `400`.
 - GraphQL and REST no longer drop a request's own `pageSize`/`page_size`, `first`, `pageToken`, `after` or `sort` fields. They were removed as gateway convention arguments even when the request had no `page_request` or `sort_fields` to move them into, so the backend received defaults.
 - GraphQL: proto `map<K,V>` fields now work at runtime. A response map (a JSON object upstream) is returned as the `[{key, value}]` entry list the schema declares, instead of failing with "type mismatch, expected LIST" and a null field; a mutation input entry list is turned back into a map for the upstream, instead of arriving as an empty map. Applies at any depth (nested messages, lists of messages, map values); the schema is unchanged.
 - Cursus JDBC engine: every statement now has a query timeout, `shiguchi.cursus.jdbc.query-timeout` (default `60s`, `0` disables). A stalled database no longer pins the shared blocking pool until the driver gives up.

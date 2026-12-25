@@ -124,7 +124,7 @@ public class GrpcRequestBuilder {
         // 1. Start with body — stream JSON directly into merged, avoiding intermediate Map allocation
         if (body != null && !body.isBlank() && !body.equals("{}")) {
             if (isNamedBodyField(bodyField)) {
-                merged.put(bodyField, MAPPER.readValue(body, Object.class));
+                merged.put(bodyKey(inputDescriptor, bodyField), MAPPER.readValue(body, Object.class));
             } else {
                 MAPPER.readerForUpdating(merged).readValue(body);
             }
@@ -160,12 +160,18 @@ public class GrpcRequestBuilder {
         Map<String, Object> merged = new HashMap<>();
         if (decodedBody != null) {
             if (isNamedBodyField(bodyField)) {
-                merged.put(bodyField, new HashMap<>(decodedBody));
+                merged.put(bodyKey(inputDescriptor, bodyField), new HashMap<>(decodedBody));
             } else {
                 merged.putAll(decodedBody);
             }
         }
         return overlay(merged, inputDescriptor, pathVars, queryParams);
+    }
+
+    /** The request-map key of the rule's {@code body} field: its JSON name, like every overlaid key. */
+    private static String bodyKey(Descriptor inputDescriptor, String bodyField) {
+        FieldDescriptor field = inputDescriptor.findFieldByName(bodyField);
+        return field == null ? bodyField : field.getJsonName();
     }
 
     private Map<String, Object> overlay(
@@ -179,6 +185,7 @@ public class GrpcRequestBuilder {
         //    With reject-conflicting-values, a value that contradicts what the body already set is
         //    collected instead of silently winning; the same value twice is fine. A repeated
         //    scalar field takes every value of its name (?tags=a&tags=b), one element each.
+        //    A name matching a field by proto or JSON spelling is written under the JSON name.
         List<RequestMapChecks.Conflict> conflicts = rejectConflictingValues ? new ArrayList<>() : null;
         for (var entry : queryParams.entrySet()) {
             String key = entry.getKey();
@@ -190,7 +197,7 @@ public class GrpcRequestBuilder {
             if (conflicts != null && RequestMapChecks.conflicts(merged, inputDescriptor, key, value)) {
                 conflicts.add(new RequestMapChecks.Conflict(key, "query parameter"));
             }
-            putPath(merged, key, value);
+            putPath(merged, inputDescriptor, key, value);
         }
 
         // 3. Overlay path variables (highest precedence); {book.id} nests the same way.
@@ -199,7 +206,7 @@ public class GrpcRequestBuilder {
                     && RequestMapChecks.conflicts(merged, inputDescriptor, entry.getKey(), entry.getValue())) {
                 conflicts.add(new RequestMapChecks.Conflict(entry.getKey(), "path variable"));
             }
-            putPath(merged, entry.getKey(), entry.getValue());
+            putPath(merged, inputDescriptor, entry.getKey(), entry.getValue());
         }
         if (conflicts != null && !conflicts.isEmpty()) {
             throw RequestMapChecks.conflictFailure(conflicts);
@@ -209,7 +216,7 @@ public class GrpcRequestBuilder {
         //      Shared with the GraphQL surface so both produce the same request shape.
         for (String key : CONVENTION_PARAMS) {
             String value = queryParams.get(key);
-            if (value != null) merged.put(key, value);
+            if (value != null && !isSetByPath(pathVars, inputDescriptor, key)) merged.put(key, value);
         }
         merged = ConventionArgMapper.applyPaging(merged, inputDescriptor);
         merged = ConventionArgMapper.applySorting(merged, inputDescriptor);
@@ -240,28 +247,46 @@ public class GrpcRequestBuilder {
                 && field.getJavaType() != FieldDescriptor.JavaType.MESSAGE;
     }
 
+    /** Whether a path variable binds the top-level field a convention parameter is also named after. */
+    private static boolean isSetByPath(Map<String, String> pathVars, Descriptor inputDescriptor, String key) {
+        return pathVars.keySet().stream()
+                .map(name -> QueryParameterValidator.field(inputDescriptor, name))
+                .anyMatch(field -> field != null && field.getJsonName().equals(key));
+    }
+
     /**
      * Writes {@code value} at a dotted path, creating (or descending into) nested maps; a
-     * non-map value already sitting at an intermediate segment is replaced.
+     * non-map value already sitting at an intermediate segment is replaced. A segment naming a
+     * field by either spelling is keyed by its JSON name, and what sits under the proto name at
+     * that level moves there (a nested map) or is dropped (the value being replaced). Other
+     * segments, including the keys of a map or {@code Struct} field, are kept as they are.
      */
     @SuppressWarnings("unchecked")
-    static void putPath(Map<String, Object> target, String dottedKey, Object value) {
-        int dot = dottedKey.indexOf('.');
-        if (dot < 0) {
-            target.put(dottedKey, value);
-            return;
-        }
+    private static void putPath(Map<String, Object> target, Descriptor descriptor, String dottedKey, Object value) {
         Map<String, Object> cursor = target;
+        Descriptor type = descriptor;
         String[] segments = dottedKey.split("\\.");
-        for (int i = 0; i < segments.length - 1; i++) {
-            Object existing = cursor.get(segments[i]);
-            if (!(existing instanceof Map<?, ?>)) {
-                existing = new HashMap<String, Object>();
-                cursor.put(segments[i], existing);
+        for (int i = 0; i < segments.length; i++) {
+            FieldDescriptor field = type == null ? null : QueryParameterValidator.field(type, segments[i]);
+            String key = field == null ? segments[i] : field.getJsonName();
+            Object existing = cursor.get(key);
+            if (field != null && !field.getName().equals(key) && cursor.containsKey(field.getName())) {
+                Object underProtoName = cursor.remove(field.getName());
+                if (!(existing instanceof Map<?, ?>)) existing = underProtoName;
             }
+            if (i == segments.length - 1) {
+                cursor.put(key, value);
+                return;
+            }
+            if (!(existing instanceof Map<?, ?>)) existing = new HashMap<String, Object>();
+            cursor.put(key, existing);
             cursor = (Map<String, Object>) existing;
+            type = field != null
+                            && field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
+                            && !QueryParameterValidator.acceptsAnyKey(field)
+                    ? field.getMessageType()
+                    : null;
         }
-        cursor.put(segments[segments.length - 1], value);
     }
 
     /**

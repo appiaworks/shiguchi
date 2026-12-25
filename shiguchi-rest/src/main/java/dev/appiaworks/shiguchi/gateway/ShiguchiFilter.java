@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -294,6 +295,15 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         String fieldsHeader = exchange.getRequest().getHeaders().getFirst(FIELDS_HEADER);
         if (fieldsHeader != null && !fieldsHeader.isBlank()) {
             queryParams.putIfAbsent("fields", fieldsHeader);
+        }
+
+        // Checked before the authorizer, so it never sees two values where the backend gets one.
+        // A passthrough request is forwarded as sent, so its parameters are the backend's to read.
+        if (!route.isPassthrough()) {
+            Mono<Void> ambiguous = rejectAmbiguousQueryParameters(exchange, route, ctx, pathVars, queryParams);
+            if (ambiguous != null) {
+                return ambiguous;
+            }
         }
 
         // HTTP passthrough (REST_DOWNSTREAM): authorize on the route's scopes, then hand the
@@ -1283,15 +1293,63 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
     }
 
     /**
+     * HTTP 400 when two query parameters give one request field different values; {@code null}
+     * lets the request through. A merge route reads its parameters as its first source's request.
+     */
+    private Mono<Void> rejectAmbiguousQueryParameters(
+            ServerWebExchange exchange,
+            RouteDefinition route,
+            ServiceEndpointContext ctx,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams) {
+        if (queryParams.size() < 2) return null;
+        var serviceCtx = ctx;
+        String service = route.getFullServiceName();
+        String method = route.getMethodName();
+        if (route.isMerge()) {
+            var first = route.getMergeSpec().sources().get(0);
+            serviceCtx = registry.findBySourceMethod(first.endpoint(), first.fullServiceName(), first.methodName())
+                    .map(registry::contextFor)
+                    .orElse(null);
+            service = first.fullServiceName();
+            method = first.methodName();
+        }
+        if (serviceCtx == null) return null;
+        var md = serviceCtx.lookupMethod(service, method).orElse(null);
+        if (md == null) return null;
+        List<String> ambiguous =
+                QueryParameterValidator.ambiguousParameters(md.getInputType(), queryParams, pathVars.keySet());
+        if (ambiguous.isEmpty()) return null;
+        var failure = QueryParameterValidator.ambiguityFailure(ambiguous);
+        return writeRenderedError(
+                exchange, HttpStatus.BAD_REQUEST, failure.status(), GatewayErrorDetails.of(List.of(failure.detail())));
+    }
+
+    /**
      * Normalised request inputs handed to the {@code GatewayAuthorizer}: path variables merged
      * with query parameters. Path variables win on key collision — they are structural to the
      * route, whereas a query parameter is caller-supplied and must not be able to shadow the
      * object id a per-object authorizer is about to check.
      */
-    private static Map<String, Object> authArguments(Map<String, String> pathVars, Map<String, String> queryParams) {
+    static Map<String, Object> authArguments(Map<String, String> pathVars, Map<String, String> queryParams) {
         Map<String, Object> args = new java.util.HashMap<>(queryParams);
+        // ?channelId= must not sit beside {channel_id}: the request map gives the path's value to both.
+        var bound = pathVars.keySet().stream().map(ShiguchiFilter::jsonSpelling).collect(Collectors.toSet());
+        args.keySet().removeIf(name -> bound.contains(jsonSpelling(name)));
         args.putAll(pathVars);
         return args;
+    }
+
+    /** {@code channel_id} as {@code channelId}, the way protobuf derives a JSON name. */
+    private static String jsonSpelling(String name) {
+        StringBuilder out = new StringBuilder(name.length());
+        boolean upper = false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c != '_') out.append(upper ? Character.toUpperCase(c) : c);
+            upper = c == '_';
+        }
+        return out.toString();
     }
 
     /** A JSON answer from the dispatcher, indented when the service prints pretty. */

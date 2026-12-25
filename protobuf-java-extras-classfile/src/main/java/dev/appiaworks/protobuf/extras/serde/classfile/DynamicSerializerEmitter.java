@@ -987,10 +987,17 @@ final class DynamicSerializerEmitter {
         }
         for (FieldDescriptor fd : fields) {
             int v = c.allocateLocal(TypeKind.REFERENCE);
-            c.aload(map)
-                    .loadConstant(fd.getJsonName())
-                    .invokeinterface(CD_MAP, "get", MethodTypeDesc.of(CD_Object, CD_Object))
-                    .astore(v);
+            // map.get(jsonName), or map.getOrDefault(jsonName, map.get(protoName)) where they differ
+            c.aload(map).loadConstant(fd.getJsonName());
+            if (fd.getJsonName().equals(fd.getName())) {
+                c.invokeinterface(CD_MAP, "get", MethodTypeDesc.of(CD_Object, CD_Object));
+            } else {
+                c.aload(map)
+                        .loadConstant(fd.getName())
+                        .invokeinterface(CD_MAP, "get", MethodTypeDesc.of(CD_Object, CD_Object))
+                        .invokeinterface(CD_MAP, "getOrDefault", MethodTypeDesc.of(CD_Object, CD_Object, CD_Object));
+            }
+            c.astore(v);
             fromMapField(c, fd, v, b);
         }
         c.aload(b).invokevirtual(CD_DMB, "build", MethodTypeDesc.of(CD_DM)).areturn();

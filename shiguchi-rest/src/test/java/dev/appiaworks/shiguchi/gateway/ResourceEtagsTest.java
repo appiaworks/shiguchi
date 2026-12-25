@@ -122,6 +122,31 @@ class ResourceEtagsTest {
     }
 
     @Test
+    @DisplayName("GIVEN a multi-word body field with an etag WHEN requestField called SHOULD use its JSON name")
+    void given_multiWordBodyField_when_requestField_should_useJsonName() throws Exception {
+        var file = DescriptorProtos.FileDescriptorProto.newBuilder()
+                .setName("test.proto")
+                .setPackage("test")
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder()
+                        .setName("ChatMessage")
+                        .addField(DescriptorProtos.FieldDescriptorProto.newBuilder()
+                                .setName("etag")
+                                .setNumber(1)
+                                .setType(DescriptorProtos.FieldDescriptorProto.Type.TYPE_STRING)))
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder()
+                        .setName("Request")
+                        .addField(DescriptorProtos.FieldDescriptorProto.newBuilder()
+                                .setName("chat_message")
+                                .setNumber(1)
+                                .setType(DescriptorProtos.FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                .setTypeName(".test.ChatMessage")))
+                .build();
+        var request = FileDescriptor.buildFrom(file, new FileDescriptor[0]).findMessageTypeByName("Request");
+
+        assertThat(ResourceEtags.requestField(request, "chat_message")).isEqualTo("chatMessage.etag");
+    }
+
+    @Test
     @DisplayName("GIVEN body '*' WHEN requestField called SHOULD return null when no top-level etag")
     void given_bodyStar_when_requestField_should_returnNull() throws Exception {
         var descriptor = messageWithField("name", "string");

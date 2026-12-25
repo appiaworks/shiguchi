@@ -91,6 +91,13 @@ ServerWebExchangeFirewall firewall() {
 }
 ```
 
+### One field, two parameters
+
+A field can be named by its proto name or its JSON name (`page_count`, `pageCount`). Query
+parameters that give one field two different values are answered with HTTP 400
+`INVALID_ARGUMENT` (reason `BINDING_CONFLICT`). A field the path binds always takes the path's
+value.
+
 ### Unknown query parameters
 
 By default a query parameter that matches no request field is ignored, so `?pageSzie=10` quietly

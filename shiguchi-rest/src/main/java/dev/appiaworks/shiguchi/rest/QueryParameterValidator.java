@@ -7,8 +7,11 @@ import com.google.rpc.BadRequest;
 import io.grpc.Status;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Finds the query parameters of a transcoded request that bind to nothing, so a caller's typo
@@ -57,6 +60,57 @@ public final class QueryParameterValidator {
         return new BadRequestFailure(status, Any.pack(badRequest.build()));
     }
 
+    /**
+     * The parameters that name a field another parameter also names, under a different spelling,
+     * with a different value: {@code ?book_id=1&bookId=2}. A field a path variable binds is left
+     * out, since the path decides it.
+     */
+    public static List<String> ambiguousParameters(
+            Descriptor input, Map<String, String> queryParams, Collection<String> pathVariables) {
+        Set<String> bound =
+                pathVariables.stream().map(name -> jsonPath(input, name)).collect(Collectors.toSet());
+        Map<String, String> firstSpelling = new HashMap<>();
+        List<String> ambiguous = new ArrayList<>();
+        for (String name : queryParams.keySet()) {
+            String path = jsonPath(input, name);
+            if (bound.contains(path)) continue;
+            String other = firstSpelling.putIfAbsent(path, name);
+            if (other != null
+                    && !QueryParameters.all(queryParams, other).equals(QueryParameters.all(queryParams, name))) {
+                ambiguous.add(name);
+            }
+        }
+        return ambiguous;
+    }
+
+    /** {@code INVALID_ARGUMENT} with one {@code BadRequest} violation per ambiguous parameter. */
+    public static BadRequestFailure ambiguityFailure(List<String> ambiguous) {
+        BadRequest.Builder badRequest = BadRequest.newBuilder();
+        for (String name : ambiguous) {
+            badRequest.addFieldViolations(BadRequest.FieldViolation.newBuilder()
+                    .setField(name)
+                    .setReason(RequestMapChecks.BINDING_CONFLICT)
+                    .setDescription("Conflicting values for the field '" + name + "' names"));
+        }
+        Status status =
+                Status.INVALID_ARGUMENT.withDescription("Conflicting values for " + String.join(", ", ambiguous));
+        return new BadRequestFailure(status, Any.pack(badRequest.build()));
+    }
+
+    /** A dotted name with every segment that names a field written as its JSON name. */
+    private static String jsonPath(Descriptor input, String dottedName) {
+        Descriptor type = input;
+        String[] segments = dottedName.split("\\.", -1);
+        for (int i = 0; i < segments.length && type != null; i++) {
+            FieldDescriptor field = field(type, segments[i]);
+            if (field != null) segments[i] = field.getJsonName();
+            type = field != null && field.getJavaType() == FieldDescriptor.JavaType.MESSAGE && !acceptsAnyKey(field)
+                    ? field.getMessageType()
+                    : null;
+        }
+        return String.join(".", segments);
+    }
+
     /** The status and packed {@code BadRequest} detail of a rejected request. */
     public record BadRequestFailure(Status status, Any detail) {}
 
@@ -85,7 +139,7 @@ public final class QueryParameterValidator {
         return null;
     }
 
-    private static boolean acceptsAnyKey(FieldDescriptor field) {
+    static boolean acceptsAnyKey(FieldDescriptor field) {
         if (field.isMapField()) return true;
         if (field.getJavaType() != FieldDescriptor.JavaType.MESSAGE) return false;
         return switch (field.getMessageType().getFullName()) {
