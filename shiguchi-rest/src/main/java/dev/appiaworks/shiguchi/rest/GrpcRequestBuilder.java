@@ -169,22 +169,42 @@ public class GrpcRequestBuilder {
     }
 
     /**
-     * Binds the query parameters and path variables to a second request type. A merge route sends
-     * one request map to every source, and each must find the path's value under its own spelling.
+     * Completes a request map built for the first of {@code sources} so that every source of a
+     * merge finds its values. The other sources' query bindings come first; the path variables are
+     * then written for all of them, so no spelling of a query parameter can replace a path value.
      */
-    public void bindAlso(
+    public void bindSources(
             Map<String, Object> merged,
-            Descriptor other,
+            List<Descriptor> sources,
             Map<String, String> pathVars,
             Map<String, String> queryParams) {
-        queryParams.forEach((key, first) -> {
-            if (isGatewayParam(key) || isUnbindable(other, key) || !startsWithField(other, key)) return;
-            Object value = takesEveryValue(other, key) ? QueryParameters.all(queryParams, key) : first;
-            putPath(merged, other, key, value);
-        });
-        pathVars.forEach((key, value) -> {
-            if (startsWithField(other, key)) putPath(merged, other, key, value);
-        });
+        sources.stream()
+                .skip(1)
+                .forEach(source -> queryParams.forEach((key, first) -> {
+                    if (isGatewayParam(key) || isUnbindable(source, key) || !startsWithField(source, key)) return;
+                    Object value = takesEveryValue(source, key) ? QueryParameters.all(queryParams, key) : first;
+                    putPath(merged, source, key, value);
+                }));
+        for (Descriptor source : sources) {
+            pathVars.forEach((key, value) -> {
+                // A source may declare {channel_id} as channelId, which the lookup by name misses.
+                for (String name : List.of(key, jsonSpelling(key))) {
+                    if (startsWithField(source, name)) putPath(merged, source, name, value);
+                }
+            });
+        }
+    }
+
+    /** {@code channel_id} as {@code channelId}, the way protobuf derives a JSON name. */
+    public static String jsonSpelling(String name) {
+        StringBuilder out = new StringBuilder(name.length());
+        boolean upper = false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c != '_') out.append(upper ? Character.toUpperCase(c) : c);
+            upper = c == '_';
+        }
+        return out.toString();
     }
 
     /** Whether a parameter of this name carries every value it was sent with, one element each. */

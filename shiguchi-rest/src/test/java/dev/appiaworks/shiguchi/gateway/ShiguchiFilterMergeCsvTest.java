@@ -119,7 +119,7 @@ class ShiguchiFilterMergeCsvTest {
                 .filter(exchange, ex -> Mono.error(new AssertionError("not a passthrough")))
                 .block();
 
-        verify(requestBuilder).bindAlso(any(), any(), any(), any());
+        verify(requestBuilder).bindSources(any(), any(), any(), any());
     }
 
     @Test

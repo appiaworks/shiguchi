@@ -23,6 +23,7 @@ class GrpcRequestBuilderFieldSpellingTest {
 
     private static Descriptor listInput;
     private static Descriptor updateInput;
+    private static Descriptor camelInput;
 
     private final GrpcRequestBuilder builder = new GrpcRequestBuilder();
     private final GrpcRequestBuilder strictBuilder = new GrpcRequestBuilder(true, false);
@@ -40,6 +41,9 @@ class GrpcRequestBuilderFieldSpellingTest {
                                 .addField(string("app_kind", 2))
                                 .addField(string("page_token", 3)))
                         .addMessageType(DescriptorProto.newBuilder()
+                                .setName("CamelInput")
+                                .addField(string("channelId", 1)))
+                        .addMessageType(DescriptorProto.newBuilder()
                                 .setName("ChatMessage")
                                 .addField(string("message_id", 1))
                                 .addField(string("display_text", 2)))
@@ -55,6 +59,7 @@ class GrpcRequestBuilderFieldSpellingTest {
                 new FileDescriptor[0]);
         listInput = file.findMessageTypeByName("ListInput");
         updateInput = file.findMessageTypeByName("UpdateInput");
+        camelInput = file.findMessageTypeByName("CamelInput");
     }
 
     private static FieldDescriptorProto string(String name, int number) {
@@ -87,9 +92,27 @@ class GrpcRequestBuilderFieldSpellingTest {
         var query = Map.of("channelId", "victim");
         var merged = builder.buildRequestMap(updateInput, path, query, null);
 
-        builder.bindAlso(merged, listInput, path, query);
+        builder.bindSources(merged, List.of(updateInput, listInput), path, query);
 
         assertThat(merged).containsEntry("channelId", "mine");
+    }
+
+    @Test
+    @DisplayName("GIVEN a later merge source spelling the field channelId WHEN bound SHOULD keep the path value")
+    void given_differentlySpelledSource_when_bound_should_keepPathValue() throws Exception {
+        var path = Map.of("channel_id", "mine");
+        var query = Map.of("channelId", "victim");
+        for (List<Descriptor> sources : List.of(
+                List.of(listInput, camelInput),
+                List.of(updateInput, camelInput),
+                List.of(updateInput, listInput, camelInput),
+                List.of(updateInput, camelInput, listInput))) {
+            var merged = builder.buildRequestMap(sources.get(0), path, query, null);
+
+            builder.bindSources(merged, sources, path, query);
+
+            assertThat(merged).containsEntry("channelId", "mine").doesNotContainValue("victim");
+        }
     }
 
     @Test

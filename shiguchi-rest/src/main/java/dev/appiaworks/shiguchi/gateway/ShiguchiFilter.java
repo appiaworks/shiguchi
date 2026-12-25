@@ -1353,15 +1353,15 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             Map<String, String> pathVars, Map<String, String> queryParams, List<Descriptor> inputs) {
         Set<String> bound = pathVars.keySet().stream()
                 .flatMap(name -> spellings(name, inputs).stream())
-                .map(ShiguchiFilter::jsonSpelling)
+                .map(GrpcRequestBuilder::jsonSpelling)
                 .collect(Collectors.toSet());
         Map<String, Object> args = new java.util.HashMap<>();
         queryParams.forEach((name, first) -> args.put(name, argumentValue(queryParams, name, inputs)));
         args.keySet().removeIf(name -> isLookalike(name, inputs));
         // ?channelId= must not sit beside {channel_id}: the request map gives the path's value to both.
         args.keySet()
-                .removeIf(name ->
-                        spellings(name, inputs).stream().anyMatch(spelling -> bound.contains(jsonSpelling(spelling))));
+                .removeIf(name -> spellings(name, inputs).stream()
+                        .anyMatch(spelling -> bound.contains(GrpcRequestBuilder.jsonSpelling(spelling))));
         List.copyOf(args.keySet())
                 .forEach(name ->
                         spellings(name, inputs).forEach(spelling -> args.putIfAbsent(spelling, args.get(name))));
@@ -1388,7 +1388,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         var fields =
                 inputs.stream().flatMap(input -> input.getFields().stream()).toList();
         return fields.stream().noneMatch(f -> name.equals(f.getName()) || name.equals(f.getJsonName()))
-                && fields.stream().anyMatch(f -> name.equals(jsonSpelling(f.getName())));
+                && fields.stream().anyMatch(f -> name.equals(GrpcRequestBuilder.jsonSpelling(f.getName())));
     }
 
     private static Set<String> spellings(String name, List<Descriptor> inputs) {
@@ -1396,18 +1396,6 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         names.add(name);
         inputs.forEach(input -> names.addAll(QueryParameterValidator.spellings(input, name)));
         return names;
-    }
-
-    /** {@code channel_id} as {@code channelId}, the way protobuf derives a JSON name. */
-    private static String jsonSpelling(String name) {
-        StringBuilder out = new StringBuilder(name.length());
-        boolean upper = false;
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (c != '_') out.append(upper ? Character.toUpperCase(c) : c);
-            upper = c == '_';
-        }
-        return out.toString();
     }
 
     /** A JSON answer from the dispatcher, indented when the service prints pretty. */
@@ -2020,9 +2008,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
 
         try {
             Map<String, Object> args = requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
-            inputTypes(route, ctx).stream()
-                    .skip(1)
-                    .forEach(other -> requestBuilder.bindAlso(args, other, pathVars, queryParams));
+            requestBuilder.bindSources(args, inputTypes(route, ctx), pathVars, queryParams);
             return args;
         } catch (tools.jackson.core.JacksonException e) {
             throw io.grpc.Status.INVALID_ARGUMENT

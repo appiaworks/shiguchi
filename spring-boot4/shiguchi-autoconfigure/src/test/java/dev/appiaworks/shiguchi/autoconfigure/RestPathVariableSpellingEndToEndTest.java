@@ -168,6 +168,14 @@ class RestPathVariableSpellingEndToEndTest {
         assertThat(SEEN_BY_AUTHORIZER.get()).containsEntry("channel_id", "X").containsEntry("channelId", "X");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "&fields=channel_id"})
+    @DisplayName("GIVEN ?channel_id.= beside ?channel_id= WHEN sent SHOULD pass the latter's value")
+    void given_trailingDotName_when_sent_should_ignoreIt(String suffix) {
+        assertThat(receivedAfterGet("/v1/channel?channel_id=mine&channel_id.=victim" + suffix))
+                .isEqualTo("mine");
+    }
+
     private int status(String uri) {
         return client.get()
                 .uri(uri)
