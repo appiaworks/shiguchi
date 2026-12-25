@@ -168,6 +168,57 @@ public class GrpcRequestBuilder {
         return overlay(merged, inputDescriptor, pathVars, queryParams);
     }
 
+    /**
+     * Binds the query parameters and path variables to a second request type. A merge route sends
+     * one request map to every source, and each must find the path's value under its own spelling.
+     */
+    public void bindAlso(
+            Map<String, Object> merged,
+            Descriptor other,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams) {
+        queryParams.forEach((key, first) -> {
+            if (isGatewayParam(key) || isUnbindable(other, key) || !startsWithField(other, key)) return;
+            Object value = takesEveryValue(other, key) ? QueryParameters.all(queryParams, key) : first;
+            putPath(merged, other, key, value);
+        });
+        pathVars.forEach((key, value) -> {
+            if (startsWithField(other, key)) putPath(merged, other, key, value);
+        });
+    }
+
+    /** Whether a parameter of this name carries every value it was sent with, one element each. */
+    public static boolean takesEveryValue(Descriptor input, String dottedName) {
+        return isRepeatedScalar(RequestMapChecks.resolve(input, dottedName));
+    }
+
+    private static boolean startsWithField(Descriptor input, String dottedName) {
+        return QueryParameterValidator.field(input, dottedName.split("\\.", -1)[0]) != null;
+    }
+
+    /**
+     * A name no field can be read from: one with an empty segment ({@code doc_id.}), or one that
+     * descends into a scalar ({@code doc_id.x}). Binding either would overwrite the field it starts
+     * with, under a name the ambiguity check takes for another one.
+     */
+    private static boolean isUnbindable(Descriptor input, String dottedName) {
+        String[] segments = dottedName.split("\\.", -1);
+        Descriptor type = input;
+        for (int i = 0; i < segments.length; i++) {
+            if (segments[i].isEmpty()) return true;
+            FieldDescriptor field = type == null ? null : QueryParameterValidator.field(type, segments[i]);
+            if (field != null && i < segments.length - 1 && field.getJavaType() != FieldDescriptor.JavaType.MESSAGE) {
+                return true;
+            }
+            type = field != null
+                            && field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
+                            && !QueryParameterValidator.acceptsAnyKey(field)
+                    ? field.getMessageType()
+                    : null;
+        }
+        return false;
+    }
+
     /** The request-map key of the rule's {@code body} field: its JSON name, like every overlaid key. */
     private static String bodyKey(Descriptor inputDescriptor, String bodyField) {
         FieldDescriptor field = inputDescriptor.findFieldByName(bodyField);
@@ -189,7 +240,7 @@ public class GrpcRequestBuilder {
         List<RequestMapChecks.Conflict> conflicts = rejectConflictingValues ? new ArrayList<>() : null;
         for (var entry : queryParams.entrySet()) {
             String key = entry.getKey();
-            if (isGatewayParam(key)) continue;
+            if (isGatewayParam(key) || isUnbindable(inputDescriptor, key)) continue;
             Object value = entry.getValue();
             if (isRepeatedScalar(RequestMapChecks.resolve(inputDescriptor, key))) {
                 value = QueryParameters.all(queryParams, key);

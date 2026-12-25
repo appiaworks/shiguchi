@@ -49,6 +49,7 @@ class ShiguchiFilterMergeCsvTest {
     private final MergeDispatcher mergeDispatcher = mock(MergeDispatcher.class);
     private ShiguchiFilter withCsv;
     private ShiguchiFilter withoutCodecs;
+    private GrpcRequestBuilder requestBuilder;
 
     @org.junit.jupiter.api.BeforeEach
     void setUp() throws Exception {
@@ -109,6 +110,19 @@ class ShiguchiFilterMergeCsvTest {
     }
 
     @Test
+    @DisplayName("GIVEN a two-source merge WHEN requested SHOULD bind the parameters to the second source too")
+    void given_twoSourceMerge_when_requested_should_bindSecondSource() {
+        var exchange =
+                MockServerWebExchange.from(MockServerHttpRequest.get("/rows").build());
+
+        withoutCodecs
+                .filter(exchange, ex -> Mono.error(new AssertionError("not a passthrough")))
+                .block();
+
+        verify(requestBuilder).bindAlso(any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("GIVEN ?fields=name WHEN merge CSV requested SHOULD narrow the columns to that field")
     void given_fieldsMask_when_mergeCsvRequested_should_narrowColumns() {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/rows?fields=name")
@@ -157,7 +171,7 @@ class ShiguchiFilterMergeCsvTest {
         when(authEnforcer.enforce(any(), any(), any(), any(), any())).thenReturn(Mono.empty());
         GrpcMetadataPopulator metadataPopulator = mock(GrpcMetadataPopulator.class);
         when(metadataPopulator.build(any(), any())).thenReturn(Mono.just(new io.grpc.Metadata()));
-        GrpcRequestBuilder requestBuilder = mock(GrpcRequestBuilder.class);
+        requestBuilder = mock(GrpcRequestBuilder.class);
         try {
             when(requestBuilder.buildRequestMap(any(), any(), any(), any())).thenReturn(Map.of());
         } catch (Exception e) {

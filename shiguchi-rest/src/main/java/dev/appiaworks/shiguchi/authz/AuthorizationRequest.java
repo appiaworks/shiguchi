@@ -23,10 +23,13 @@ import org.springframework.security.core.Authentication;
  *
  * <p>{@code arguments} is the surface-normalised view of the request inputs:
  * <ul>
- *   <li>REST — path variables merged with query parameters (values are {@code String}).</li>
+ *   <li>REST — path variables merged with query parameters. Values are {@code String}, except a
+ *       repeated field sent more than once, which is a {@code List<String>} of every value (on a
+ *       passthrough route, any parameter sent more than once).</li>
  *   <li>GraphQL — the resolved field arguments (values may be nested maps/lists).</li>
  * </ul>
- * Keys are the names as they appear on that surface; no proto field mapping is applied. An argument
+ * On REST a name that is a request field appears under both its proto and its JSON spelling;
+ * otherwise keys are the names as they appear on that surface. An argument
  * whose value is {@code null} (a GraphQL client may send one explicitly) is left out, so it looks the
  * same as one the client did not send. Nulls nested inside a list or map value are kept.
  *

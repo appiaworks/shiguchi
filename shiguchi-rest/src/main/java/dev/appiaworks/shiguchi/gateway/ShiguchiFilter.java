@@ -1355,16 +1355,40 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .flatMap(name -> spellings(name, inputs).stream())
                 .map(ShiguchiFilter::jsonSpelling)
                 .collect(Collectors.toSet());
-        Map<String, Object> args = new java.util.HashMap<>(queryParams);
+        Map<String, Object> args = new java.util.HashMap<>();
+        queryParams.forEach((name, first) -> args.put(name, argumentValue(queryParams, name, inputs)));
+        args.keySet().removeIf(name -> isLookalike(name, inputs));
         // ?channelId= must not sit beside {channel_id}: the request map gives the path's value to both.
         args.keySet()
                 .removeIf(name ->
                         spellings(name, inputs).stream().anyMatch(spelling -> bound.contains(jsonSpelling(spelling))));
         List.copyOf(args.keySet())
                 .forEach(name ->
-                        spellings(name, inputs).forEach(spelling -> args.putIfAbsent(spelling, queryParams.get(name))));
+                        spellings(name, inputs).forEach(spelling -> args.putIfAbsent(spelling, args.get(name))));
         pathVars.forEach((name, value) -> spellings(name, inputs).forEach(spelling -> args.put(spelling, value)));
         return args;
+    }
+
+    /**
+     * Every value of a parameter the backend receives more than one of: a repeated field, or any
+     * name on a request whose type is unknown here, since the whole query is then forwarded.
+     */
+    private static Object argumentValue(Map<String, String> queryParams, String name, List<Descriptor> inputs) {
+        List<String> all = dev.appiaworks.shiguchi.rest.QueryParameters.all(queryParams, name);
+        boolean everyValue =
+                inputs.isEmpty() || inputs.stream().anyMatch(i -> GrpcRequestBuilder.takesEveryValue(i, name));
+        return all.size() > 1 && everyValue ? all : queryParams.get(name);
+    }
+
+    /**
+     * A name that binds nothing but reads like a field: {@code ?docId=} where {@code doc_id} has
+     * another JSON name. Passed on, an authorizer would take it for the field's value.
+     */
+    private static boolean isLookalike(String name, List<Descriptor> inputs) {
+        var fields =
+                inputs.stream().flatMap(input -> input.getFields().stream()).toList();
+        return fields.stream().noneMatch(f -> name.equals(f.getName()) || name.equals(f.getJsonName()))
+                && fields.stream().anyMatch(f -> name.equals(jsonSpelling(f.getName())));
     }
 
     private static Set<String> spellings(String name, List<Descriptor> inputs) {
@@ -1995,7 +2019,11 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .orElseThrow(() -> new IllegalStateException("merge source method not found: " + first.label()));
 
         try {
-            return requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
+            Map<String, Object> args = requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
+            inputTypes(route, ctx).stream()
+                    .skip(1)
+                    .forEach(other -> requestBuilder.bindAlso(args, other, pathVars, queryParams));
+            return args;
         } catch (tools.jackson.core.JacksonException e) {
             throw io.grpc.Status.INVALID_ARGUMENT
                     .withDescription("Request body: " + e.getMessage())

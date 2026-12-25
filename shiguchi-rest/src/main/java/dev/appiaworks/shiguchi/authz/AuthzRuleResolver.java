@@ -2,9 +2,10 @@ package dev.appiaworks.shiguchi.authz;
 
 import dev.appiaworks.shiguchi.routing.AuthzRuleDefinition;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Resolves the {@code (shiguchi.method).authz} rules on a route against the arguments a caller
@@ -68,12 +69,9 @@ public final class AuthzRuleResolver {
         List<AuthzRuleDefinition> unresolved = new ArrayList<>();
 
         for (AuthzRuleDefinition rule : rules) {
-            Optional<String> id = lookup(request.arguments(), rule.idField());
-            if (id.isPresent()) {
-                checks.add(new ResolvedCheck(rule, rule.objectRef(id.get())));
-            } else {
-                unresolved.add(rule);
-            }
+            List<String> ids = lookup(request.arguments(), rule.idField());
+            if (ids.isEmpty()) unresolved.add(rule);
+            ids.forEach(id -> checks.add(new ResolvedCheck(rule, rule.objectRef(id))));
         }
         return new Resolved(checks, unresolved);
     }
@@ -85,32 +83,37 @@ public final class AuthzRuleResolver {
      * proto snake_case while GraphQL arguments and some REST bindings surface camelCase. Dotted
      * paths ({@code "order.id"}) walk nested maps.
      */
-    private static Optional<String> lookup(Map<String, Object> arguments, String field) {
+    private static List<String> lookup(Map<String, Object> arguments, String field) {
         if (field.indexOf('.') < 0) {
             return direct(arguments, field);
         }
         Object current = arguments;
         for (String segment : field.split("\\.")) {
-            if (!(current instanceof Map<?, ?> map)) return Optional.empty();
+            if (!(current instanceof Map<?, ?> map)) return List.of();
             @SuppressWarnings("unchecked")
             Map<String, Object> typed = (Map<String, Object>) map;
             Object next = typed.containsKey(segment) ? typed.get(segment) : typed.get(camelCase(segment));
-            if (next == null) return Optional.empty();
+            if (next == null) return List.of();
             current = next;
         }
         return stringify(current);
     }
 
-    private static Optional<String> direct(Map<String, Object> arguments, String field) {
+    private static List<String> direct(Map<String, Object> arguments, String field) {
         Object value = arguments.get(field);
         if (value == null) value = arguments.get(camelCase(field));
         return stringify(value);
     }
 
-    private static Optional<String> stringify(Object value) {
-        if (value == null) return Optional.empty();
-        String s = String.valueOf(value);
-        return s.isBlank() ? Optional.empty() : Optional.of(s);
+    /** One id, or every element of a list of them; empty when any is missing, so the rule denies. */
+    private static List<String> stringify(Object value) {
+        Collection<?> values = value instanceof Collection<?> many ? many : Collections.singletonList(value);
+        List<String> ids = new ArrayList<>(values.size());
+        for (Object element : values) {
+            if (element == null || String.valueOf(element).isBlank()) return List.of();
+            ids.add(String.valueOf(element));
+        }
+        return ids;
     }
 
     /** {@code order_id} → {@code orderId}. Returns the input unchanged when it has no underscore. */

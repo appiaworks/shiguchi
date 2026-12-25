@@ -9,6 +9,7 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import dev.appiaworks.shiguchi.authz.AuthorizationRequest;
 import dev.appiaworks.shiguchi.authz.AuthzRuleResolver;
+import dev.appiaworks.shiguchi.rest.QueryParameters;
 import dev.appiaworks.shiguchi.routing.AuthzRuleDefinition;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import io.grpc.MethodDescriptor.MethodType;
@@ -73,6 +74,24 @@ class AuthArgumentsSpellingTest {
         assertThat(resolved.checks()).singleElement().asString().contains("A").doesNotContain("B");
     }
 
+    @Test
+    @DisplayName("GIVEN ?roomId= beside a field with another json_name WHEN authorizing SHOULD drop it")
+    void given_unboundCamelCaseName_when_authArguments_should_dropIt() {
+        assertThat(arguments(Map.of(), Map.of("roomId", "mine", "other", "y"))).isEqualTo(Map.of("other", "y"));
+    }
+
+    @Test
+    @DisplayName("GIVEN a repeated field sent twice WHEN authorizing SHOULD show every value")
+    void given_repeatedParameter_when_authArguments_should_listAllValues() {
+        var query = QueryParameters.of(Map.of("doc_ids", List.of("mine", "victim")));
+
+        assertThat(ShiguchiFilter.authArguments(Map.of(), query, List.of(REQUEST)))
+                .containsEntry("doc_ids", List.of("mine", "victim"))
+                .containsEntry("docIds", List.of("mine", "victim"));
+        assertThat(ShiguchiFilter.authArguments(Map.of(), query, List.of()))
+                .containsEntry("doc_ids", List.of("mine", "victim"));
+    }
+
     private static Map<String, Object> arguments(Map<String, String> pathVars, Map<String, String> query) {
         return ShiguchiFilter.authArguments(pathVars, query, List.of(REQUEST));
     }
@@ -92,6 +111,11 @@ class AuthArgumentsSpellingTest {
                 .setNumber(5)
                 .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
                 .setTypeName(".t.Request.Chat"));
+        message.addField(FieldDescriptorProto.newBuilder()
+                .setName("doc_ids")
+                .setNumber(6)
+                .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED)
+                .setType(FieldDescriptorProto.Type.TYPE_STRING));
         message.addNestedType(DescriptorProto.newBuilder()
                 .setName("Chat")
                 .addField(FieldDescriptorProto.newBuilder()

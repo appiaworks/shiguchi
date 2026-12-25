@@ -3,6 +3,8 @@ package dev.appiaworks.shiguchi.sample.opa;
 import dev.appiaworks.shiguchi.authz.AuthorizationRequest;
 import dev.appiaworks.shiguchi.routing.AuthzRuleDefinition;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -112,17 +114,28 @@ final class OpaInputBuilder {
 
         List<Map<String, Object>> rules = new ArrayList<>();
         for (AuthzRuleDefinition rule : request.route().getAuthzRules()) {
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("object_type", rule.objectType());
-            entry.put("relation", rule.relation());
-            entry.put("id_field", rule.idField());
-            // Resolved id, or null when the request did not supply that field. Null means the rule
-            // could not be evaluated — a policy must fail on it rather than ignore it.
-            entry.put("id", lookup(request.arguments(), rule.idField()));
-            rules.add(entry);
+            // One entry per id, so a policy requiring every entry checks every element of a list.
+            for (Object id : ids(lookup(request.arguments(), rule.idField()))) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("object_type", rule.objectType());
+                entry.put("relation", rule.relation());
+                entry.put("id_field", rule.idField());
+                // Null when the request did not supply that field. The rule could not be
+                // evaluated — a policy must fail on it rather than ignore it.
+                entry.put("id", id);
+                rules.add(entry);
+            }
         }
         resource.put("authz", rules);
         return resource;
+    }
+
+    /** The ids a looked-up value stands for; a single null when there are none or one is missing. */
+    private static Collection<?> ids(Object value) {
+        if (!(value instanceof Collection<?> many)) return Collections.singletonList(value);
+        boolean complete =
+                !many.isEmpty() && many.stream().allMatch(id -> id != null && !String.valueOf(id).isBlank());
+        return complete ? many : Collections.singletonList(null);
     }
 
     /**

@@ -10,6 +10,8 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -62,6 +64,32 @@ class GrpcRequestBuilderFieldSpellingTest {
                 .setType(FieldDescriptorProto.Type.TYPE_STRING)
                 .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
                 .build();
+    }
+
+    @Test
+    @DisplayName("GIVEN a query name with an empty or scalar-descending segment WHEN built SHOULD ignore it")
+    void given_malformedDottedName_when_built_should_ignoreIt() throws Exception {
+        for (String name : List.of("channel_id.", "channelId.", "channel_id.x", "channel_id..")) {
+            var query = new LinkedHashMap<String, String>();
+            query.put("channel_id", "mine");
+            query.put(name, "victim");
+
+            assertThat(builder.buildRequestMap(listInput, Map.of(), query, null))
+                    .as(name)
+                    .isEqualTo(Map.of("channelId", "mine"));
+        }
+    }
+
+    @Test
+    @DisplayName("GIVEN a merge source that has the path field the first lacks WHEN bound SHOULD use the path value")
+    void given_secondSourceType_when_boundAlso_should_usePathValue() throws Exception {
+        var path = Map.of("channel_id", "mine");
+        var query = Map.of("channelId", "victim");
+        var merged = builder.buildRequestMap(updateInput, path, query, null);
+
+        builder.bindAlso(merged, listInput, path, query);
+
+        assertThat(merged).containsEntry("channelId", "mine");
     }
 
     @Test

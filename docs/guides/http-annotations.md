@@ -96,7 +96,11 @@ ServerWebExchangeFirewall firewall() {
 A field can be named by its proto name or its JSON name (`page_count`, `pageCount`). Query
 parameters that give one field two different values are answered with HTTP 400
 `INVALID_ARGUMENT` (reason `BINDING_CONFLICT`). A field the path binds always takes the path's
-value.
+value. A name with an empty segment (`doc_id.`) or one that descends into a scalar
+(`doc_id.x`) is ignored.
+
+A `GatewayAuthorizer` sees a request field under both names, and a repeated field sent more than
+once as a list of every value: check each element.
 
 ### Unknown query parameters
 
