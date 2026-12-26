@@ -205,8 +205,13 @@ takes.
 - Read field names under both spellings (`user_id` and `userId`): the body may use either, never
   both. A body that could be read two ways is answered `400` and never reaches the backend: a
   repeated key, both spellings of one field, two members of one `oneof`, or content after the
-  JSON value. The check runs when the request is decoded, which may be after the authorizer, so
+  JSON value. Two members of a `oneof` are refused wherever they come from, one of them in the
+  query or the path included. The check runs when the request is decoded, which may be after the authorizer, so
   an authorizer can be shown a body that is then refused.
+- An enum value the type does not declare (`"scope": "all"` for `ALL`, `"NOPE"`, `99`) is ignored, as
+  proto3 JSON allows, so the backend receives the field's default, or a list without that element.
+  A rule about an enum should allow the values it knows and deny any other, rather than deny one
+  value.
 
 Methods can also carry `tags` (`(shiguchi.method).tags`, or `operation-tags` for `REST_DOWNSTREAM`): free-form labels such as `pii`. They are facts on the route (`RouteDefinition.getTags()`, listed in the routes report) and do nothing unless your `GatewayAuthorizer` or another hook reads them.
 

@@ -220,7 +220,10 @@ public final class StrictScalars {
         if (v instanceof BigInteger b) return b;
         BigDecimal d = decimal(v);
         // No integer field holds more than 20 digits; expanding 1e999999999 would cost the memory.
-        if (d == null || (long) d.precision() - d.scale() > 20) return null;
+        // So would scaling 1e-999999999 to find out that it is not whole.
+        if (d == null) return null;
+        if (d.signum() == 0) return BigInteger.ZERO;
+        if ((long) d.precision() - d.scale() > 20 || d.scale() > d.precision()) return null;
         try {
             return d.toBigIntegerExact();
         } catch (ArithmeticException e) {

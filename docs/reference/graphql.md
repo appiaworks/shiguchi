@@ -19,7 +19,7 @@ fields are listed in [proto-options.md](proto-options.md); config keys in
 | enum | `enum <SimpleName>` with the proto value names |
 | message | `type <SimpleName>` (output), `<SimpleName>Input` (input) |
 | `repeated T` | `[T!]` |
-| `oneof` | fields emitted flat, no union or special handling |
+| `oneof` | fields emitted flat, no union; arguments giving values to two members of one `oneof` are refused |
 | `map<K,V>` | no map-specific handling; appears as repeated `<Name>Entry` message |
 
 Types are named by simple name (package dropped), so two messages with the same simple name in

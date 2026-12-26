@@ -2,6 +2,7 @@ package dev.appiaworks.protobuf.extras.serde;
 
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
+import com.google.protobuf.Descriptors.OneofDescriptor;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import java.math.BigInteger;
 import java.util.Collection;
@@ -14,6 +15,10 @@ import java.util.Map;
  * {@code "+7"} and {@code "-0"} are refused although proto3 JSON allows them. A caller checking the
  * request as sent, such as an authorizer, would otherwise see another value than the backend.
  * Strict input does not change this.
+ *
+ * <p>For the same reason a string or bytes field takes only a JSON string: a number or bool there
+ * would be dropped, or respelled. And only one member of a oneof may have a value, since the message
+ * keeps just one of them.
  */
 @ApiStatus(value = ApiStatus.Status.INTERNAL)
 public final class ExactScalars {
@@ -31,7 +36,13 @@ public final class ExactScalars {
             FieldDescriptor wrapped = type.findFieldByNumber(1);
             return value == null ? null : singular(wrapped, value, type.getFullName());
         }
-        if (!(value instanceof Map<?, ?> object) || object.isEmpty()) return null;
+        if (!(value instanceof Map<?, ?> object)) {
+            // A FieldMask reads any other value through its toString.
+            return type.getFullName().equals("google.protobuf.FieldMask") && isNotText(value)
+                    ? type.getFullName() + " takes a JSON string"
+                    : null;
+        }
+        if (object.isEmpty()) return null;
         // The object form of a mapped google.type message has ordinary fields; other well-known
         // types are free-form or checked by their own parser.
         if (ProtoWkt.isWkt(type) && !type.getFullName().startsWith("google.type.")) return null;
@@ -41,12 +52,30 @@ public final class ExactScalars {
                 String found = field(field, child);
                 if (found != null) return found;
             }
+            Object byName = null;
             if (!field.getName().equals(field.getJsonName())) {
-                Object byName = object.get(field.getName());
+                byName = object.get(field.getName());
                 if (byName != null) {
                     String found = field(field, byName);
                     if (found != null) return found;
                 }
+            }
+            if ((child != null || byName != null) && field.getRealContainingOneof() != null) {
+                String found = laterMember(field, object);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    /** Refuses a oneof of which {@code field} and a member declared after it both have a value. */
+    private static String laterMember(FieldDescriptor field, Map<?, ?> object) {
+        OneofDescriptor oneof = field.getRealContainingOneof();
+        for (FieldDescriptor other : oneof.getFields()) {
+            if (other.getIndex() <= field.getIndex()) continue;
+            if (object.get(other.getJsonName()) != null || object.get(other.getName()) != null) {
+                return "'" + field.getName() + "' and '" + other.getName() + "' are members of the oneof "
+                        + oneof.getFullName();
             }
         }
         return null;
@@ -59,14 +88,11 @@ public final class ExactScalars {
             if (!(value instanceof Map<?, ?> entries)) {
                 return isChecked(key) || isChecked(entryValue) ? refused(field, "takes a JSON object") : null;
             }
-            boolean checkKeys = key.getType() != FieldDescriptor.Type.STRING;
             for (Map.Entry<?, ?> e : entries.entrySet()) {
-                if (checkKeys) {
-                    String found = singular(key, String.valueOf(e.getKey()), field.getFullName());
-                    if (found != null) return found;
-                }
+                String found = singular(key, String.valueOf(e.getKey()), field.getFullName());
+                if (found != null) return found;
                 if (e.getValue() == null) continue;
-                String found = singular(entryValue, e.getValue(), field.getFullName());
+                found = singular(entryValue, e.getValue(), field.getFullName());
                 if (found != null) return found;
             }
             return null;
@@ -101,17 +127,44 @@ public final class ExactScalars {
                 return isFloating(field.getType(), value) ? null : name + " takes a number";
             }
             case ENUM -> {
-                return !(value instanceof Number) || isInteger(FieldDescriptor.Type.INT32, value)
+                return !isNotText(value) || isInteger(FieldDescriptor.Type.INT32, value)
                         ? null
                         : name + " takes a value name or number";
             }
             case MESSAGE, GROUP -> {
                 return find(value, field.getMessageType());
             }
-            default -> {
-                return null;
+            case STRING -> {
+                if (isNotText(value)) return name + " takes a JSON string";
+                return value instanceof CharSequence text && hasLoneSurrogate(text)
+                        ? name + " takes valid Unicode text"
+                        : null;
+            }
+            case BYTES -> {
+                return isNotText(value) ? name + " takes base64 text" : null;
             }
         }
+        return null;
+    }
+
+    /** A JSON value other than a string. Text and bytes also arrive as other Java types (Avro's). */
+    private static boolean isNotText(Object value) {
+        return value instanceof Number
+                || value instanceof Boolean
+                || value instanceof Map<?, ?>
+                || value instanceof Collection<?>;
+    }
+
+    /** Half of a surrogate pair has no UTF-8 form: the backend would receive {@code ?} for it. */
+    private static boolean hasLoneSurrogate(CharSequence text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!Character.isSurrogate(c)) continue;
+            if (Character.isLowSurrogate(c) || i + 1 == text.length() || !Character.isLowSurrogate(text.charAt(i + 1)))
+                return true;
+            i++;
+        }
+        return false;
     }
 
     /** Whether {@code value} is exactly a value of the integer type: no rounding, wrapping or respelling. */

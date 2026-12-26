@@ -185,18 +185,35 @@ class AmbiguousRequestBodyTest {
     }
 
     @Test
-    @DisplayName("GIVEN a query for the other oneof member WHEN decoded by either path SHOULD keep the query's")
-    void given_queryForOtherOneofMember_when_decoded_should_preferQuery() throws Exception {
+    @DisplayName("GIVEN a query for the other oneof member WHEN decoded by either path SHOULD refuse it")
+    void given_queryForOtherOneofMember_when_decoded_should_refuse() throws Exception {
         for (String[] pair : new String[][] {{"firstChoice", "second_choice"}, {"second_choice", "firstChoice"}}) {
             String body = "{\"" + pair[0] + "\":\"body\"}";
             Map<String, String> query = Map.of(pair[1], "query");
 
-            byte[] wire = encoder.encode(input, Map.of(), query, body, "*");
-            var mapped = ProtoMapConverter.dynamicFromMap(builder.buildRequestMap(input, Map.of(), query, body), input);
-
-            assertThat(DynamicMessage.parseFrom(input, wire)).isEqualTo(mapped);
-            assertThat(mapped.getAllFields().values()).containsExactly("query");
+            assertThat(encoder.encode(input, Map.of(), query, body, "*")).isNull();
+            assertRefused(builder.buildRequestMap(input, Map.of(), query, body));
         }
+    }
+
+    @Test
+    @DisplayName("GIVEN GraphQL arguments with two oneof members WHEN turned into a message SHOULD refuse them")
+    void given_twoOneofMembersAsArguments_when_converted_should_refuse() {
+        assertRefused(Map.of("firstChoice", "a", "secondChoice", "b"));
+        assertRefused(Map.of("child", Map.of("firstChoice", "a", "second_choice", "b")));
+        assertRefused(Map.of("kids", List.of(Map.of(), Map.of("firstChoice", "a", "secondChoice", "b"))));
+        assertRefused(Map.of("byId", Map.of("k", Map.of("firstChoice", "a", "secondChoice", "b"))));
+    }
+
+    private static void assertRefused(Map<String, Object> request) {
+        var serde = new SerdeSelector(new StaticSerdeDetector(), org.mockito.Mockito.mock(DynamicProtoSerde.class));
+        var ctx = org.mockito.Mockito.mock(ServiceEndpointContext.class);
+
+        assertThatThrownBy(() -> ClientInput.toMessage(serde, request, input, ctx))
+                .isInstanceOfSatisfying(
+                        io.grpc.StatusRuntimeException.class,
+                        ex -> assertThat(ex.getStatus().getCode()).isEqualTo(io.grpc.Status.Code.INVALID_ARGUMENT))
+                .hasMessageContaining("members of the oneof a.Request.choice");
     }
 
     @BeforeAll

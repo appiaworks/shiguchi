@@ -385,15 +385,6 @@ public class GrpcRequestBuilder {
                 Object underProtoName = cursor.remove(field.getName());
                 if (!(existing instanceof Map<?, ?>)) existing = underProtoName;
             }
-            // Query and path values override the body, so they replace another member of their
-            // oneof: left in the map, the field order would decide which one the backend gets.
-            if (field != null && field.getRealContainingOneof() != null) {
-                for (FieldDescriptor other : field.getRealContainingOneof().getFields()) {
-                    if (other == field) continue;
-                    cursor.remove(other.getJsonName());
-                    cursor.remove(other.getName());
-                }
-            }
             if (i == segments.length - 1) {
                 cursor.put(key, value);
                 return;

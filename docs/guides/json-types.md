@@ -200,9 +200,8 @@ Server logs and the `cursus` CLI are not client output and are not covered here.
   means the field is unset.
 - **Integers are never changed on the way through.** One the field cannot hold is refused
   in every mode, as [below](#numbers-are-always-checked).
-- **Other plain fields are coerced unless you ask for strict input.** By default the gateway's fast
-  parser may turn a value that does not fit a `string` or `bytes` field into the field's default.
-  Set `shiguchi.json.strict-input: true` to refuse it instead, as below.
+- **Text is never made up from another JSON type.** A number, a bool, an array or an object in a
+  `string` or `bytes` field is refused in every mode, as [below](#numbers-are-always-checked).
 
 ### Numbers are always checked
 
@@ -218,6 +217,11 @@ argument:
 - another spelling of a whole number that proto3 JSON would accept: `1.0`, `1e1`, `"007"`,
   `"+7"`, `"-0"`, and the same in map keys. Send plain decimal, as a number or a string: `7`,
   `"7"`, `-7`.
+
+A `string` or `bytes` field, element, map value or wrapper takes a JSON string only: `{"id": 1e1}`,
+`{"id": 42}` and `{"id": true}` answer `400`, and so does text holding half of a surrogate pair,
+which has no UTF-8 form. Send `"42"`. A `FieldMask` takes a string, or its object form, and an enum
+does not take a bool.
 
 `float` and `double` take numbers and numeric text the field can hold (plus `"NaN"`, `"Infinity"`, `"-Infinity"`) and `bool`
 takes `true`, `false`, `"true"` or `"false"`. The standalone `ProtoJson` library keeps proto3
@@ -238,7 +242,7 @@ the field, its type and the value, on REST bodies and GraphQL arguments alike:
 Invalid int32 value 'abc': acme.Order.quantity takes a whole number from -2147483648 to 2147483647
 ```
 
-The rules are proto3 JSON's, with the number checks above on top:
+The rules are proto3 JSON's, with the checks above on top:
 
 | Field | Accepted | Refused |
 | --- | --- | --- |
@@ -253,8 +257,9 @@ The rules are proto3 JSON's, with the number checks above on top:
 Unknown fields and unknown enum names are ignored either way, and well-known and mapped types
 follow the rules above this section in both modes. The fast compiled parser and the reflective
 one read through the same rules, so which one serves a type makes no difference to what is
-accepted. Types that reach `google.protobuf.Any` are parsed by `JsonFormat`, which applies its
-own proto3 rules in both modes.
+accepted. A `google.protobuf.Any` in a request is read by its own two fields, `typeUrl` and `value`
+(base64). The packed form, `{"@type": ..., ...}`, is not unpacked: the backend receives an empty
+`Any`, although an authorizer sees the content in the body.
 
 It is off by default because it can start refusing requests the gateway has been accepting:
 turn it on, watch the 400s, and fix the clients that relied on the coercion.

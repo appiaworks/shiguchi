@@ -48,8 +48,8 @@ public final class ClientInput {
     }
 
     /**
-     * Refuses a number or bool the backend would receive as another value than the one written,
-     * which is the one an authorizer saw; see {@link ExactScalars}.
+     * Refuses a scalar the backend would receive as another value than the one written, which is the
+     * one an authorizer saw, and a second member of a oneof; see {@link ExactScalars}.
      */
     static void requireExactScalars(Map<String, Object> fields, Descriptor type, String prefix) {
         String inexact = ExactScalars.find(fields, type);
