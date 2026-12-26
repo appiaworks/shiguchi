@@ -189,7 +189,7 @@ public class HttpUpstreamDispatcher {
                     .orElseThrow(() -> new IllegalStateException(
                             "No HTTP binding for " + route.getFullServiceName() + "/" + route.getMethodName()));
             // The arguments go out as they are, without passing through the request message.
-            ClientInput.requireExactScalars(args, md.getInputType(), "Request: ");
+            ClientInput.requireExactScalars(args, md.getInputType(), ctx.getEnumValueOriginals());
             // Arguments carry proto enum value names (what the SDL exposes); the backend wants its own.
             Map<String, Object> byProtoName = EnumValueTranslator.toBackend(
                     keyByProtoName(args, md.getInputType()), md.getInputType(), ctx.getEnumValueOriginals());

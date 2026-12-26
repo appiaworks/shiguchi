@@ -309,17 +309,81 @@ class RestAuthorizerViewEndToEndTest {
         assertThat(RECEIVED).isEmpty();
     }
 
-    static Stream<Arguments> unknownEnum() {
+    static Stream<Arguments> unknownEnumName() {
         return onEveryRoute(
-                "{\"scope\":\"NOPE\"}", "{\"scope\":\"mine\"}", "{\"scope\":99}", "{\"scopes\":[\"NOPE\"]}");
+                "{\"scope\":\"NOPE\"}",
+                "{\"scope\":\"mine\"}",
+                "{\"scope\":\"\"}",
+                "{\"scope\":\"1\"}",
+                "{\"scopes\":[\"MINE\",\"NOPE\"]}",
+                "{\"child\":{\"scope\":\"NOPE\"}}",
+                "{\"child\":{\"child\":{\"scopes\":[\"nope\"]}}}",
+                "{\"by_name\":{\"k\":\"NOPE\"}}",
+                "{\"byName\":{\"k\":\"MINE\",\"j\":\"mine\"}}");
     }
 
     @ParameterizedTest(name = "{0} {1}")
-    @MethodSource("unknownEnum")
-    @DisplayName("GIVEN an enum value the type does not declare WHEN posted SHOULD ignore it, as documented")
-    void GIVEN_unknownEnumValue_WHEN_posted_SHOULD_beIgnored(String route, String body) {
+    @MethodSource("unknownEnumName")
+    @DisplayName("GIVEN an enum name the type does not declare WHEN posted SHOULD answer 400 and call nothing")
+    void GIVEN_unknownEnumName_WHEN_posted_SHOULD_refuse(String route, String body) {
+        assertThat(post(route, body)).isEqualTo(400);
+        assertThat(RECEIVED).isEmpty();
+    }
+
+    static Stream<Arguments> unknownEnumParameter() {
+        return Stream.concat(
+                onEveryRoute(
+                        "?scope=NOPE",
+                        "?scope=mine",
+                        "?scope=",
+                        "?scope=1",
+                        "?scope=99",
+                        "?scopes=MINE&scopes=NOPE",
+                        "?child.scope=NOPE"),
+                Stream.of(Arguments.of("/v1/scopes/NOPE", ""), Arguments.of("/v1/scopes/1", "")));
+    }
+
+    @ParameterizedTest(name = "{0}{1}")
+    @MethodSource("unknownEnumParameter")
+    @DisplayName("GIVEN an unknown enum name in the query or path WHEN sent SHOULD answer 400 and call nothing")
+    void GIVEN_unknownEnumParameter_WHEN_sent_SHOULD_refuse(String route, String query) {
+        assertThat(post(route + query, "{}")).isEqualTo(400);
+        assertThat(RECEIVED).isEmpty();
+    }
+
+    static Stream<Arguments> declaredEnum() {
+        return Stream.concat(
+                onEveryRoute("{\"scope\":\"MINE\"}", "{\"scope\":1}"),
+                Stream.of(Arguments.of("/v1/direct?scope=MINE", "{}"), Arguments.of("/v1/scopes/MINE", "{}")));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("declaredEnum")
+    @DisplayName("GIVEN a declared enum name or number WHEN sent SHOULD hand the backend that value")
+    void GIVEN_declaredEnum_WHEN_sent_SHOULD_reachBackend(String uri, String body) {
+        assertThat(post(uri, body)).isEqualTo(200);
+
+        assertThat(RECEIVED)
+                .singleElement()
+                .satisfies(m -> assertThat(
+                                m.getField(REQUEST.findFieldByName("scope")).toString())
+                        .isEqualTo("MINE"));
+    }
+
+    static Stream<Arguments> unknownNumber() {
+        return onEveryRoute(
+                "{\"scope\":99}", "{\"scopes\":[99]}", "{\"child\":{\"scope\":99}}", "{\"by_name\":{\"k\":99}}");
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("unknownNumber")
+    @DisplayName("GIVEN a number an open enum does not declare WHEN posted SHOULD send it, not the default value")
+    void GIVEN_unknownEnumNumber_WHEN_posted_SHOULD_sendTheNumber(String route, String body) throws Exception {
         assertThat(post(route, body)).isEqualTo(200);
-        assertThat(RECEIVED).containsExactly(DynamicMessage.getDefaultInstance(REQUEST));
+
+        DynamicMessage.Builder expected = DynamicMessage.newBuilder(REQUEST);
+        com.google.protobuf.util.JsonFormat.parser().merge(body, expected);
+        assertThat(RECEIVED).containsExactly(expected.build());
     }
 
     @Test
@@ -451,7 +515,16 @@ class RestAuthorizerViewEndToEndTest {
                                     .setTypeName(".google.protobuf.FieldMask"))
                             .addField(field("labels", 12, FieldDescriptorProto.Type.TYPE_MESSAGE)
                                     .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED)
-                                    .setTypeName(".view.Plain.LabelsEntry")))
+                                    .setTypeName(".view.Plain.LabelsEntry"))
+                            .addNestedType(DescriptorProto.newBuilder()
+                                    .setName("ByNameEntry")
+                                    .setOptions(MessageOptions.newBuilder().setMapEntry(true))
+                                    .addField(field("key", 1, FieldDescriptorProto.Type.TYPE_STRING))
+                                    .addField(field("value", 2, FieldDescriptorProto.Type.TYPE_ENUM)
+                                            .setTypeName(".view.Scope")))
+                            .addField(field("by_name", 13, FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                    .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED)
+                                    .setTypeName(".view.Plain.ByNameEntry")))
                     .addMessageType(DescriptorProto.newBuilder()
                             .setName("Res")
                             .addField(field("name", 1, FieldDescriptorProto.Type.TYPE_STRING)))
@@ -467,6 +540,7 @@ class RestAuthorizerViewEndToEndTest {
                                     method("Stream", ".view.Res", "/v1/stream").setServerStreaming(true))
                             .addMethod(method("ByUser", ".view.Res", "/v1/users/{user_id}"))
                             .addMethod(method("ByTag", ".view.Res", "/v1/tags/{tags}"))
+                            .addMethod(method("ByScope", ".view.Res", "/v1/scopes/{scope}"))
                             .addMethod(method("WithAny", ".view.Res", "/v1/any").setInputType(".view.Req")))
                     .build();
             return FileDescriptor.buildFrom(proto, new FileDescriptor[] {
@@ -506,6 +580,7 @@ class RestAuthorizerViewEndToEndTest {
                 .addMethod(rpc("Stream", MethodType.SERVER_STREAMING, REQUEST, RESPONSE), serverStream())
                 .addMethod(rpc("ByUser", MethodType.UNARY, REQUEST, RESPONSE), unary(RESPONSE))
                 .addMethod(rpc("ByTag", MethodType.UNARY, REQUEST, RESPONSE), unary(RESPONSE))
+                .addMethod(rpc("ByScope", MethodType.UNARY, REQUEST, RESPONSE), unary(RESPONSE))
                 .addMethod(rpc("WithAny", MethodType.UNARY, WITH_ANY, RESPONSE), unary(RESPONSE))
                 .build();
         try {

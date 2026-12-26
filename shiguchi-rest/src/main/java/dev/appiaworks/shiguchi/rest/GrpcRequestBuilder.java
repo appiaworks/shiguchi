@@ -233,6 +233,8 @@ public class GrpcRequestBuilder {
                     if (startsWithField(source, name)) putPath(merged, source, name, value);
                 }
             });
+            // The values bound above, and fields only a later source declares.
+            if (caseInsensitiveEnums) RequestMapChecks.normalizeEnums(merged, source);
         }
     }
 

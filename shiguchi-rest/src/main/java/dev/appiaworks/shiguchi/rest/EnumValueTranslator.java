@@ -18,8 +18,10 @@ import java.util.Map;
  * The backend, however, sends and expects the strings its document declares. So on the way in a
  * backend value is replaced by the proto name the loader recorded for it, and on the way out a
  * proto name is replaced by the original string. Values with no recorded mapping pass unchanged,
- * which lets a backend add an enum value without breaking calls (it binds to the zero value, as an
- * unknown enum string does for a gRPC backend).
+ * which on the way in lets a backend add an enum value without breaking calls (it binds to the zero
+ * value, as an unknown enum string does for a gRPC backend). On the way out only declared values get
+ * this far: {@link ClientInput} has refused a name that is neither a proto name nor the backend's own
+ * spelling of one.
  */
 public final class EnumValueTranslator {
 

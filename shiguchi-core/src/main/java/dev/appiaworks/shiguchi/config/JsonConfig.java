@@ -49,7 +49,8 @@ public class JsonConfig {
      * type and the value, on REST bodies and GraphQL arguments alike. Off by default for
      * compatibility: the compiled parser has always turned such values into the field's default
      * ({@code 0}, {@code false}), so switching this on can start rejecting requests that were
-     * accepted. Unknown fields and unknown enum names are still ignored either way.
+     * accepted. Unknown fields are still ignored either way, and unknown enum names are refused either
+     * way.
      */
     private boolean strictInput = false;
 

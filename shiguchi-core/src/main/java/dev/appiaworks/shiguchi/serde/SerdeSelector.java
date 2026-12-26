@@ -223,6 +223,14 @@ public class SerdeSelector {
 
         // Tier 2 and 3 both use DynamicMessage — skip Tier 1 (requires concrete class)
         Optional<AbstractDynamicSerializer> tier2 = ctx.serializerFor(descriptor);
+        // The compiled and reflective readers drop a number an open enum does not declare
+        // (JsonFormat keeps it), so a document holding one is bound from the parsed map.
+        if ((tier2.isPresent() || tier3NeedsMapping(descriptor)) && parsed instanceof Map<?, ?>) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> map = (Map<String, Object>) parsed;
+            Map<String, Object> kept = ExactScalars.keepUnknownEnumNumbers(map, descriptor);
+            if (kept != map) return deserializeFromMap(kept, descriptor, ctx);
+        }
         if (tier2.isPresent()) {
             DynamicMessage.Builder builder = DynamicMessage.newBuilder(descriptor);
             try (var parser = JSON_FACTORY.createParser(json)) {

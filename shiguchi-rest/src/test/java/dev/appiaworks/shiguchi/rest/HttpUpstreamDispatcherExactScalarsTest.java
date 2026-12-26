@@ -53,7 +53,8 @@ class HttpUpstreamDispatcherExactScalarsTest {
                 .port(0)
                 .route(r -> r.get("/ping", (req, res) -> {
                     HITS.incrementAndGet();
-                    return res.header("Content-Type", "application/json").sendString(Mono.just("{\"name\":\"ok\"}"));
+                    return res.header("Content-Type", "application/json")
+                            .sendString(Mono.just("{\"name\":\"ok\",\"kind\":\"ADDED_LATER\"}"));
                 }))
                 .bindNow();
     }
@@ -69,7 +70,9 @@ class HttpUpstreamDispatcherExactScalarsTest {
                 Map.of("id", "1.0"),
                 Map.of("id", 1.5),
                 Map.of("id", 4294967301L),
-                Map.of("uid", -1));
+                Map.of("uid", -1),
+                Map.of("kind", "all"),
+                Map.of("kind", "1"));
     }
 
     @ParameterizedTest
@@ -95,7 +98,27 @@ class HttpUpstreamDispatcherExactScalarsTest {
         assertThat(HITS.get()).isEqualTo(before + 1);
     }
 
-    private static void dispatch(Map<String, Object> args) throws Exception {
+    @Test
+    @DisplayName("GIVEN a response with an enum name added by the upstream WHEN bound SHOULD still succeed")
+    void given_unknownEnumInResponse_when_dispatched_should_succeed() throws Exception {
+        com.google.protobuf.Message answer = dispatch(Map.of("kind", "KIND_B"));
+
+        var name = answer.getDescriptorForType().findFieldByName("name");
+        assertThat(answer.getField(name)).isEqualTo("ok");
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"KIND_B", "beta"})
+    @DisplayName("GIVEN the published or the upstream's own spelling of a value WHEN dispatched SHOULD send it")
+    void given_eitherSpelling_when_dispatched_should_reachUpstream(String kind) throws Exception {
+        int before = HITS.get();
+
+        dispatch(Map.of("kind", kind));
+
+        assertThat(HITS.get()).isEqualTo(before + 1);
+    }
+
+    private static com.google.protobuf.Message dispatch(Map<String, Object> args) throws Exception {
         String baseUrl = "http://localhost:" + stub.port();
         RouteDefinition route = RouteDefinition.builder(PKG + ".Svc", "ping", MethodType.UNARY, baseUrl)
                 .httpUpstream(baseUrl)
@@ -104,7 +127,7 @@ class HttpUpstreamDispatcherExactScalarsTest {
         ServiceDefinition svc = new ServiceDefinition();
         svc.setName("exact");
         var serde = new SerdeSelector(new StaticSerdeDetector(), new DynamicProtoSerde(new GrpcDescriptorCache()));
-        new HttpUpstreamDispatcher(serde, new GatewayProperties(), Optional.empty(), List.of())
+        return new HttpUpstreamDispatcher(serde, new GatewayProperties(), Optional.empty(), List.of())
                 .dispatchMessage(route, context(svc, route), args, new Metadata())
                 .block(Duration.ofSeconds(30));
     }
@@ -122,13 +145,25 @@ class HttpUpstreamDispatcherExactScalarsTest {
                 .setName("exact.proto")
                 .setPackage(PKG)
                 .setSyntax("proto3")
+                .addEnumType(com.google.protobuf.DescriptorProtos.EnumDescriptorProto.newBuilder()
+                        .setName("Kind")
+                        .addValue(com.google.protobuf.DescriptorProtos.EnumValueDescriptorProto.newBuilder()
+                                .setName("KIND_A")
+                                .setNumber(0))
+                        .addValue(com.google.protobuf.DescriptorProtos.EnumValueDescriptorProto.newBuilder()
+                                .setName("KIND_B")
+                                .setNumber(1)))
                 .addMessageType(DescriptorProto.newBuilder()
                         .setName("Req")
                         .addField(field("id", 1, FieldDescriptorProto.Type.TYPE_INT32))
-                        .addField(field("uid", 2, FieldDescriptorProto.Type.TYPE_UINT32)))
+                        .addField(field("uid", 2, FieldDescriptorProto.Type.TYPE_UINT32))
+                        .addField(field("kind", 3, FieldDescriptorProto.Type.TYPE_ENUM)
+                                .setTypeName("." + PKG + ".Kind")))
                 .addMessageType(DescriptorProto.newBuilder()
                         .setName("Pong")
-                        .addField(field("name", 1, FieldDescriptorProto.Type.TYPE_STRING)))
+                        .addField(field("name", 1, FieldDescriptorProto.Type.TYPE_STRING))
+                        .addField(field("kind", 2, FieldDescriptorProto.Type.TYPE_ENUM)
+                                .setTypeName("." + PKG + ".Kind")))
                 .addService(ServiceDescriptorProto.newBuilder()
                         .setName("Svc")
                         .addMethod(MethodDescriptorProto.newBuilder()
@@ -144,6 +179,7 @@ class HttpUpstreamDispatcherExactScalarsTest {
         ctx.setMethodByKey(Map.of(service.getFullName() + "/ping", service.findMethodByName("ping")));
         ctx.putHttpBinding("ping", new HttpOperationBinding("GET", "/ping", List.of(), List.of(), false, false, false));
         ctx.addRoute(route);
+        ctx.setEnumValueOriginals(Map.of(PKG + ".Kind", Map.of("KIND_A", "alpha", "KIND_B", "beta")));
         return ctx;
     }
 }

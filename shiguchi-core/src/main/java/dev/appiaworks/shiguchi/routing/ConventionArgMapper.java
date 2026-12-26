@@ -91,6 +91,7 @@ public final class ConventionArgMapper {
         out.remove("sort");
 
         List<Map<String, String>> sortFields = sort instanceof String s ? parseSortString(s) : normaliseSortList(sort);
+        dropUndeclaredSortOrder(sortFields, inputDescriptor);
         if (!sortFields.isEmpty()) out.put("sortFields", sortFields);
         return out;
     }
@@ -109,6 +110,20 @@ public final class ConventionArgMapper {
             out.remove(name);
         }
         return out == null ? args : out;
+    }
+
+    /**
+     * A {@code sort_order} enum of the service's own may not declare the convention's value names.
+     * The name is left out, as binding would refuse it as the caller's mistake.
+     */
+    private static void dropUndeclaredSortOrder(List<Map<String, String>> sortFields, Descriptor inputDescriptor) {
+        FieldDescriptor list = inputDescriptor.findFieldByName(SORT_FIELDS_FIELD);
+        if (list.getJavaType() != FieldDescriptor.JavaType.MESSAGE) return;
+        FieldDescriptor order = list.getMessageType().findFieldByName("sort_order");
+        if (order == null || order.getJavaType() != FieldDescriptor.JavaType.ENUM) return;
+        sortFields.forEach(field -> {
+            if (order.getEnumType().findValueByName(field.get("sortOrder")) == null) field.remove("sortOrder");
+        });
     }
 
     /** Parses the REST {@code ?sort=field:asc,other:desc} spelling. */

@@ -2018,6 +2018,15 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             inputs.add(0, md.getInputType());
             Map<String, Object> args = requestBuilder.buildMergeRequestMap(inputs, pathVars, queryParams, body);
             requestBuilder.bindSources(args, inputTypes(route, ctx), pathVars, queryParams);
+            // Before any source is called: one refusing its input mid-merge would be too late.
+            route.getMergeSpec()
+                    .sources()
+                    .forEach(source -> registry.findBySourceMethod(
+                                    source.endpoint(), source.fullServiceName(), source.methodName())
+                            .map(registry::contextFor)
+                            .ifPresent(c -> c.lookupMethod(source.fullServiceName(), source.methodName())
+                                    .ifPresent(m -> ClientInput.requireExactScalars(
+                                            args, m.getInputType(), c.getEnumValueOriginals()))));
             return args;
         } catch (tools.jackson.core.JacksonException e) {
             throw io.grpc.Status.INVALID_ARGUMENT

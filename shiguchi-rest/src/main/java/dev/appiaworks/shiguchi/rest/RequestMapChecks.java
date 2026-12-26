@@ -136,8 +136,8 @@ final class RequestMapChecks {
 
     /**
      * Rewrites every enum value in {@code map} that names a declared value in the wrong case to
-     * the declared name ({@code "red"} → {@code "RED"}), descending into messages and lists of
-     * messages. A string matching no value in any case is left alone for the serializer to reject.
+     * the declared name ({@code "red"} → {@code "RED"}), descending into messages, lists of
+     * messages and map values. A string matching no value in any case is left alone for the serializer to reject.
      */
     @SuppressWarnings("unchecked")
     static void normalizeEnums(Map<String, Object> map, Descriptor descriptor) {
@@ -148,7 +148,11 @@ final class RequestMapChecks {
             if (field.getJavaType() == FieldDescriptor.JavaType.ENUM) {
                 Object canonical = canonicalEnum(field, value);
                 if (canonical != value) entry.setValue(canonical);
-            } else if (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE && !field.isMapField()) {
+            } else if (field.isMapField()) {
+                if (value instanceof Map<?, ?> entries) {
+                    normalizeMapValues((Map<String, Object>) entries, field.getMessageType());
+                }
+            } else if (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
                 if (value instanceof Map<?, ?> nested) {
                     normalizeEnums((Map<String, Object>) nested, field.getMessageType());
                 } else if (value instanceof List<?> list) {
@@ -158,6 +162,21 @@ final class RequestMapChecks {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void normalizeMapValues(Map<String, Object> entries, Descriptor entryType) {
+        FieldDescriptor valueField = entryType.findFieldByNumber(2);
+        for (Map.Entry<String, Object> entry : entries.entrySet()) {
+            Object value = entry.getValue();
+            if (valueField.getJavaType() == FieldDescriptor.JavaType.ENUM && value instanceof String s) {
+                String canonical = canonicalName(valueField.getEnumType(), s);
+                if (!canonical.equals(s)) entry.setValue(canonical);
+            } else if (valueField.getJavaType() == FieldDescriptor.JavaType.MESSAGE
+                    && value instanceof Map<?, ?> nested) {
+                normalizeEnums((Map<String, Object>) nested, valueField.getMessageType());
             }
         }
     }

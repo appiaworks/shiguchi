@@ -209,10 +209,17 @@ takes.
   JSON value. Two members of a `oneof` are refused wherever they come from, one of them in the
   query or the path included. The check runs when the request is decoded, which may be after the authorizer, so
   an authorizer can be shown a body that is then refused.
-- An enum value the type does not declare (`"scope": "all"` for `ALL`, `"NOPE"`, `99`) is ignored, as
-  proto3 JSON allows, so the backend receives the field's default, or a list without that element.
-  A rule about an enum should allow the values it knows and deny any other, rather than deny one
-  value.
+- An enum name the type does not declare (`"scope": "all"` for `ALL`, `?scope=NOPE`, `?scope=1`)
+  answers `400` and never reaches the backend. An authorizer may still be shown it first. It can
+  still see a declared value written another way, so a rule about an enum should allow the values
+  it knows and deny any other, rather than deny one value:
+  - a JSON body may give the number (`"scope": 0`), which `body` shows as sent and the backend
+    reads as the value with that number;
+  - with `case-insensitive-enums`, `body` and `arguments` show the name as written (`all`) and the
+    backend receives the declared one (`ALL`);
+  - an enum may declare two names for one number (`allow_alias`), and a `REST_DOWNSTREAM` value
+    can be named as the backend spells it or as the gateway publishes it;
+  - an omitted field reaches the backend as the default value.
 
 Methods can also carry `tags` (`(shiguchi.method).tags`, or `operation-tags` for `REST_DOWNSTREAM`): free-form labels such as `pii`. They are facts on the route (`RouteDefinition.getTags()`, listed in the routes report) and do nothing unless your `GatewayAuthorizer` or another hook reads them.
 

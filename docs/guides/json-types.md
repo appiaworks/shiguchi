@@ -223,6 +223,18 @@ A `string` or `bytes` field, element, map value or wrapper takes a JSON string o
 which has no UTF-8 form. Send `"42"`. A `FieldMask` takes a string, or its object form, and an enum
 does not take a bool.
 
+#### Enum values
+
+A request's enum takes a declared value name, or a number as a JSON number. Anything else written as
+text answers `400` and never reaches the backend: `"all"` or `""` where the value is `ALL`, and a
+number in quotes (`"1"`, `?status=1`), so a query parameter or path variable takes names only. This
+holds for bodies, query parameters, path variables, GraphQL arguments and merge routes. For a
+`REST_DOWNSTREAM` backend the OpenAPI document's own spelling (`active`) is declared too. There is
+no setting to turn it off. With `case-insensitive-enums`, a name in another case is declared.
+
+A number an open (proto3) enum does not declare is sent on as that number. A closed enum refuses it.
+Responses are unaffected: a value a backend adds later does not fail the call.
+
 `float` and `double` take numbers and numeric text the field can hold (plus `"NaN"`, `"Infinity"`, `"-Infinity"`) and `bool`
 takes `true`, `false`, `"true"` or `"false"`. The standalone `ProtoJson` library keeps proto3
 JSON's spellings. Raw `HttpBody` requests and passthrough routes are forwarded as sent.
@@ -251,10 +263,11 @@ The rules are proto3 JSON's, with the checks above on top:
 | `bool` | `true`, `false`, `"true"`, `"false"` | `1`, `"yes"` |
 | `string` | a JSON string | `12`, `{}` |
 | `bytes` | base64, standard or URL-safe | anything else |
-| enum | a value name or number; an unknown one is ignored | `true`, `1.5` |
+| enum | a declared value name, or a number | an unknown name, a number in quotes, `true`, `1.5`, an undeclared number for a closed enum |
 | message, `repeated`, `map` | an object, an array, an object | anything else; `null` inside an array or as a map value |
 
-Unknown fields and unknown enum names are ignored either way, and well-known and mapped types
+Unknown fields are ignored either way, unknown enum names are refused either way (see
+[Enum values](#enum-values)), and well-known and mapped types
 follow the rules above this section in both modes. The fast compiled parser and the reflective
 one read through the same rules, so which one serves a type makes no difference to what is
 accepted. A `google.protobuf.Any` in a request is read by its own two fields, `typeUrl` and `value`

@@ -1,11 +1,15 @@
 package dev.appiaworks.protobuf.extras.serde;
 
 import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.EnumDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.OneofDescriptor;
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -19,6 +23,11 @@ import java.util.Map;
  * <p>For the same reason a string or bytes field takes only a JSON string: a number or bool there
  * would be dropped, or respelled. And only one member of a oneof may have a value, since the message
  * keeps just one of them.
+ *
+ * <p>An enum takes a declared value name, or a number as a JSON number. Any other text, a number in
+ * quotes included, is refused: the decoders would drop it and the backend would get the default
+ * value. A closed enum also refuses a number it does not declare. An open enum takes one; see
+ * {@link #keepUnknownEnumNumbers}.
  */
 @ApiStatus(value = ApiStatus.Status.INTERNAL)
 public final class ExactScalars {
@@ -132,9 +141,7 @@ public final class ExactScalars {
                 return isFloating(field.getType(), value) ? null : name + " takes a number";
             }
             case ENUM -> {
-                return !isNotText(value) || isInteger(FieldDescriptor.Type.INT32, value)
-                        ? null
-                        : name + " takes a value name or number";
+                return enumValue(field.getEnumType(), value, name);
             }
             case MESSAGE, GROUP -> {
                 return find(value, field.getMessageType());
@@ -150,6 +157,92 @@ public final class ExactScalars {
             }
         }
         return null;
+    }
+
+    private static String enumValue(EnumDescriptor type, Object value, String name) {
+        if (value instanceof CharSequence text) {
+            return type.findValueByName(text.toString()) != null
+                    ? null
+                    : name + " takes a value name declared by " + type.getFullName() + ", or a number";
+        }
+        if (!isNotText(value)) return null; // a value already resolved
+        if (!isInteger(FieldDescriptor.Type.INT32, value)) return name + " takes a value name or number";
+        return type.isClosed() && type.findValueByNumber(((Number) value).intValue()) == null
+                ? name + " takes a number declared by " + type.getFullName()
+                : null;
+    }
+
+    /**
+     * {@code fields} with each number an open enum does not declare replaced by that value's
+     * descriptor. The map decoders look a number up among the declared values and drop one they do
+     * not find, so the backend would get the default value instead. For caller input that {@link
+     * #find} accepted; the same map when there is nothing to replace.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> keepUnknownEnumNumbers(Map<String, Object> fields, Descriptor type) {
+        return (Map<String, Object>) keepNumbers(fields, type);
+    }
+
+    private static Object keepNumbers(Object value, Descriptor type) {
+        if (!(value instanceof Map<?, ?> object)) return value;
+        if (ProtoWkt.isWkt(type) && !type.getFullName().startsWith("google.type.")) return value;
+        Map<Object, Object> copy = null;
+        for (Map.Entry<?, ?> e : object.entrySet()) {
+            if (!(e.getKey() instanceof String key) || e.getValue() == null) continue;
+            FieldDescriptor field = type.findFieldByName(key);
+            if (field == null) field = fieldByJsonName(type, key);
+            if (field == null) continue;
+            Object replaced = keepFieldNumbers(field, e.getValue());
+            if (replaced == e.getValue()) continue;
+            if (copy == null) copy = new LinkedHashMap<>(object);
+            copy.put(key, replaced);
+        }
+        return copy != null ? copy : value;
+    }
+
+    private static FieldDescriptor fieldByJsonName(Descriptor type, String name) {
+        for (FieldDescriptor field : type.getFields()) {
+            if (field.getJsonName().equals(name)) return field;
+        }
+        return null;
+    }
+
+    private static Object keepFieldNumbers(FieldDescriptor field, Object value) {
+        if (field.isMapField()) {
+            if (!(value instanceof Map<?, ?> entries)) return value;
+            FieldDescriptor entryValue = field.getMessageType().findFieldByNumber(2);
+            Map<Object, Object> copy = null;
+            for (Map.Entry<?, ?> e : entries.entrySet()) {
+                Object replaced = keepNumber(entryValue, e.getValue());
+                if (replaced == e.getValue()) continue;
+                if (copy == null) copy = new LinkedHashMap<>(entries);
+                copy.put(e.getKey(), replaced);
+            }
+            return copy != null ? copy : value;
+        }
+        if (field.isRepeated()) {
+            if (!(value instanceof List<?> items)) return value;
+            List<Object> copy = null;
+            for (int i = 0; i < items.size(); i++) {
+                Object replaced = keepNumber(field, items.get(i));
+                if (replaced == items.get(i)) continue;
+                if (copy == null) copy = new ArrayList<>(items);
+                copy.set(i, replaced);
+            }
+            return copy != null ? copy : value;
+        }
+        return keepNumber(field, value);
+    }
+
+    private static Object keepNumber(FieldDescriptor field, Object value) {
+        if (field.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
+            return keepNumbers(value, field.getMessageType());
+        }
+        if (field.getJavaType() != FieldDescriptor.JavaType.ENUM || !(value instanceof Number number)) return value;
+        EnumDescriptor type = field.getEnumType();
+        return type.isClosed() || type.findValueByNumber(number.intValue()) != null
+                ? value
+                : type.findValueByNumberCreatingIfUnknown(number.intValue());
     }
 
     /** A JSON value other than a string. Text and bytes also arrive as other Java types (Avro's). */

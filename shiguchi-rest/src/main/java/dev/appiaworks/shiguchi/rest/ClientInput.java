@@ -11,7 +11,7 @@ import java.util.Map;
 
 /**
  * Turns the fields a caller sent into the request message. A value the field cannot take (a word
- * for a number, an object for a scalar, a string for a message or a list) is the caller's mistake: {@code INVALID_ARGUMENT} (400).
+ * for a number, an unknown enum name, an object for a scalar, a string for a message or a list) is the caller's mistake: {@code INVALID_ARGUMENT} (400).
  *
  * <p>Only for client input; a backend's response that does not fit its schema is not the caller's
  * fault. The converter's own message names Java classes, so it stays in the cause.
@@ -37,7 +37,7 @@ public final class ClientInput {
         }
         requireExactScalars(fields, type, prefix);
         try {
-            return serde.deserializeFromMap(fields, type, ctx);
+            return serde.deserializeFromMap(ExactScalars.keepUnknownEnumNumbers(fields, type), type, ctx);
         } catch (StatusRuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -49,8 +49,15 @@ public final class ClientInput {
 
     /**
      * Refuses a scalar the backend would receive as another value than the one written, which is the
-     * one an authorizer saw, and a second member of a oneof; see {@link ExactScalars}.
+     * one an authorizer saw, an enum name the type does not declare, and a second member of a oneof;
+     * see {@link ExactScalars}. A {@code REST_DOWNSTREAM} backend's own spelling of an enum value
+     * ({@code originals}, empty for gRPC) is declared too: GraphQL takes it for a parameter.
      */
+    public static void requireExactScalars(
+            Map<String, Object> fields, Descriptor type, Map<String, Map<String, String>> originals) {
+        requireExactScalars(EnumValueTranslator.toProto(fields, type, originals), type, "Request: ");
+    }
+
     static void requireExactScalars(Map<String, Object> fields, Descriptor type, String prefix) {
         String inexact = ExactScalars.find(fields, type);
         if (inexact != null) {
