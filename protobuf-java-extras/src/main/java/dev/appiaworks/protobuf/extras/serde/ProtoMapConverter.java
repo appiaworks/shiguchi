@@ -147,6 +147,7 @@ public final class ProtoMapConverter {
         for (FieldDescriptor fd : descriptor.getFields()) {
             Object value = map.getOrDefault(fd.getJsonName(), map.get(fd.getName()));
             if (value == null) continue;
+            StrictScalars.requireContainer(fd, value);
             if (fd.isMapField()) {
                 if (value instanceof Map<?, ?> m) {
                     mapFieldFromMap(fd, m, builder);
@@ -177,16 +178,9 @@ public final class ProtoMapConverter {
                 yield null;
             }
             case ENUM -> ProtoWkt.enumValue(fd, value);
-            case INT32, SINT32, SFIXED32 -> toNumber(value).intValue();
-            case UINT32, FIXED32 ->
-                value instanceof String s
-                        ? (int) Long.parseLong(s)
-                        : toNumber(value).intValue();
-            case INT64, SINT64, SFIXED64 -> toNumber(value).longValue();
-            case UINT64, FIXED64 ->
-                value instanceof String s
-                        ? Long.parseUnsignedLong(s)
-                        : toNumber(value).longValue();
+            // Refused when it does not fit: never wrapped, truncated or read as 0.
+            case INT32, SINT32, SFIXED32, UINT32, FIXED32, INT64, SINT64, SFIXED64, UINT64, FIXED64 ->
+                StrictScalars.convertedValue(fd, value);
             case FLOAT -> toNumber(value).floatValue();
             case DOUBLE -> toNumber(value).doubleValue();
             case BOOL -> coerceBool(value);
@@ -366,19 +360,8 @@ public final class ProtoMapConverter {
     }
 
     private static Object mapKeyFromString(FieldDescriptor keyFd, String key) {
-        try {
-            return switch (keyFd.getType()) {
-                case STRING -> key;
-                case BOOL -> Boolean.parseBoolean(key);
-                case INT32, SINT32, SFIXED32 -> Integer.parseInt(key);
-                case UINT32, FIXED32 -> Integer.parseUnsignedInt(key);
-                case INT64, SINT64, SFIXED64 -> Long.parseLong(key);
-                case UINT64, FIXED64 -> Long.parseUnsignedLong(key);
-                default -> null;
-            };
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        // A key that does not fit is refused, not dropped or read as false.
+        return StrictScalars.mapKey(keyFd, key);
     }
 
     // ── Repeated + scalar conversion helpers ─────────────────────────────────────────

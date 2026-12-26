@@ -2,6 +2,7 @@ package dev.appiaworks.shiguchi.rest;
 
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.DynamicMessage;
+import dev.appiaworks.protobuf.extras.serde.ExactScalars;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
 import dev.appiaworks.shiguchi.serde.SerdeSelector;
 import io.grpc.Status;
@@ -34,6 +35,7 @@ public final class ClientInput {
         if (mismatch != null) {
             throw new Rejected(Status.INVALID_ARGUMENT.withDescription(prefix + mismatch));
         }
+        requireExactScalars(fields, type, prefix);
         try {
             return serde.deserializeFromMap(fields, type, ctx);
         } catch (StatusRuntimeException e) {
@@ -42,6 +44,17 @@ public final class ClientInput {
             throw new Rejected(Status.INVALID_ARGUMENT
                     .withDescription(prefix + "a value does not match the type of its field")
                     .withCause(e));
+        }
+    }
+
+    /**
+     * Refuses a number or bool the backend would receive as another value than the one written,
+     * which is the one an authorizer saw; see {@link ExactScalars}.
+     */
+    static void requireExactScalars(Map<String, Object> fields, Descriptor type, String prefix) {
+        String inexact = ExactScalars.find(fields, type);
+        if (inexact != null) {
+            throw new Rejected(Status.INVALID_ARGUMENT.withDescription(prefix + inexact));
         }
     }
 

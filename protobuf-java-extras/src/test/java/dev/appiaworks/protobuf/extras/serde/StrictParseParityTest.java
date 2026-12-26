@@ -1,6 +1,7 @@
 package dev.appiaworks.protobuf.extras.serde;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.EnumDescriptorProto;
@@ -174,19 +175,18 @@ class StrictParseParityTest {
 
     @Test
     @DisplayName(
-            "GIVEN a lenient dialect WHEN the compiled parser reads \"abc\" for an int32 SHOULD still coerce it to 0, as before")
-    void given_lenientDialect_when_compiledReadsAbc_should_coerceAsBefore() throws Exception {
+            "GIVEN a lenient dialect WHEN the compiled parser reads \"abc\" for an int32 SHOULD refuse it, not read 0")
+    void given_lenientDialect_when_compiledReadsAbc_should_refuse() throws Exception {
         JsonDialect lenient = JsonDialect.of(ProtoJsonMapping.DEFAULTS, List.of(), false);
         AbstractDynamicSerializer lenientCompiled = lenient.call(() -> DynamicSerializerCompiler.compile(everything));
 
-        DynamicMessage m = lenient.call(() -> {
-            try (JsonParser p = JSON.createParser("{\"i32\":\"abc\"}")) {
-                p.nextToken();
-                return lenientCompiled.deserialize(p, DynamicMessage.newBuilder(everything));
-            }
-        });
-
-        assertThat(m.getField(field("i32"))).isEqualTo(0);
+        assertThatThrownBy(() -> lenient.call(() -> {
+                    try (JsonParser p = JSON.createParser("{\"i32\":\"abc\"}")) {
+                        p.nextToken();
+                        return lenientCompiled.deserialize(p, DynamicMessage.newBuilder(everything));
+                    }
+                }))
+                .hasMessageContaining("Invalid int32 value 'abc'");
     }
 
     private static FieldDescriptor field(String name) {

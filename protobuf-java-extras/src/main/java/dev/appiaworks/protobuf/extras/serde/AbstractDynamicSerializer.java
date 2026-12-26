@@ -35,7 +35,7 @@ public abstract class AbstractDynamicSerializer {
 
     /** {@link #readTree} for a nested message or map field, which must be a JSON object. */
     protected static Map<String, Object> readObjectTree(JsonParser p) {
-        return JsonTrees.readObject(p);
+        return JsonTrees.readObjectKeepingSign(p);
     }
 
     private final Map<String, AbstractDynamicSerializer> nestedSerializers = new HashMap<>();

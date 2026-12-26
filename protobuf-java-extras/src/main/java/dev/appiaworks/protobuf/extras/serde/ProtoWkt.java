@@ -182,16 +182,12 @@ public final class ProtoWkt {
                 }
                 case "google.protobuf.DoubleValue" -> wrapper(d, toNumber(value).doubleValue());
                 case "google.protobuf.FloatValue" -> wrapper(d, toNumber(value).floatValue());
-                case "google.protobuf.Int64Value" -> wrapper(d, toNumber(value).longValue());
-                case "google.protobuf.UInt64Value" ->
-                    wrapper(
-                            d,
-                            value instanceof String s
-                                    ? Long.parseUnsignedLong(s)
-                                    : toNumber(value).longValue());
-                case "google.protobuf.Int32Value" -> wrapper(d, toNumber(value).intValue());
-                case "google.protobuf.UInt32Value" ->
-                    wrapper(d, (int) toNumber(value).longValue());
+                case "google.protobuf.Int64Value",
+                        "google.protobuf.UInt64Value",
+                        "google.protobuf.Int32Value",
+                        "google.protobuf.UInt32Value" ->
+                    // Refused when it does not fit: never wrapped, truncated or read as 0.
+                    wrapper(d, StrictScalars.fieldValue(d.findFieldByNumber(1), value));
                 case "google.protobuf.BoolValue" -> {
                     // "true"/"false" too: a query parameter always arrives as text.
                     Boolean bool = ProtoMapConverter.coerceBool(value);
@@ -653,7 +649,8 @@ public final class ProtoWkt {
     public static EnumValueDescriptor enumValue(FieldDescriptor fd, Object value) {
         if (value instanceof EnumValueDescriptor evd) return evd;
         if (value instanceof String s) return fd.getEnumType().findValueByName(s);
-        if (value instanceof Number n) return fd.getEnumType().findValueByNumber(n.intValue());
+        // Refuses a fraction or a number outside int32 instead of truncating it onto a value.
+        if (value instanceof Number) return (EnumValueDescriptor) StrictScalars.fieldValue(fd, value);
         return null;
     }
 }

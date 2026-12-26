@@ -198,9 +198,30 @@ Server logs and the `cursus` CLI are not client output and are not covered here.
   Duration of `"ninety minutes"`, an `Int32Value` of `"abc"`. Timestamps are strict RFC 3339,
   so `2026-13-01T00:00:00Z` is rejected rather than rolled over into the next year. JSON `null`
   means the field is unset.
-- **Plain fields are coerced unless you ask for strict input.** By default the gateway's fast
-  parser turns a value that does not fit a plain field into the field's default: `"abc"` for an
-  `int32` becomes `0`. Set `shiguchi.json.strict-input: true` to refuse it instead, as below.
+- **Integers are never changed on the way through.** One the field cannot hold is refused
+  in every mode, as [below](#numbers-are-always-checked).
+- **Other plain fields are coerced unless you ask for strict input.** By default the gateway's fast
+  parser may turn a value that does not fit a `string` or `bytes` field into the field's default.
+  Set `shiguchi.json.strict-input: true` to refuse it instead, as below.
+
+### Numbers are always checked
+
+A `GatewayAuthorizer` or `GatewayPolicy` is shown the request as the client wrote it, so the
+gateway must not send the backend a different number. Whatever `strict-input` says, these answer
+HTTP 400 (`INVALID_ARGUMENT`), for every integer type, in a field, an array, a map key or value
+or a wrapper, from the body, an NDJSON line, a path variable, a query parameter or a GraphQL
+argument:
+
+- a value out of range (`4294967301` for an `int32`, `-1` for a `uint32`), with a fraction
+  (`1.5`), not a number (`"abc"`), or of another JSON type (`true`, or a single value where an
+  array or an object belongs);
+- another spelling of a whole number that proto3 JSON would accept: `1.0`, `1e1`, `"007"`,
+  `"+7"`, `"-0"`, and the same in map keys. Send plain decimal, as a number or a string: `7`,
+  `"7"`, `-7`.
+
+`float` and `double` take numbers and numeric text the field can hold (plus `"NaN"`, `"Infinity"`, `"-Infinity"`) and `bool`
+takes `true`, `false`, `"true"` or `"false"`. The standalone `ProtoJson` library keeps proto3
+JSON's spellings. Raw `HttpBody` requests and passthrough routes are forwarded as sent.
 
 ### Strict input
 
@@ -217,11 +238,11 @@ the field, its type and the value, on REST bodies and GraphQL arguments alike:
 Invalid int32 value 'abc': acme.Order.quantity takes a whole number from -2147483648 to 2147483647
 ```
 
-The rules are proto3 JSON's:
+The rules are proto3 JSON's, with the number checks above on top:
 
 | Field | Accepted | Refused |
 | --- | --- | --- |
-| integers | a number or a numeric string, whole and in range: `7`, `"7"`, `1e2` | `1.5`, `"abc"`, `2147483648` for an `int32`, `-1` for a `uint32`, `true` |
+| integers | a number or a string in plain decimal, whole and in range: `7`, `"7"` | `1.5`, `"abc"`, `2147483648` for an `int32`, `-1` for a `uint32`, `true` |
 | `float`, `double` | a number, a numeric string, `"NaN"`, `"Infinity"`, `"-Infinity"` | `"one"`, `1e39` for a `float` |
 | `bool` | `true`, `false`, `"true"`, `"false"` | `1`, `"yes"` |
 | `string` | a JSON string | `12`, `{}` |
@@ -448,7 +469,7 @@ shiguchi:
     timestamp:
       accept-epoch-millis: false  # also read a JSON number of epoch millis on input
     int64-as: STRING        # STRING ("42", proto3) | NUMBER (42; exact only below 2^53 in JS)
-    strict-input: false     # true: refuse "abc" for an int32 with a 400 instead of reading 0
+    strict-input: false     # true: refuse any value that does not fit its field with a 400
 ```
 
 Switching a type off restores the plain proto3 object form on every surface, which is what

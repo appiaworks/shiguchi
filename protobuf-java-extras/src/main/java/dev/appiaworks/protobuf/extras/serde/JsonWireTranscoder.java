@@ -313,8 +313,14 @@ public final class JsonWireTranscoder {
 
     /** The entry key as field 1, from its object-key text — the parse {@code mapKeyFromString} does. */
     private static void writeMapKey(FieldDescriptor keyFd, String key, WireBuffer out) {
+        FieldDescriptor.Type keyType = keyFd.getType();
+        if (keyType == FieldDescriptor.Type.BOOL) {
+            if (!"true".equals(key) && !"false".equals(key)) throw Bail.INSTANCE;
+        } else if (keyType != FieldDescriptor.Type.STRING && !ExactScalars.isInteger(keyType, key)) {
+            throw Bail.INSTANCE;
+        }
         try {
-            switch (keyFd.getType()) {
+            switch (keyType) {
                 case STRING -> {
                     out.writeTag(1, WireFormat.WIRETYPE_LENGTH_DELIMITED);
                     if (!out.writeString(key)) throw Bail.INSTANCE;
@@ -392,6 +398,7 @@ public final class JsonWireTranscoder {
                 Object tree = readTree(parser, value, depth);
                 // A mapped type given in its message form has field names of its own.
                 if (AmbiguousJson.find(tree, fd.getMessageType()) != null) throw Bail.INSTANCE;
+                if (ExactScalars.find(tree, fd.getMessageType()) != null) throw Bail.INSTANCE;
                 DynamicMessage wkt;
                 try {
                     wkt = ProtoWkt.fromJava(tree, fd.getMessageType());
@@ -428,8 +435,8 @@ public final class JsonWireTranscoder {
             case UINT64 -> out.writeVarint64(uint64(parser, t));
             case FIXED64 -> out.writeFixed64(uint64(parser, t));
             case BOOL -> out.writeBool(bool(parser, t));
-            case FLOAT -> out.writeFixed32(Float.floatToRawIntBits((float) floating(parser, t)));
-            case DOUBLE -> out.writeFixed64(Double.doubleToRawLongBits(floating(parser, t)));
+            case FLOAT -> out.writeFixed32(Float.floatToRawIntBits((float) floating(fd.getType(), parser, t)));
+            case DOUBLE -> out.writeFixed64(Double.doubleToRawLongBits(floating(fd.getType(), parser, t)));
             case STRING -> {
                 if (t != JsonToken.VALUE_STRING) throw Bail.INSTANCE;
                 if (!out.writeString(
@@ -459,7 +466,7 @@ public final class JsonWireTranscoder {
             if (parser.getNumberType() == JsonParser.NumberType.BIG_INTEGER) throw Bail.INSTANCE;
             return parser.getLongValue();
         }
-        if (t == JsonToken.VALUE_STRING) {
+        if (t == JsonToken.VALUE_STRING && ExactScalars.isPlainDecimal(parser.getString())) {
             try {
                 return Long.parseLong(parser.getString());
             } catch (NumberFormatException e) {
@@ -496,7 +503,7 @@ public final class JsonWireTranscoder {
             if (v < 0) throw Bail.INSTANCE;
             return v;
         }
-        if (t == JsonToken.VALUE_STRING) {
+        if (t == JsonToken.VALUE_STRING && ExactScalars.isPlainDecimal(parser.getString())) {
             try {
                 return Long.parseUnsignedLong(parser.getString());
             } catch (NumberFormatException e) {
@@ -517,9 +524,12 @@ public final class JsonWireTranscoder {
         throw Bail.INSTANCE;
     }
 
-    private static double floating(JsonParser parser, JsonToken t) {
+    private static double floating(FieldDescriptor.Type type, JsonParser parser, JsonToken t) {
         if (t == JsonToken.VALUE_NUMBER_FLOAT || t == JsonToken.VALUE_NUMBER_INT) {
-            return parser.getDoubleValue();
+            double number = parser.getDoubleValue();
+            // One the field cannot hold would reach the backend as infinity.
+            if (!ExactScalars.isFloating(type, number)) throw Bail.INSTANCE;
+            return number;
         }
         if (t == JsonToken.VALUE_STRING) {
             String s = parser.getString();
@@ -534,6 +544,7 @@ public final class JsonWireTranscoder {
                     return Double.NEGATIVE_INFINITY;
                 }
                 default -> {
+                    if (!ExactScalars.isFloating(type, s)) throw Bail.INSTANCE;
                     try {
                         return Double.parseDouble(s);
                     } catch (NumberFormatException e) {

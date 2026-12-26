@@ -73,14 +73,14 @@ class StrictInputTest {
 
     @Test
     @DisplayName(
-            "GIVEN strict-input off WHEN the compiled parser reads \"abc\" for an int32 SHOULD coerce it to 0, as it always has")
-    void given_strictOff_when_compiledReadsAbc_should_coerceToZero() throws Exception {
+            "GIVEN strict-input off WHEN the compiled parser reads \"abc\" for an int32 SHOULD refuse it all the same")
+    void given_strictOff_when_compiledReadsAbc_should_refuse() {
         installStrict(false);
 
-        DynamicMessage address = compiledParse("{\"revision\":\"abc\",\"regionCode\":\"US\"}");
-
-        assertThat(address.getField(ADDRESS.findFieldByName("revision"))).isEqualTo(0);
-        assertThat(address.getField(ADDRESS.findFieldByName("region_code"))).isEqualTo("US");
+        assertThatThrownBy(() -> compiledParse("{\"revision\":\"abc\",\"regionCode\":\"US\"}"))
+                .isInstanceOfSatisfying(
+                        StatusRuntimeException.class,
+                        e -> assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT));
     }
 
     @Test

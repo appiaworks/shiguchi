@@ -5,6 +5,7 @@ import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.util.JsonFormat;
 import dev.appiaworks.protobuf.extras.serde.AbstractDynamicSerializer;
 import dev.appiaworks.protobuf.extras.serde.AmbiguousJson;
+import dev.appiaworks.protobuf.extras.serde.ExactScalars;
 import dev.appiaworks.protobuf.extras.serde.JsonFactories;
 import dev.appiaworks.protobuf.extras.serde.JsonPrintOptions;
 import dev.appiaworks.protobuf.extras.serde.ProjectionNode;
@@ -216,6 +217,9 @@ public class SerdeSelector {
         }
         String ambiguity = AmbiguousJson.find(parsed, descriptor);
         if (ambiguity != null) throw invalidRequest(ambiguity);
+        // None of them refuses every number the backend would receive as another value either.
+        String inexact = ExactScalars.find(parsed, descriptor);
+        if (inexact != null) throw invalidRequest(inexact);
 
         // Tier 2 and 3 both use DynamicMessage — skip Tier 1 (requires concrete class)
         Optional<AbstractDynamicSerializer> tier2 = ctx.serializerFor(descriptor);
