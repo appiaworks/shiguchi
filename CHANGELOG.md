@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-26
+
 ### Added
 
 - `shiguchi.security.admin-authority`: the authority `DELETE /actuator/gateway-cache` needs (matched as `X`, `ROLE_X` or `SCOPE_X`); empty keeps "any authenticated caller".
