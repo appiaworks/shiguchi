@@ -222,6 +222,13 @@ public class RestBatchDataLoaderRegistrar {
                 : new String[] {built.service(), built.config().getEndpoint()};
     }
 
+    /** The config behind the loader {@code sourceOf} resolves for {@code name}; null when it is no REST loader. */
+    RestBatchLoaderConfig configOf(String name) {
+        Built<?> built = byId.get(name);
+        if (built == null) built = grouped.get(name);
+        return built == null ? null : built.config();
+    }
+
     /** The by-id loaders by type: the entity loaders {@code _entities} and the relationships use. */
     public Map<String, BatchLoader> getLoaders() {
         return loaderView;

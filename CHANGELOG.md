@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Authorization: GraphQL nested loads (relationships, `_entities`) now run a custom `GatewayAuthorizer` and every `GatewayPolicy`, throttling ones included, on loaders whose route has no `auth_scopes` or `authz` rules. The authorizer sees the ids under the request field the backend receives, per batch for a list field and per key for a one-id-per-call REST loader. With `response-cache.vary-by-principal: false`, a scoped or ruled loader route now keys entries per caller.
 - REST: snake_case path variables and query parameters were dropped or could be bound inconsistently. Query parameters that give one field two different values are now rejected with `400`.
 - Authorization: `GatewayAuthorizer` arguments on REST now carry a request field under both its proto and its JSON name, and a repeated field sent more than once as a `List` of every value (`AuthzRuleResolver` checks each one). A query name with an empty segment (`doc_id.`) or one that descends into a scalar is ignored, and every source of a merge route receives the path's value.
 - GraphQL and REST no longer drop a request's own `pageSize`/`page_size`, `first`, `pageToken`, `after` or `sort` fields. They were removed as gateway convention arguments even when the request had no `page_request` or `sort_fields` to move them into, so the backend received defaults.

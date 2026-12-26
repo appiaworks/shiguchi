@@ -203,8 +203,9 @@ class GraphQlResponseCache implements SchemaReloadListener {
 
     /**
      * @param callerDecisions true while a custom {@code GatewayAuthorizer} or any
-     *     {@code GatewayPolicy} bean is active: every entry is then keyed per caller, whatever the
-     *     route declares, since a hit is served before those run
+     *     {@code GatewayPolicy} bean is active, or a nested loader's route has scopes or rules: every
+     *     entry is then keyed per caller, whatever the root routes declare, since a hit is served
+     *     before those checks run
      */
     GraphQlResponseCache(
             GraphQlConfig.ResponseCacheConfig config,

@@ -197,19 +197,28 @@ Methods can also carry `tags` (`(shiguchi.method).tags`, or `operation-tags` for
 
 A GraphQL relationship (or a federation `_entities` representation) does not call the target's route: a
 DataLoader loads the child from the backend. The gateway authorizes that load for the caller of the request
-against the route that serves the loader, so scopes and `authz` rules cannot be bypassed by reaching a type
-through another field.
+against the route that serves the loader, so scopes, `authz` rules, your `GatewayAuthorizer` and every
+`GatewayPolicy` cannot be bypassed by reaching a type through another field.
 
 - A gRPC loader is checked against the route it comes from; a REST loader against the GET route of its
-  service whose path matches the loader's endpoint (`{x}` segments match anything). A bean loader
-  (`BatchLoaderDefinition`), or a REST endpoint no route describes, has no route and is not checked.
-- A route with no `auth_scopes` and no `authz` rules is not checked.
-- Without rules the check runs once per batch, with the keys as the `keys` argument. With rules it runs per
-  key, and the key is offered as the rule's `id_field` under `id`, `key`, the route's loader ids field and each
-  path variable of the route's HTTP path; a rule whose field is none of these cannot be resolved, which denies.
+  service whose path matches the loader's endpoint (`{x}` segments match anything; a route with no
+  `auth_scopes` or rules is used only when its variables are in the same places as the endpoint's, unless
+  no route lines up). A loader with no route, a bean loader (`BatchLoaderDefinition`) or a REST endpoint
+  no route describes, is not checked.
+- A route with no `auth_scopes` and no `authz` rules is checked only when you have a custom
+  `GatewayAuthorizer` or a `GatewayPolicy` bean. With the default authorizer and no policy it costs nothing.
+- The authorizer sees the request as the backend gets it. A loader that sends the ids as one list (every
+  gRPC loader, a REST loader with `batch-endpoint: true`) is checked once per batch: the list is the gRPC
+  route's loader ids field, under its proto and JSON names, or the REST loader's `ids-param`, and also
+  `keys`. Any denial then fails the whole batch. A single id argument such as `id` is not set.
+- A REST loader with `batch-endpoint: false`, and any loader whose route has `authz` rules, is checked once
+  per key. The key is offered as `id`, `key`, the loader ids field (or `ids-param`) and each path variable
+  of the route's HTTP path; a rule whose field is none of these cannot be resolved, which denies.
+- Policies run here too, throttling ones such as `shiguchi.rate-limit.rules[]` included: a nested load
+  takes tokens once per batch check, or once per key when it is checked per key.
 - It runs before the cross-request cache, so a cached entity is never served to a caller who may not read it.
-- A denial fails only its keys: an error on that field with a null value, while the other keys of the batch
-  load. `data-loader.on-error: NULL` turns the error into a log line.
+- A denial fails only the keys it covers: an error on that field with a null value, while other loads go
+  on. `data-loader.on-error: NULL` turns the error into a log line.
 - A load with no caller (an enrichment run by a Kafka or lambda host through `GraphQlEnricher`) runs as the
   host and is not checked.
 

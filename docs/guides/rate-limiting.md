@@ -139,6 +139,11 @@ limit a method or a tag the global limiter cannot tell apart. They are independe
 `shiguchi.rate-limit.enabled`: use the global limiter, rules, or both. With no rules there is no
 policy bean and nothing changes.
 
+Rules also count [nested GraphQL loads](security.md#nested-graphql-loads) against the route that serves the
+loader: one call per batch, or one per key for a REST loader with `batch-endpoint: false` and for a route
+with `authz` rules. A query that reaches a limited method through a relationship takes its tokens, so size
+the burst for that.
+
 ```yaml
 shiguchi:
   rate-limit:

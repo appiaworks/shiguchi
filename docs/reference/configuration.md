@@ -182,7 +182,7 @@ spring:
 | `shiguchi.rate-limit.paths` / `exclude-paths` | `[]` | Ant patterns; empty `paths` = every gateway route and the GraphQL endpoint, actuator never |
 | `shiguchi.rate-limit.redis.key-prefix` / `fail-open` | `shiguchi:rate-limit:` / `true` | Redis key prefix; allow or refuse when Redis is unreachable |
 | `shiguchi.rate-limit.rules-on-backend-error` | `ALLOW` | What a rule does when its limiter errors: `ALLOW` (fail open, logged) or `DENY` (429, `Retry-After: 1`) |
-| `shiguchi.rate-limit.rules[].id` | `rule-<index>` | Unique id of a rule-based limit (a `GatewayPolicy`, independent of `enabled`); namespaces its buckets |
+| `shiguchi.rate-limit.rules[].id` | `rule-<index>` | Unique id of a rule-based limit (a `GatewayPolicy`, independent of `enabled`; also applies to [nested GraphQL loads](../guides/security.md#nested-graphql-loads)); namespaces its buckets |
 | `shiguchi.rate-limit.rules[].match` / `tag` | none | Method glob on `<Service>/<Method>` and/or exact route tag; at least one. All matching rules apply, the strictest denies |
 | `shiguchi.rate-limit.rules[].key` | `principal` | `principal` (IP when anonymous), `ip` or `claim:<name>` |
 | `shiguchi.rate-limit.rules[].replenish-rate` / `burst-capacity` / `cost` | global values / `1` | Per-rule tokens per second, bucket size, tokens one call takes; see [rate-limiting.md](../guides/rate-limiting.md#rules-per-method-tag-principal-or-claim) |
