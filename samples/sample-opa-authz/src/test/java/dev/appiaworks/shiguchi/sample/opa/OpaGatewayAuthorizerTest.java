@@ -8,20 +8,28 @@ import dev.appiaworks.shiguchi.routing.AuthzRuleDefinition;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import io.grpc.MethodDescriptor;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.http.client.reactive.MockClientHttpRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.web.reactive.function.client.ClientResponse;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * BDD-style tests for OpaGatewayAuthorizer and OpaInputBuilder.
@@ -264,5 +272,111 @@ class OpaGatewayAuthorizerTest {
         Map<String, Object> entry = authz.get(0);
         assertThat(entry).containsKey("id");
         assertThat(entry.get("id")).isNull();
+    }
+
+    /** The arguments of a nested batch load: the ids under the field's two names and under keys. */
+    private static Map<String, Object> batch(String... ids) {
+        List<String> values = Arrays.asList(ids);
+        return Map.of("keys", values, "order_ids", values, "orderIds", values);
+    }
+
+    private AuthorizationRequest batchRequest(Map<String, Object> arguments) {
+        RouteDefinition route = routeWithAuthzRule(new AuthzRuleDefinition("order", "viewer", "order_ids"));
+        return AuthorizationRequest.of(route, authenticatedWith(), arguments);
+    }
+
+    /** Stands in for the policy: allows only when every entry of the posted document is granted. */
+    private WebClient.Builder stubAllowingOnly(Set<String> granted) {
+        return WebClient.builder().exchangeFunction(req -> {
+            MockClientHttpRequest sent = new MockClientHttpRequest(req.method(), req.url());
+            return req.writeTo(sent, ExchangeStrategies.withDefaults())
+                    .then(Mono.defer(sent::getBodyAsString))
+                    .map(body -> {
+                        JsonNode authz = new ObjectMapper().readTree(body).at("/input/resource/authz");
+                        boolean allowed = !authz.isEmpty();
+                        for (JsonNode entry : authz) {
+                            JsonNode id = entry.get("id");
+                            allowed &= !id.isNull() && granted.contains(id.asString());
+                        }
+                        return ClientResponse.create(HttpStatus.OK)
+                                .header("Content-Type", "application/json")
+                                .body("{\"result\":" + allowed + "}")
+                                .build();
+                    });
+        });
+    }
+
+    @Test
+    @DisplayName("GIVEN a batch load of granted ids WHEN authorizing SHOULD allow")
+    void given_batchOfGrantedIds_when_authorizing_should_allow() {
+        // failOpen false, so only a real allow from the stub completes
+        var authorizer = new OpaGatewayAuthorizer(
+                new ScopeGatewayAuthorizer(), stubAllowingOnly(Set.of("1", "2")), props(false));
+
+        StepVerifier.create(authorizer.authorize(batchRequest(batch("1", "2"))))
+                .expectComplete()
+                .verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"9", "null", "", "  "})
+    @DisplayName("GIVEN a batch load with one ungranted, null or blank id WHEN authorizing SHOULD deny")
+    void given_batchWithOneBadId_when_authorizing_should_deny(String element) {
+        // failOpen true, so a broken stub would allow rather than look like a denial
+        var authorizer = new OpaGatewayAuthorizer(
+                new ScopeGatewayAuthorizer(), stubAllowingOnly(Set.of("1", "2")), props(true));
+        String id = "null".equals(element) ? null : element;
+
+        StepVerifier.create(authorizer.authorize(batchRequest(batch("1", id, "2"))))
+                .expectError(AccessDeniedException.class)
+                .verify();
+    }
+
+    @Test
+    @DisplayName("GIVEN a list of ids WHEN building OPA input SHOULD carry one authz entry per id")
+    void given_listOfIds_when_buildingInput_should_carryOneEntryPerId() {
+        Map<String, Object> input = OpaInputBuilder.build(batchRequest(batch("1", "2")));
+
+        assertThat(authzEntries(input)).extracting(e -> e.get("id")).containsExactly("1", "2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "", "  "})
+    @DisplayName("GIVEN a list with a null or blank id WHEN building OPA input SHOULD leave the rule unresolved")
+    void given_listWithMissingId_when_buildingInput_should_leaveRuleUnresolved(String element) {
+        String id = "null".equals(element) ? null : element;
+
+        Map<String, Object> input = OpaInputBuilder.build(batchRequest(batch("1", id)));
+
+        assertThat(authzEntries(input)).hasSize(1);
+        assertThat(authzEntries(input).get(0).get("id")).isNull();
+    }
+
+    @Test
+    @DisplayName("GIVEN an empty list WHEN building OPA input SHOULD leave the rule unresolved")
+    void given_emptyList_when_buildingInput_should_leaveRuleUnresolved() {
+        Map<String, Object> input = OpaInputBuilder.build(batchRequest(batch()));
+
+        assertThat(authzEntries(input)).hasSize(1);
+        assertThat(authzEntries(input).get(0).get("id")).isNull();
+    }
+
+    @Test
+    @DisplayName("GIVEN a batch load on a route with no rules WHEN building OPA input SHOULD pass the lists through")
+    void given_batchOnRouteWithoutRules_when_buildingInput_should_passListsThrough() {
+        AuthorizationRequest request =
+                AuthorizationRequest.of(routeWithAuthzRule(null), authenticatedWith(), batch("1", "2"));
+
+        Map<String, Object> input = OpaInputBuilder.build(request);
+
+        assertThat(authzEntries(input)).isEmpty();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> resource = (Map<String, Object>) input.get("resource");
+        assertThat(resource.get("arguments")).isEqualTo(batch("1", "2"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> authzEntries(Map<String, Object> input) {
+        return (List<Map<String, Object>>) ((Map<String, Object>) input.get("resource")).get("authz");
     }
 }
