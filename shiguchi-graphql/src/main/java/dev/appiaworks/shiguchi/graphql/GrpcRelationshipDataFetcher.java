@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.graphql;
 
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
@@ -80,6 +81,18 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
             DataLoaderConfig.OnError onError,
             boolean many,
             boolean idList) {
+        this(idFieldJsonName, resolvedTypeName, onError, many, idList, null);
+    }
+
+    /** @param idType the proto type of the id field, so an unsigned id keeps its value; may be null */
+    GrpcRelationshipDataFetcher(
+            String idFieldJsonName,
+            String resolvedTypeName,
+            DataLoaderConfig.OnError onError,
+            boolean many,
+            boolean idList,
+            FieldDescriptor.Type idType) {
+        this.idType = idType;
         this.idList = idList;
         this.idFieldJsonName = idFieldJsonName;
         this.resolvedTypeName = resolvedTypeName;
@@ -91,12 +104,36 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
 
     private final boolean idList;
 
+    private final FieldDescriptor.Type idType;
+
     /** An idList entry whose load failed: unlike a missing one, it nulls the whole list. */
     private static final Object FAILED = new Object();
 
     /** A blank string id is no id: an unset proto3 string field. */
     static boolean blank(Object id) {
         return id instanceof CharSequence s && s.toString().isBlank();
+    }
+
+    /**
+     * The key string of an id read from a decoded message. Java holds an unsigned proto value above
+     * the signed maximum as a negative number, which a request would be refused for, so it is written
+     * unsigned. Only for values from a response: a client's {@code -1} has to stay {@code -1}.
+     */
+    static String keyString(Object id, FieldDescriptor.Type type) {
+        // an Integer can stand for a uint64 too: a JSON-coded cache reads a small negative long as one
+        if ((id instanceof Integer || id instanceof Long) && type != null && ((Number) id).longValue() < 0) {
+            long value = ((Number) id).longValue();
+            switch (type) {
+                case UINT32, FIXED32 -> {
+                    return Integer.toUnsignedString((int) value);
+                }
+                case UINT64, FIXED64 -> {
+                    return Long.toUnsignedString(value);
+                }
+                default -> {}
+            }
+        }
+        return String.valueOf(id);
     }
 
     private Object none() {
@@ -128,7 +165,7 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
 
         if (idList) return loadAll(loader, id);
 
-        String idStr = String.valueOf(id);
+        String idStr = keyString(id, idType);
         log.debug("[Relationship] Scheduling DataLoader load: type={} id={}", resolvedTypeName, idStr);
 
         // The batch call's own timeout (data-loader.timeout, REST timeout-seconds) bounds the wait.
@@ -160,7 +197,7 @@ public class GrpcRelationshipDataFetcher implements DataFetcher<CompletableFutur
         java.util.List<CompletableFuture<Object>> loads = new java.util.ArrayList<>(collection.size());
         for (Object id : collection) {
             if (id == null || blank(id)) continue;
-            String idStr = String.valueOf(id);
+            String idStr = keyString(id, idType);
             loads.add(loader.load(idStr).handle((value, failure) -> {
                 if (failure == null) return value == BatchFailureSummary.SUPPRESSED ? FAILED : value;
                 if (onError == DataLoaderConfig.OnError.NULL) {

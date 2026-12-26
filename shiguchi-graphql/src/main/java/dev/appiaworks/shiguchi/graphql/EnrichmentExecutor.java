@@ -223,12 +223,12 @@ final class EnrichmentExecutor {
             if (j.idList() && v instanceof List<?> list) {
                 List<String> ids = new ArrayList<>(list.size());
                 for (Object id : list) {
-                    if (usable(id)) ids.add(id.toString());
+                    if (usable(id)) ids.add(GrpcRelationshipDataFetcher.keyString(id, j.keyType()));
                 }
                 keys[i] = ids;
                 for (String id : ids) owner(keyOwners, id, owners.get(i));
             } else if (!j.idList() && usable(v)) {
-                String k = v.toString();
+                String k = GrpcRelationshipDataFetcher.keyString(v, j.keyType());
                 keys[i] = k;
                 owner(keyOwners, k, owners.get(i));
             } else if (j.idList()) {
@@ -319,7 +319,8 @@ final class EnrichmentExecutor {
                 for (Map<String, Object> c : (List<Map<String, Object>>) e.getValue()) {
                     Object childId = j.childKey() == null ? null : c.get(j.childKey());
                     if (failures.tracking() && j.child().type() != null && usable(childId)) {
-                        failures.depend(o, EntityRef.entity(j.child().typeName(), childId.toString()));
+                        String id = GrpcRelationshipDataFetcher.keyString(childId, j.childKeyType());
+                        failures.depend(o, EntityRef.entity(j.child().typeName(), id));
                     }
                     children.add(c);
                     childOwners.add(o);

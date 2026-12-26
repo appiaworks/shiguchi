@@ -64,7 +64,9 @@ public final class EnrichmentPlan {
             String loaderName,
             BatchLoader custom,
             EnrichmentPlan child,
-            String childKey) {}
+            String childKey,
+            FieldDescriptor.Type keyType,
+            FieldDescriptor.Type childKeyType) {}
 
     private final Descriptor type;
     private final String graphQlName; // the type's GraphQL (and loader) name; null for a custom loader's entities
@@ -352,6 +354,8 @@ public final class EnrichmentPlan {
                             null,
                             pending.loader(),
                             child.build(rootMissing, rootMaxBatch, track),
+                            null,
+                            keyField == null ? null : keyField.getType(),
                             null));
                     continue;
                 }
@@ -363,6 +367,12 @@ public final class EnrichmentPlan {
                 }
                 Builder child = new Builder(related, resolver, types);
                 pending.child().accept(child);
+                String childKey = rel.many()
+                        ? resolver.batchKey(related)
+                                .map(RelationshipSource.BatchKey::jsonName)
+                                .orElse(RelationshipResolver.DEFAULT_BATCH_KEY)
+                        : null;
+                FieldDescriptor keyField = field(rel.idJsonName());
                 built.add(new Join(
                         rel.fieldName(),
                         rel.idJsonName(),
@@ -371,11 +381,9 @@ public final class EnrichmentPlan {
                         rel.loaderName(),
                         null,
                         child.build(rootMissing, rootMaxBatch, track),
-                        rel.many()
-                                ? resolver.batchKey(related)
-                                        .map(RelationshipSource.BatchKey::jsonName)
-                                        .orElse(RelationshipResolver.DEFAULT_BATCH_KEY)
-                                : null));
+                        childKey,
+                        keyField == null ? null : keyField.getType(),
+                        typeOf(related, childKey)));
             }
             return new EnrichmentPlan(
                     type,
@@ -389,6 +397,13 @@ public final class EnrichmentPlan {
 
         private String typeName() {
             return type == null ? "(custom loader entity)" : type.getName();
+        }
+
+        private static FieldDescriptor.Type typeOf(Descriptor message, String jsonName) {
+            for (FieldDescriptor fd : message.getFields()) {
+                if (fd.getJsonName().equals(jsonName)) return fd.getType();
+            }
+            return null;
         }
 
         private FieldDescriptor field(String name) {

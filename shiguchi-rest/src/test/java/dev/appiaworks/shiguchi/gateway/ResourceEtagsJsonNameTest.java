@@ -86,12 +86,7 @@ class ResourceEtagsJsonNameTest {
     void given_nullOrEqualValue_when_applied_should_sendTag() throws Exception {
         var input = request(false, "version", null);
 
-        for (var json : new String[] {
-            "{}",
-            "{\"version\":null}",
-            "{\"version\":\"v2\"}",
-            "{\"etag\":\"v2\"}"
-        }) {
+        for (var json : new String[] {"{}", "{\"version\":null}", "{\"version\":\"v2\"}", "{\"etag\":\"v2\"}"}) {
             assertThat(decodedEtag(input, "*", json, Map.of())).as(json).isEqualTo(TAG);
         }
         // both spellings of one field are refused, null included, before If-Match is looked at

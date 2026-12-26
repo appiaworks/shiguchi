@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
@@ -154,11 +155,28 @@ public class GrpcBatchLoader implements BatchLoader {
                 route.getFullServiceName(), route.getMethodName(), failure, ctx == null ? null : ctx.getTypeRegistry());
     }
 
+    /**
+     * How a key read from an entity's {@code jsonName} field is written, so that it equals the key
+     * that asked for it: unsigned fields unsigned.
+     */
+    Function<Object, String> keyFunction(String jsonName) {
+        Descriptors.Descriptor entity = entityDescriptor();
+        Descriptors.FieldDescriptor.Type type = null;
+        if (entity != null) {
+            for (Descriptors.FieldDescriptor field : entity.getFields()) {
+                if (field.getJsonName().equals(jsonName)) type = field.getType();
+            }
+        }
+        Descriptors.FieldDescriptor.Type keyType = type;
+        return key -> GrpcRelationshipDataFetcher.keyString(key, keyType);
+    }
+
     /** The items by their key field, the first of a repeated key winning. */
     private Map<String, Map<String, Object>> byEntityKey(List<Map<String, Object>> items) {
         Map<String, Map<String, Object>> byKey = new LinkedHashMap<>(items.size() * 4 / 3 + 1);
+        Function<Object, String> keyOf = keyFunction(entityKeyJsonName);
         for (Map<String, Object> item : items) {
-            byKey.putIfAbsent(String.valueOf(item.get(entityKeyJsonName)), item);
+            byKey.putIfAbsent(keyOf.apply(item.get(entityKeyJsonName)), item);
         }
         return byKey;
     }
