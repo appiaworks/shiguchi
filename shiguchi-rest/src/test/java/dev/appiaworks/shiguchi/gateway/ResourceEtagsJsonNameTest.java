@@ -90,11 +90,12 @@ class ResourceEtagsJsonNameTest {
             "{}",
             "{\"version\":null}",
             "{\"version\":\"v2\"}",
-            "{\"etag\":\"v2\"}",
-            "{\"etag\":\"v2\",\"version\":null}"
+            "{\"etag\":\"v2\"}"
         }) {
             assertThat(decodedEtag(input, "*", json, Map.of())).as(json).isEqualTo(TAG);
         }
+        // both spellings of one field are refused, null included, before If-Match is looked at
+        assertConflict(input, "*", "{\"etag\":\"v2\",\"version\":null}", Map.of());
     }
 
     @Test
