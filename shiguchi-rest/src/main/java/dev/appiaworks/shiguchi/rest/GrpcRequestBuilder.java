@@ -223,6 +223,7 @@ public class GrpcRequestBuilder {
                 .forEach(source -> queryParams.forEach((key, first) -> {
                     if (isGatewayParam(key) || isUnbindable(source, key) || !startsWithField(source, key)) return;
                     Object value = takesEveryValue(source, key) ? QueryParameters.all(queryParams, key) : first;
+                    if (hasNoValue(value)) return;
                     putPath(merged, source, key, value);
                 }));
         for (Descriptor source : sources) {
@@ -305,6 +306,7 @@ public class GrpcRequestBuilder {
             if (isRepeatedScalar(RequestMapChecks.resolve(inputDescriptor, key))) {
                 value = QueryParameters.all(queryParams, key);
             }
+            if (hasNoValue(value)) continue;
             if (conflicts != null && RequestMapChecks.conflicts(merged, inputDescriptor, key, value)) {
                 conflicts.add(new RequestMapChecks.Conflict(key, "query parameter"));
             }
@@ -348,6 +350,14 @@ public class GrpcRequestBuilder {
         }
 
         return merged;
+    }
+
+    /**
+     * {@code ?id} binds nothing. Writing it would unset the body's {@code id} behind the back of an
+     * authorizer, whose arguments do not have the name.
+     */
+    private static boolean hasNoValue(Object value) {
+        return value == null || value instanceof List<?> list && list.isEmpty();
     }
 
     /** A repeated field a query string can fill: scalars and enums, not messages or maps. */

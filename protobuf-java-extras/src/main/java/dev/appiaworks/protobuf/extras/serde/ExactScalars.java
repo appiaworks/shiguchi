@@ -43,6 +43,11 @@ public final class ExactScalars {
                     : null;
         }
         if (object.isEmpty()) return null;
+        if (type.getFullName().equals("google.protobuf.FieldMask")
+                && object.get("paths") instanceof Collection<?> paths
+                && paths.stream().anyMatch(path -> path == null || isNotText(path))) {
+            return type.getFullName() + ".paths takes JSON strings";
+        }
         // The object form of a mapped google.type message has ordinary fields; other well-known
         // types are free-form or checked by their own parser.
         if (ProtoWkt.isWkt(type) && !type.getFullName().startsWith("google.type.")) return null;

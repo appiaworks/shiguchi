@@ -65,7 +65,7 @@ public final class DirectRequestEncoder {
         JsonWireTranscoder.Program program = json.programFor(input);
         if (program == null) return null;
         for (var entry : queryParams.entrySet()) {
-            // "?name" has no value: the Map path leaves the field unset.
+            // "?name" has no value: the Map path binds nothing, and keeps what the body has.
             if (entry.getValue() == null || GrpcRequestBuilder.isGatewayParam(entry.getKey())) return null;
         }
 
@@ -197,7 +197,6 @@ public final class DirectRequestEncoder {
      * coerce or drop (a fraction for an int, an unknown name) bails to it.
      */
     private void writeScalarNoTag(FieldDescriptor fd, String value, WireBuffer out) {
-        if (value == null) throw Bail.INSTANCE; // one of "?tags=a&tags"
         // The Map path refuses a number that is not written the way the backend receives it.
         switch (fd.getType()) {
             case INT32, SINT32, SFIXED32, UINT32, FIXED32, INT64, SINT64, SFIXED64, UINT64, FIXED64 -> {

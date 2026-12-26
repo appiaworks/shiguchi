@@ -1383,7 +1383,8 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         List<String> all = dev.appiaworks.shiguchi.rest.QueryParameters.all(queryParams, name);
         boolean everyValue =
                 inputs.isEmpty() || inputs.stream().anyMatch(i -> GrpcRequestBuilder.takesEveryValue(i, name));
-        return all.size() > 1 && everyValue ? all : queryParams.get(name);
+        if (!everyValue || all.isEmpty()) return queryParams.get(name);
+        return all.size() > 1 ? all : all.get(0);
     }
 
     /**

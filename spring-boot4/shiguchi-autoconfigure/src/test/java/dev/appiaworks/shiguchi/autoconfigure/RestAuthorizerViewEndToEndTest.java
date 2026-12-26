@@ -151,6 +151,8 @@ class RestAuthorizerViewEndToEndTest {
                 "{\"data\":true}",
                 "{\"mask\":5}",
                 "{\"mask\":[\"a\"]}",
+                "{\"mask\":{\"paths\":[1e1]}}",
+                "{\"mask\":{\"paths\":[\"a\",null]}}",
                 "{\"scope\":true}");
     }
 
@@ -255,6 +257,56 @@ class RestAuthorizerViewEndToEndTest {
     void GIVEN_queryWithoutValue_WHEN_sent_SHOULD_leaveUnset(String uri) {
         assertThat(post(uri, "{}")).isEqualTo(200);
         assertThat(RECEIVED).containsExactly(DynamicMessage.getDefaultInstance(REQUEST));
+    }
+
+    static Stream<Arguments> withoutValue() {
+        return ROUTES.stream()
+                .flatMap(route -> Stream.of(
+                        Arguments.of(route + "?id", "{\"id\":\"mine\"}", "{\"id\":\"mine\"}"),
+                        Arguments.of(route + "?id&id=other", "{\"id\":\"mine\"}", "{\"id\":\"mine\"}"),
+                        Arguments.of(
+                                route + "?child.id", "{\"child\":{\"id\":\"mine\"}}", "{\"child\":{\"id\":\"mine\"}}"),
+                        Arguments.of(route + "?tags", "{\"tags\":[\"a\"]}", "{\"tags\":[\"a\"]}"),
+                        Arguments.of(route + "?groupId", "{\"userId\":\"mine\"}", "{\"userId\":\"mine\"}")));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("withoutValue")
+    @DisplayName("GIVEN a query parameter without a value WHEN sent SHOULD keep the body's, which the authorizer saw")
+    void GIVEN_queryWithoutValue_WHEN_bodyHasOne_SHOULD_keepTheBody(String uri, String body, String expected)
+            throws Exception {
+        assertThat(post(uri, body)).isEqualTo(200);
+
+        assertThat(SEEN.get().arguments().values()).allMatch(java.util.Objects::isNull);
+        DynamicMessage.Builder message = DynamicMessage.newBuilder(REQUEST);
+        com.google.protobuf.util.JsonFormat.parser().merge(expected, message);
+        assertThat(RECEIVED).containsExactly(message.build());
+    }
+
+    static Stream<Arguments> partlyWithoutValue() {
+        return onEveryRoute("?tags=b&tags", "?tags&tags=b");
+    }
+
+    @ParameterizedTest(name = "{0}{1}")
+    @MethodSource("partlyWithoutValue")
+    @DisplayName("GIVEN one of a repeated field's parameters without a value WHEN sent SHOULD show and send the others")
+    void GIVEN_oneOfSeveralWithoutValue_WHEN_sent_SHOULD_sendTheOthers(String route, String query) {
+        assertThat(post(route + query, "{\"tags\":[\"body\"]}")).isEqualTo(200);
+
+        assertThat(SEEN.get().arguments()).containsEntry("tags", "b");
+        assertThat(RECEIVED)
+                .singleElement()
+                .satisfies(m ->
+                        assertThat(m.getField(REQUEST.findFieldByName("tags"))).isEqualTo(List.of("b")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"?user_id&userId=x", "?userId=x&user_id"})
+    @DisplayName("GIVEN one field under both spellings, one without a value WHEN sent SHOULD answer 400")
+    void GIVEN_bothSpellingsOneWithoutValue_WHEN_sent_SHOULD_refuse(String query) {
+        for (String route : ROUTES)
+            assertThat(post(route + query, "{}")).as(route).isEqualTo(400);
+        assertThat(RECEIVED).isEmpty();
     }
 
     static Stream<Arguments> unknownEnum() {

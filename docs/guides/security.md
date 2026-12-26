@@ -195,7 +195,8 @@ takes.
 
 - `arguments` holds the path variables and query parameters. A query parameter or path variable
   overrides the same field of the body before the request is sent, so a rule about a field must
-  look in `arguments` first and in `body` only when the field is not there.
+  look in `arguments` first and in `body` only when the field is not there. A parameter without a
+  value (`?id`) binds nothing, and the body's value stays.
 - `body` is the request as sent for JSON, and the decoded request as JSON (bytes in base64) for a
   body a `RestBodyCodec` reads, such as Avro.
 - `body` is `null` for a raw `google.api.HttpBody` request and for a client-streaming request
