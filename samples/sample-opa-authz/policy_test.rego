@@ -155,3 +155,32 @@ test_no_authz_rules_allows_authenticated_caller if {
 		"authz": [],
 	}})
 }
+
+# A list-valued id field arrives as one entry per id. Every entry must be satisfied.
+entry(id) := {
+	"object_type": "order",
+	"relation": "viewer",
+	"id_field": "order_ids",
+	"id": id,
+}
+
+test_list_of_granted_ids_allows if {
+	authz.allow with input as object.union(base_input, {"resource": {
+		"arguments": {"order_ids": ["42", "42"]},
+		"authz": [entry("42"), entry("42")],
+	}})
+}
+
+test_one_ungranted_id_in_a_list_denies if {
+	not authz.allow with input as object.union(base_input, {"resource": {
+		"arguments": {"order_ids": ["42", "99"]},
+		"authz": [entry("42"), entry("99")],
+	}})
+}
+
+test_one_unresolved_id_in_a_list_denies if {
+	not authz.allow with input as object.union(base_input, {"resource": {
+		"arguments": {"order_ids": ["42", null]},
+		"authz": [entry("42"), entry(null)],
+	}})
+}

@@ -4,7 +4,9 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Message;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.springframework.http.HttpHeaders;
 
 /**
@@ -58,49 +60,63 @@ final class ResourceEtags {
     }
 
     /**
-     * The request field an {@code If-Match} tag goes into, as a dotted path the request builder
-     * binds like a query parameter: {@code etag} when the request message has one (AIP-135
-     * deletes), else {@code <body>.etag} when the route's {@code body} names a message field that
-     * has one (AIP-134 updates). Null when neither does.
+     * The request field an {@code If-Match} tag goes into: {@code etag}, on the request message
+     * itself ({@code body} null) or on the message field the route's {@code body} names.
      */
-    static String requestField(Descriptor input, String body) {
-        if (hasEtag(input)) return FIELD;
+    record EtagField(FieldDescriptor body, FieldDescriptor etag) {}
+
+    /**
+     * Where {@code If-Match} goes: the request's own {@code etag} (AIP-135 deletes), else the
+     * {@code etag} of the message the route's {@code body} names (AIP-134 updates). The body may be
+     * spelled by proto or JSON name, as the request builder binds either. Null when neither has one.
+     */
+    static EtagField requestField(Descriptor input, String body) {
+        if (hasEtag(input)) return new EtagField(null, input.findFieldByName(FIELD));
         if (body == null || body.isBlank() || "*".equals(body)) return null;
         FieldDescriptor field = input.findFieldByName(body);
+        if (field == null) {
+            field = input.getFields().stream()
+                    .filter(f -> f.getJsonName().equals(body))
+                    .findFirst()
+                    .orElse(null);
+        }
         if (field != null
                 && !field.isRepeated()
                 && field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
                 && hasEtag(field.getMessageType())) {
-            return body + "." + FIELD;
+            return new EtagField(field, field.getMessageType().findFieldByName(FIELD));
         }
         return null;
     }
 
     /**
-     * Puts the {@code If-Match} tag into the request at {@code path} ({@code etag} or
-     * {@code <body>.etag}). A body that already carries a different etag contradicts the header;
-     * that is a 400 rather than a guess at which one the caller meant.
+     * Puts the {@code If-Match} tag into the request map. The map may spell a field by its JSON or
+     * its proto name, and the JSON name wins when the message is read, so both are checked and the
+     * tag is left under the JSON name only. A request that already carries a different etag under
+     * either spelling contradicts the header; that is a 400 rather than a guess at which one the
+     * caller meant.
      */
     @SuppressWarnings("unchecked")
-    static void applyIfMatch(java.util.Map<String, Object> request, String path, String tag) {
-        java.util.Map<String, Object> target = request;
-        int dot = path.indexOf('.');
-        if (dot > 0) {
-            String parent = path.substring(0, dot);
-            Object nested = request.get(parent);
-            if (!(nested instanceof java.util.Map<?, ?>)) {
-                nested = new java.util.HashMap<String, Object>();
-                request.put(parent, nested);
+    static void applyIfMatch(Map<String, Object> request, EtagField field, String tag) {
+        Map<String, Object> target = request;
+        if (field.body() != null) {
+            Object nested = request.get(field.body().getJsonName());
+            if (!(nested instanceof Map<?, ?>)) {
+                nested = new HashMap<String, Object>();
+                request.put(field.body().getJsonName(), nested);
             }
-            target = (java.util.Map<String, Object>) nested;
+            target = (Map<String, Object>) nested;
         }
-        Object existing = target.get(FIELD);
-        if (existing instanceof String s && !s.isEmpty() && !s.equals(tag)) {
-            throw io.grpc.Status.INVALID_ARGUMENT
-                    .withDescription("If-Match names etag '" + tag + "' but the request body carries '" + s + "'")
-                    .asRuntimeException();
+        String jsonName = field.etag().getJsonName();
+        for (String name : List.of(jsonName, FIELD)) {
+            if (target.get(name) instanceof String s && !s.isEmpty() && !s.equals(tag)) {
+                throw io.grpc.Status.INVALID_ARGUMENT
+                        .withDescription("If-Match names etag '" + tag + "' but the request body carries '" + s + "'")
+                        .asRuntimeException();
+            }
         }
-        target.put(FIELD, tag);
+        target.remove(FIELD);
+        target.put(jsonName, tag);
     }
 
     /**

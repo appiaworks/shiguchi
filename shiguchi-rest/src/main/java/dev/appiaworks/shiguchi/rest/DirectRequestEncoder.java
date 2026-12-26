@@ -5,6 +5,7 @@ import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.WireFormat;
+import dev.appiaworks.protobuf.extras.serde.ExactScalars;
 import dev.appiaworks.protobuf.extras.serde.JsonWireTranscoder;
 import dev.appiaworks.protobuf.extras.serde.ProtoWkt;
 import dev.appiaworks.protobuf.extras.serde.WireBuffer;
@@ -63,8 +64,9 @@ public final class DirectRequestEncoder {
         if (GrpcRequestBuilder.isNamedBodyField(bodyField)) return null;
         JsonWireTranscoder.Program program = json.programFor(input);
         if (program == null) return null;
-        for (String key : queryParams.keySet()) {
-            if (GrpcRequestBuilder.isGatewayParam(key)) return null;
+        for (var entry : queryParams.entrySet()) {
+            // "?name" has no value: the Map path binds nothing, and keeps what the body has.
+            if (entry.getValue() == null || GrpcRequestBuilder.isGatewayParam(entry.getKey())) return null;
         }
 
         WireBuffer out = new WireBuffer(256);
@@ -74,11 +76,13 @@ public final class DirectRequestEncoder {
             if (seen < 0) return null;
         }
         try {
+            // Two members of one oneof are refused, which the Map path does.
+            boolean onlyValue = seen == 0 && queryParams.size() + pathVars.size() == 1;
             for (var entry : queryParams.entrySet()) {
-                writeParam(input, program, seen, entry.getKey(), entry.getValue(), queryParams, out);
+                writeParam(input, seen, onlyValue, entry.getKey(), entry.getValue(), queryParams, out);
             }
             for (var entry : pathVars.entrySet()) {
-                writeParam(input, program, seen, entry.getKey(), entry.getValue(), null, out);
+                writeParam(input, seen, onlyValue, entry.getKey(), entry.getValue(), null, out);
             }
         } catch (Bail bail) {
             return null;
@@ -92,8 +96,8 @@ public final class DirectRequestEncoder {
      */
     private void writeParam(
             Descriptor input,
-            JsonWireTranscoder.Program program,
             long bodySeen,
+            boolean onlyValue,
             String key,
             String value,
             Map<String, String> multiValued,
@@ -103,12 +107,15 @@ public final class DirectRequestEncoder {
         Descriptor type = input;
         for (String segment : segments) {
             if (type == null) return;
+            // A map or Struct key: the Map path binds it (and checks it); skipping it here would not.
+            if (!path.isEmpty() && QueryParameterValidator.acceptsAnyKey(path.get(path.size() - 1))) {
+                throw Bail.INSTANCE;
+            }
             FieldDescriptor fd = QueryParameterValidator.field(type, segment);
             if (fd == null) return;
+            if (fd.getRealContainingOneof() != null && !onlyValue) throw Bail.INSTANCE;
             path.add(fd);
-            type = fd.getJavaType() == FieldDescriptor.JavaType.MESSAGE && !fd.isMapField()
-                    ? fd.getMessageType()
-                    : null;
+            type = fd.getJavaType() == FieldDescriptor.JavaType.MESSAGE ? fd.getMessageType() : null;
         }
         FieldDescriptor leaf = path.get(path.size() - 1);
         FieldDescriptor top = path.get(0);
@@ -128,9 +135,9 @@ public final class DirectRequestEncoder {
         if (leaf.isMapField()) throw Bail.INSTANCE;
         if (leaf.isRepeated()) {
             if (leaf.getJavaType() == FieldDescriptor.JavaType.MESSAGE) throw Bail.INSTANCE;
-            // A path variable cannot fill a repeated field (the overlay's String is not a List); a
-            // query parameter takes every value of its name.
-            if (multiValued == null) return;
+            // A path variable cannot fill a repeated field, and the Map path refuses it; a query
+            // parameter takes every value of its name.
+            if (multiValued == null) throw Bail.INSTANCE;
             List<String> values = QueryParameters.all(multiValued, key);
             int[] marks = openPath(path, out);
             if (leaf.isPacked()) {
@@ -152,6 +159,7 @@ public final class DirectRequestEncoder {
         if (leaf.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
             Descriptor md = leaf.getMessageType();
             if (!ProtoWkt.isWkt(md)) throw Bail.INSTANCE; // a String for a message: the overlay drops it
+            if (ExactScalars.find(value, md) != null) throw Bail.INSTANCE;
             DynamicMessage wkt;
             try {
                 wkt = ProtoWkt.fromJava(value, md);
@@ -189,6 +197,16 @@ public final class DirectRequestEncoder {
      * coerce or drop (a fraction for an int, an unknown name) bails to it.
      */
     private void writeScalarNoTag(FieldDescriptor fd, String value, WireBuffer out) {
+        // The Map path refuses a number that is not written the way the backend receives it.
+        switch (fd.getType()) {
+            case INT32, SINT32, SFIXED32, UINT32, FIXED32, INT64, SINT64, SFIXED64, UINT64, FIXED64 -> {
+                if (!ExactScalars.isInteger(fd.getType(), value)) throw Bail.INSTANCE;
+            }
+            case FLOAT, DOUBLE -> {
+                if (!ExactScalars.isFloating(fd.getType(), value)) throw Bail.INSTANCE;
+            }
+            default -> {}
+        }
         try {
             switch (fd.getType()) {
                 case INT32 -> out.writeVarint64(int32(value));

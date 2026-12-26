@@ -165,7 +165,7 @@ spring:
 | `shiguchi.rest.request-validation.reject-unknown-query-parameters` | `false` | Answer HTTP 400 `INVALID_ARGUMENT` with a `google.rpc.BadRequest` (reason `UNKNOWN_QUERY_PARAMETER`) when a query parameter matches no request field, instead of ignoring it. Per-service override: `reject-unknown-query-parameters`. See [http-annotations.md](../guides/http-annotations.md#unknown-query-parameters) |
 | `shiguchi.rest.request-validation.ignored-query-parameters` | `[]` | Query parameters never reported as unknown (`access_token`, a cache buster, ...). The gateway's own `pageSize`, `pageToken`, `first`, `after`, `sort` and `fields` never need listing |
 | `shiguchi.rest.request-validation.reject-conflicting-values` | `false` | 400 `BINDING_CONFLICT` when a path variable or query parameter sets a field to a *different* value than the body (or each other); the same value twice is accepted. See [http-annotations.md](../guides/http-annotations.md#conflicting-values) |
-| `shiguchi.rest.request-validation.case-insensitive-enums` | `false` | Accept enum names in any case (`red` for `RED`) in query, path and JSON body |
+| `shiguchi.rest.request-validation.case-insensitive-enums` | `false` | Accept enum names in any case (`red` for `RED`) in query, path and JSON body. Otherwise, like any unknown enum name, `red` answers 400. A `GatewayAuthorizer` sees the name as written |
 | `shiguchi.rest.response-cache.enabled` / `provider` / `cache-manager` / `cache-name` | `false` / `SHIGUCHI` / — / `shiguchi-rest-responses` | Answer `GET`s of unary routes that have a cache policy (`services[].cache` rule or proto `cache_ttl_seconds`) from cache while fresh; keyed by method, path, query, format and, unless `PUBLIC`, the caller's forwarded identity; looked up after authorization. `provider: SPRING` keeps entries in a cache (`cache-name`) of the Spring `CacheManager` (`cache-manager`, a bean name; default the unique one), shared by every instance through epochs; `max-size` then does not apply and the endpoint's `DELETE`s answer `-1`. That cache needs an entry TTL (per-path epoch keys expire only through it; a warning is logged at startup without one) and a store that does not evict on its own. See [caching.md](../guides/caching.md#the-response-cache) |
 | `shiguchi.rest.response-cache.max-size` / `max-entry-size` | `64MB` / `1MB` | Total body bytes kept (least recently used evicted first); a larger single body is served but not kept |
 | `shiguchi.rest.coalesce-requests` | `false` | Identical concurrent `GET`s of a unary route (same cache key, caller identity included) share one backend call. See [caching.md](../guides/caching.md#request-coalescing) |
@@ -182,7 +182,7 @@ spring:
 | `shiguchi.rate-limit.paths` / `exclude-paths` | `[]` | Ant patterns; empty `paths` = every gateway route and the GraphQL endpoint, actuator never |
 | `shiguchi.rate-limit.redis.key-prefix` / `fail-open` | `shiguchi:rate-limit:` / `true` | Redis key prefix; allow or refuse when Redis is unreachable |
 | `shiguchi.rate-limit.rules-on-backend-error` | `ALLOW` | What a rule does when its limiter errors: `ALLOW` (fail open, logged) or `DENY` (429, `Retry-After: 1`) |
-| `shiguchi.rate-limit.rules[].id` | `rule-<index>` | Unique id of a rule-based limit (a `GatewayPolicy`, independent of `enabled`); namespaces its buckets |
+| `shiguchi.rate-limit.rules[].id` | `rule-<index>` | Unique id of a rule-based limit (a `GatewayPolicy`, independent of `enabled`; also applies to [nested GraphQL loads](../guides/security.md#nested-graphql-loads)); namespaces its buckets |
 | `shiguchi.rate-limit.rules[].match` / `tag` | none | Method glob on `<Service>/<Method>` and/or exact route tag; at least one. All matching rules apply, the strictest denies |
 | `shiguchi.rate-limit.rules[].key` | `principal` | `principal` (IP when anonymous), `ip` or `claim:<name>` |
 | `shiguchi.rate-limit.rules[].replenish-rate` / `burst-capacity` / `cost` | global values / `1` | Per-rule tokens per second, bucket size, tokens one call takes; see [rate-limiting.md](../guides/rate-limiting.md#rules-per-method-tag-principal-or-claim) |
@@ -290,7 +290,7 @@ spring:
 | `shiguchi.json.timestamp.accept-epoch-millis` | `false` | Also read a JSON number of epoch milliseconds as a `Timestamp` on input |
 | `shiguchi.json.print.preserve-proto-field-names` / `enums-as-ints` / `omit-default-values` / `number-format` | `false` / `false` / `false` / `java` | REST response layout: proto field names instead of lowerCamelCase, enum numbers instead of names, omit default-valued fields, and `ecmascript` for doubles and floats printed as `JSON.stringify` does (`1`, not `1.0`). Per-service override: `services[].json-print.*`. [json-types.md](../guides/json-types.md#response-layout-print-options) |
 | `shiguchi.json.print.pretty-print` | `false` | Indent whole-body JSON responses (unary, `response_body`, merged pages; not NDJSON/SSE). Keeps the fast serializer tiers. Per-service override: `services[].json-print.pretty-print` |
-| `shiguchi.json.strict-input` | `false` | Refuse a request value that does not fit its field (`"abc"` or `1.5` for an `int32`, a number for a `string`) with HTTP 400 naming field, type and value, instead of coercing it to the field's default. Off for compatibility. [json-types.md](../guides/json-types.md#strict-input) |
+| `shiguchi.json.strict-input` | `false` | Refuse a request value that does not fit its field (a `null` in an array) with HTTP 400 naming field, type and value, instead of ignoring it. Off for compatibility. Scalars that would reach the backend changed (`"abc"`, `1.5` or `1.0` for an `int32`, a number for a `string`) are refused whatever this says. An unknown enum name is refused whatever this says ([enum values](../guides/json-types.md#enum-values)). [json-types.md](../guides/json-types.md#numbers-are-always-checked) |
 | `shiguchi.json.int64-as` | `STRING` | 64-bit integers as `STRING` (`"42"`, proto3) or `NUMBER` (`42`). A number above 2^53 loses precision in JavaScript; input accepts both. [json-types.md](../guides/json-types.md#64-bit-integers) |
 | `shiguchi.validation.gateway-enabled` | `false` | protovalidate constraints checked at the gateway (HTTP 400 / `INVALID_ARGUMENT` on violation). Guide: [validation.md](../guides/validation.md) |
 | `shiguchi.validation.server-enabled` | `false` | Validation interceptor for an embedded gRPC server |
@@ -550,8 +550,13 @@ inputs, which is what the SPI hands you.
 
 `AuthorizationRequest` carries the matched `route`, the `authentication`, the request
 `arguments` (REST: path variables merged with query parameters, path variables winning on
-collision; GraphQL: the resolved field arguments) and, on REST only, the raw `body`. An argument
+collision; GraphQL: the resolved field arguments) and, on REST only, the `body`. An argument
 sent as `null` is left out of `arguments`, the same as one the client did not send.
+
+`body` is the JSON as sent, or for a codec request (Avro) the decoded request as JSON. It is
+`null` for a raw `google.api.HttpBody` request, a client-streaming request and a passthrough
+route, and a query parameter or path variable overrides the same field of the body
+([security.md](../guides/security.md#what-the-authorizer-sees-of-a-rest-request)).
 
 The route also carries any `authz` rules declared on the proto annotation (see
 [graphql-annotations.md](../guides/graphql-annotations.md#authz--object-level-authorization)), which is the

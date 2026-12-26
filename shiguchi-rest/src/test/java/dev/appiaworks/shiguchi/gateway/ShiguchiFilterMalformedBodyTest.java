@@ -317,6 +317,10 @@ class ShiguchiFilterMalformedBodyTest {
                 "scalar for map! /direct! {\"tags\":\"x\"}",
                 "object for enum! /direct! {\"color\":{}}",
                 "array for enum! /direct! {\"color\":[1]}",
+                "unknown enum name, server stream! /watch! {\"color\":\"PURPLE\"}",
+                "unknown enum name, merge! /merged! {\"color\":\"PURPLE\",\"sortFields\":[{\"field\":\"count\"}]}",
+                "unknown enum name, upload line! /upload! {\"color\":\"PURPLE\"}",
+                "unknown enum name, codec path (response_body)! /response-body! {\"color\":\"PURPLE\"}",
                 "scalar for message, server stream! /watch! {\"child\":\"x\"}",
                 "scalar for message, merge! /merged! {\"child\":\"x\",\"sortFields\":[{\"field\":\"count\"}]}"
             })
@@ -371,15 +375,15 @@ class ShiguchiFilterMalformedBodyTest {
     }
 
     @Test
-    @DisplayName("GIVEN an unknown enum name WHEN posted SHOULD answer 200: unknown names are ignored, as documented")
-    void GIVEN_unknownEnumName_WHEN_posted_SHOULD_beIgnored() {
+    @DisplayName("GIVEN an unknown enum name WHEN posted SHOULD answer 400 INVALID_ARGUMENT")
+    void GIVEN_unknownEnumName_WHEN_posted_SHOULD_refuse() {
         client.post()
                 .uri("/direct")
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue("{\"color\":\"PURPLE\",\"note\":\"a\"}")
                 .exchange()
                 .expectStatus()
-                .isOk();
+                .isBadRequest();
     }
 
     @Test

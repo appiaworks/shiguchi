@@ -230,4 +230,31 @@ class AuthzRuleResolverTest {
         assertThat(resolved.checks()).isEmpty();
         assertThat(resolved.unresolved()).containsExactly(rule);
     }
+
+    @Test
+    @DisplayName("GIVEN a list of ids WHEN resolved SHOULD check every one of them")
+    void given_listArgument_when_resolved_should_checkEveryElement() {
+        var rule = new AuthzRuleDefinition("doc", "viewer", "doc_ids");
+        var request = AuthorizationRequest.of(
+                routeWithAuthzRules(List.of(rule)), unauthenticated(), Map.of("doc_ids", List.of("a", "b")));
+
+        assertThat(AuthzRuleResolver.resolve(request).checks())
+                .extracting(AuthzRuleResolver.ResolvedCheck::objectRef)
+                .containsExactly("doc:a", "doc:b");
+    }
+
+    @Test
+    @DisplayName("GIVEN a list with a blank or no id WHEN resolved SHOULD leave the rule unresolved")
+    void given_listWithBlank_when_resolved_should_beUnresolved() {
+        var rule = new AuthzRuleDefinition("doc", "viewer", "doc_ids");
+        for (List<String> ids : List.of(List.of("a", ""), List.<String>of())) {
+            var request = AuthorizationRequest.of(
+                    routeWithAuthzRules(List.of(rule)), unauthenticated(), Map.of("doc_ids", ids));
+
+            var resolved = AuthzRuleResolver.resolve(request);
+
+            assertThat(resolved.checks()).isEmpty();
+            assertThat(resolved.unresolved()).containsExactly(rule);
+        }
+    }
 }

@@ -100,7 +100,8 @@ them the way its YAML does.
 - **Malformed values throw `ProtoJsonException`** (an `IllegalArgumentException`): text that is
   not a JSON object, a Timestamp of `"yesterday"`, `"abc"` or `1.5` for an `int32`, a number for
   a `string`. Nothing is coerced: `ProtoJson` reads under the gateway's
-  [strict input](../guides/json-types.md#strict-input) rules. The message names the type, the value, the
+  [strict input](../guides/json-types.md#strict-input) rules (but, unlike the gateway, it keeps
+  proto3 JSON's other spellings of a whole number, such as `1e2`). The message names the type, the value, the
   field and what was expected; `typeName()` and `value()` give the first two on their own.
 - **Field order is not fixed.** A generated message and the bytes methods print fields in the
   order they have on the wire, with defaults last; a `DynamicMessage` prints them in the order

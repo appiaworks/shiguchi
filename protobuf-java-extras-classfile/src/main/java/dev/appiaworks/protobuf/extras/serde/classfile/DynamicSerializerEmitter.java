@@ -411,6 +411,18 @@ final class DynamicSerializerEmitter {
 
     /** One field's read, coercing what it can: the parser is on the value token. */
     private void lenientRead(CodeBuilder c, FieldDescriptor fd, int p, int b) {
+        // Lenient drops a wrongly shaped value, but not for numbers: what was sent is what is read.
+        if (isNumericContainer(fd)) {
+            Label shaped = c.newLabel();
+            currentToken(c, p);
+            token(c, fd.isMapField() ? "START_OBJECT" : "START_ARRAY");
+            c.if_acmpeq(shaped);
+            field(c, fd);
+            c.aload(p);
+            readTree(c);
+            c.invokestatic(CD_STRICT, "requireContainer", MethodTypeDesc.of(CD_void, CD_FD, CD_Object));
+            c.labelBinding(shaped);
+        }
         if (fd.isMapField()) {
             ifToken(c, p, "START_OBJECT", cc -> {
                 field(cc, fd);
@@ -616,7 +628,7 @@ final class DynamicSerializerEmitter {
     }
 
     /** Reads the current scalar token as the boxed value the builder takes. */
-    private static void lenientScalarValue(CodeBuilder c, FieldDescriptor fd, int p) {
+    private void lenientScalarValue(CodeBuilder c, FieldDescriptor fd, int p) {
         switch (fd.getType()) {
             case STRING -> c.aload(p).invokevirtual(CD_PARSER, "getString", MethodTypeDesc.of(CD_String));
             case BYTES ->
@@ -625,31 +637,11 @@ final class DynamicSerializerEmitter {
                         .invokevirtual(CD_PARSER, "getString", MethodTypeDesc.of(CD_String))
                         .invokevirtual(CD_DECODER, "decode", MethodTypeDesc.of(CD_BYTES, CD_String))
                         .invokestatic(CD_BYTESTRING, "copyFrom", MethodTypeDesc.of(CD_BYTESTRING, CD_BYTES));
-            case INT32, SINT32, SFIXED32 ->
-                c.aload(p)
-                        .invokevirtual(CD_PARSER, "getValueAsInt", MethodTypeDesc.of(CD_int))
-                        .invokestatic(CD_INTEGER, "valueOf", MethodTypeDesc.of(CD_INTEGER, CD_int));
-            case UINT32, FIXED32 ->
-                c.aload(p)
-                        .invokevirtual(CD_PARSER, "getValueAsLong", MethodTypeDesc.of(CD_long))
-                        .l2i()
-                        .invokestatic(CD_INTEGER, "valueOf", MethodTypeDesc.of(CD_INTEGER, CD_int));
-            case INT64, SINT64, SFIXED64 ->
-                c.aload(p)
-                        .invokevirtual(CD_PARSER, "getValueAsLong", MethodTypeDesc.of(CD_long))
-                        .invokestatic(CD_LONG, "valueOf", MethodTypeDesc.of(CD_LONG, CD_long));
-            case UINT64, FIXED64 -> {
-                currentToken(c, p);
-                token(c, "VALUE_STRING");
-                c.ifThenElse(
-                        Opcode.IF_ACMPEQ,
-                        then -> then.aload(p)
-                                .invokevirtual(CD_PARSER, "getString", MethodTypeDesc.of(CD_String))
-                                .invokestatic(CD_LONG, "parseUnsignedLong", MethodTypeDesc.of(CD_long, CD_String)),
-                        otherwise -> otherwise
-                                .aload(p)
-                                .invokevirtual(CD_PARSER, "getValueAsLong", MethodTypeDesc.of(CD_long)));
-                c.invokestatic(CD_LONG, "valueOf", MethodTypeDesc.of(CD_LONG, CD_long));
+            // An integer is refused when it does not fit, as under strict input.
+            case INT32, SINT32, SFIXED32, UINT32, FIXED32, INT64, SINT64, SFIXED64, UINT64, FIXED64 -> {
+                c.aload(p);
+                field(c, fd);
+                c.invokestatic(CD_STRICT, "read", MethodTypeDesc.of(CD_Object, CD_PARSER, CD_FD));
             }
             case FLOAT ->
                 c.aload(p)
@@ -987,16 +979,27 @@ final class DynamicSerializerEmitter {
         }
         for (FieldDescriptor fd : fields) {
             int v = c.allocateLocal(TypeKind.REFERENCE);
-            c.aload(map)
-                    .loadConstant(fd.getJsonName())
-                    .invokeinterface(CD_MAP, "get", MethodTypeDesc.of(CD_Object, CD_Object))
-                    .astore(v);
+            // map.get(jsonName), or map.getOrDefault(jsonName, map.get(protoName)) where they differ
+            c.aload(map).loadConstant(fd.getJsonName());
+            if (fd.getJsonName().equals(fd.getName())) {
+                c.invokeinterface(CD_MAP, "get", MethodTypeDesc.of(CD_Object, CD_Object));
+            } else {
+                c.aload(map)
+                        .loadConstant(fd.getName())
+                        .invokeinterface(CD_MAP, "get", MethodTypeDesc.of(CD_Object, CD_Object))
+                        .invokeinterface(CD_MAP, "getOrDefault", MethodTypeDesc.of(CD_Object, CD_Object, CD_Object));
+            }
+            c.astore(v);
             fromMapField(c, fd, v, b);
         }
         c.aload(b).invokevirtual(CD_DMB, "build", MethodTypeDesc.of(CD_DM)).areturn();
     }
 
     private void fromMapField(CodeBuilder c, FieldDescriptor fd, int v, int b) {
+        if (isNumericContainer(fd)) {
+            field(c, fd);
+            c.aload(v).invokestatic(CD_STRICT, "requireContainer", MethodTypeDesc.of(CD_void, CD_FD, CD_Object));
+        }
         if (fd.isMapField()) {
             c.aload(v).instanceOf(CD_MAP).ifThen(Opcode.IFNE, then -> {
                 field(then, fd);
@@ -1063,10 +1066,13 @@ final class DynamicSerializerEmitter {
                     setField(then);
                 });
             case BOOL -> coercedSet(c, fd, v, b, "coerceBool", CD_BOOLEAN, false);
-            case INT32, SINT32, SFIXED32 -> coercedSet(c, fd, v, b, "coerceInt", CD_int, true);
-            case UINT32, FIXED32 -> coercedSet(c, fd, v, b, "coerceUInt", CD_INTEGER, false);
-            case INT64, SINT64, SFIXED64 -> coercedSet(c, fd, v, b, "coerceLong", CD_long, true);
-            case UINT64, FIXED64 -> coercedSet(c, fd, v, b, "coerceULong", CD_LONG, false);
+            case INT32, SINT32, SFIXED32, UINT32, FIXED32, INT64, SINT64, SFIXED64, UINT64, FIXED64 ->
+                c.aload(v).ifThen(Opcode.IFNONNULL, then -> {
+                    then.aload(b);
+                    field(then, fd);
+                    checkedInteger(then, fd, v);
+                    setField(then);
+                });
             case FLOAT -> coercedSet(c, fd, v, b, "coerceFloat", CD_FLOAT, false);
             case DOUBLE -> coercedSet(c, fd, v, b, "coerceDouble", CD_DOUBLE, false);
             case ENUM ->
@@ -1155,18 +1161,8 @@ final class DynamicSerializerEmitter {
                         then -> bytesFromString(then, cc -> cc.aload(elem).checkcast(CD_String)),
                         otherwise -> otherwise.aconst_null());
             }
-            case INT32, SINT32, SFIXED32 -> {
-                c.aload(elem).invokestatic(CD_CONVERTER, "coerceInt", MethodTypeDesc.of(CD_int, CD_Object));
-                box(c, CD_int);
-            }
-            case UINT32, FIXED32 ->
-                c.aload(elem).invokestatic(CD_CONVERTER, "coerceUInt", MethodTypeDesc.of(CD_INTEGER, CD_Object));
-            case INT64, SINT64, SFIXED64 -> {
-                c.aload(elem).invokestatic(CD_CONVERTER, "coerceLong", MethodTypeDesc.of(CD_long, CD_Object));
-                box(c, CD_long);
-            }
-            case UINT64, FIXED64 ->
-                c.aload(elem).invokestatic(CD_CONVERTER, "coerceULong", MethodTypeDesc.of(CD_LONG, CD_Object));
+            case INT32, SINT32, SFIXED32, UINT32, FIXED32, INT64, SINT64, SFIXED64, UINT64, FIXED64 ->
+                checkedInteger(c, fd, elem);
             case FLOAT ->
                 c.aload(elem).invokestatic(CD_CONVERTER, "coerceFloat", MethodTypeDesc.of(CD_FLOAT, CD_Object));
             case DOUBLE ->
@@ -1175,6 +1171,20 @@ final class DynamicSerializerEmitter {
                 c.aload(elem).invokestatic(CD_CONVERTER, "coerceBool", MethodTypeDesc.of(CD_BOOLEAN, CD_Object));
             default -> c.aconst_null();
         }
+    }
+
+    /** {@code StrictScalars.convertedValue(f, value)}: the boxed integer, or a refusal. */
+    private void checkedInteger(CodeBuilder c, FieldDescriptor fd, int value) {
+        field(c, fd);
+        c.aload(value).invokestatic(CD_STRICT, "convertedValue", MethodTypeDesc.of(CD_Object, CD_FD, CD_Object));
+    }
+
+    private static boolean isNumericContainer(FieldDescriptor fd) {
+        if (fd.isMapField()) {
+            return StrictScalars.isNumeric(fd.getMessageType().findFieldByNumber(1))
+                    || StrictScalars.isNumeric(fd.getMessageType().findFieldByNumber(2));
+        }
+        return fd.isRepeated() && StrictScalars.isNumeric(fd);
     }
 
     /** {@code n != null ? n.fromMap(map, newBuilder(type)) : ProtoMapConverter.dynamicFromMap(map, type)}; {@code map} pushes the Map. */

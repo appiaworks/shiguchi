@@ -183,7 +183,7 @@ operation in the OpenAPI document — see [configuration.md](../reference/config
 Scopes are a property of the caller alone; they cannot say "may this caller read **order 42**".
 For that the annotation carries `authz` rules naming the request field that holds the object id,
 and your own `GatewayAuthorizer` bean asks a policy engine. `AuthorizationRequest` hands it the
-matched route, the `Authentication`, the request arguments and, on REST, the raw body. The
+matched route, the `Authentication`, the request arguments and, on REST, the body. The
 contract, the non-blocking rule, and a composed example are in
 [configuration.md](../reference/configuration.md#per-object-authorization); the annotation is in
 [graphql-annotations.md](graphql-annotations.md#authz--object-level-authorization);
@@ -191,25 +191,64 @@ contract, the non-blocking rule, and a composed example are in
 [`sample-opa-authz`](../../samples/sample-opa-authz) are the two shapes a policy engine usually
 takes.
 
+#### What the authorizer sees of a REST request
+
+- `arguments` holds the path variables and query parameters. A query parameter or path variable
+  overrides the same field of the body before the request is sent, so a rule about a field must
+  look in `arguments` first and in `body` only when the field is not there. A parameter without a
+  value (`?id`) binds nothing, and the body's value stays.
+- `body` is the request as sent for JSON, and the decoded request as JSON (bytes in base64) for a
+  body a `RestBodyCodec` reads, such as Avro.
+- `body` is `null` for a raw `google.api.HttpBody` request and for a client-streaming request
+  (NDJSON or upload), which are not collected before the check, and on passthrough
+  (`REST_DOWNSTREAM`) routes. An authorizer that needs a value from it should deny when it is
+  missing.
+- Read field names under both spellings (`user_id` and `userId`): the body may use either, never
+  both. A body that could be read two ways is answered `400` and never reaches the backend: a
+  repeated key, both spellings of one field, two members of one `oneof`, or content after the
+  JSON value. Two members of a `oneof` are refused wherever they come from, one of them in the
+  query or the path included. The check runs when the request is decoded, which may be after the authorizer, so
+  an authorizer can be shown a body that is then refused.
+- An enum name the type does not declare (`"scope": "all"` for `ALL`, `?scope=NOPE`, `?scope=1`)
+  answers `400` and never reaches the backend. An authorizer may still be shown it first. It can
+  still see a declared value written another way, so a rule about an enum should allow the values
+  it knows and deny any other, rather than deny one value:
+  - a JSON body may give the number (`"scope": 0`), which `body` shows as sent and the backend
+    reads as the value with that number;
+  - with `case-insensitive-enums`, `body` and `arguments` show the name as written (`all`) and the
+    backend receives the declared one (`ALL`);
+  - an enum may declare two names for one number (`allow_alias`), and a `REST_DOWNSTREAM` value
+    can be named as the backend spells it or as the gateway publishes it;
+  - an omitted field reaches the backend as the default value.
+
 Methods can also carry `tags` (`(shiguchi.method).tags`, or `operation-tags` for `REST_DOWNSTREAM`): free-form labels such as `pii`. They are facts on the route (`RouteDefinition.getTags()`, listed in the routes report) and do nothing unless your `GatewayAuthorizer` or another hook reads them.
 
 ### Nested GraphQL loads
 
 A GraphQL relationship (or a federation `_entities` representation) does not call the target's route: a
 DataLoader loads the child from the backend. The gateway authorizes that load for the caller of the request
-against the route that serves the loader, so scopes and `authz` rules cannot be bypassed by reaching a type
-through another field.
+against the route that serves the loader, so scopes, `authz` rules, your `GatewayAuthorizer` and every
+`GatewayPolicy` cannot be bypassed by reaching a type through another field.
 
 - A gRPC loader is checked against the route it comes from; a REST loader against the GET route of its
-  service whose path matches the loader's endpoint (`{x}` segments match anything). A bean loader
-  (`BatchLoaderDefinition`), or a REST endpoint no route describes, has no route and is not checked.
-- A route with no `auth_scopes` and no `authz` rules is not checked.
-- Without rules the check runs once per batch, with the keys as the `keys` argument. With rules it runs per
-  key, and the key is offered as the rule's `id_field` under `id`, `key`, the route's loader ids field and each
-  path variable of the route's HTTP path; a rule whose field is none of these cannot be resolved, which denies.
+  service whose path matches the loader's endpoint (`{x}` segments match anything; a route with no
+  `auth_scopes` or rules is used only when its variables are in the same places as the endpoint's, unless
+  no route lines up). A loader with no route, a bean loader (`BatchLoaderDefinition`) or a REST endpoint
+  no route describes, is not checked.
+- A route with no `auth_scopes` and no `authz` rules is checked only when you have a custom
+  `GatewayAuthorizer` or a `GatewayPolicy` bean. With the default authorizer and no policy it costs nothing.
+- The authorizer sees the request as the backend gets it. A loader that sends the ids as one list (every
+  gRPC loader, a REST loader with `batch-endpoint: true`) is checked once per batch: the list is the gRPC
+  route's loader ids field, under its proto and JSON names, or the REST loader's `ids-param`, and also
+  `keys`. Any denial then fails the whole batch. A single id argument such as `id` is not set.
+- A REST loader with `batch-endpoint: false`, and any loader whose route has `authz` rules, is checked once
+  per key. The key is offered as `id`, `key`, the loader ids field (or `ids-param`) and each path variable
+  of the route's HTTP path; a rule whose field is none of these cannot be resolved, which denies.
+- Policies run here too, throttling ones such as `shiguchi.rate-limit.rules[]` included: a nested load
+  takes tokens once per batch check, or once per key when it is checked per key.
 - It runs before the cross-request cache, so a cached entity is never served to a caller who may not read it.
-- A denial fails only its keys: an error on that field with a null value, while the other keys of the batch
-  load. `data-loader.on-error: NULL` turns the error into a log line.
+- A denial fails only the keys it covers: an error on that field with a null value, while other loads go
+  on. `data-loader.on-error: NULL` turns the error into a log line.
 - A load with no caller (an enrichment run by a Kafka or lambda host through `GraphQlEnricher`) runs as the
   host and is not checked.
 

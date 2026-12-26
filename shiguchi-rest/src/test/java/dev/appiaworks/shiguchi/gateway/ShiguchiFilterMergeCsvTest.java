@@ -49,6 +49,7 @@ class ShiguchiFilterMergeCsvTest {
     private final MergeDispatcher mergeDispatcher = mock(MergeDispatcher.class);
     private ShiguchiFilter withCsv;
     private ShiguchiFilter withoutCodecs;
+    private GrpcRequestBuilder requestBuilder;
 
     @org.junit.jupiter.api.BeforeEach
     void setUp() throws Exception {
@@ -109,6 +110,19 @@ class ShiguchiFilterMergeCsvTest {
     }
 
     @Test
+    @DisplayName("GIVEN a two-source merge WHEN requested SHOULD bind the parameters to the second source too")
+    void given_twoSourceMerge_when_requested_should_bindSecondSource() {
+        var exchange =
+                MockServerWebExchange.from(MockServerHttpRequest.get("/rows").build());
+
+        withoutCodecs
+                .filter(exchange, ex -> Mono.error(new AssertionError("not a passthrough")))
+                .block();
+
+        verify(requestBuilder).bindSources(any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("GIVEN ?fields=name WHEN merge CSV requested SHOULD narrow the columns to that field")
     void given_fieldsMask_when_mergeCsvRequested_should_narrowColumns() {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/rows?fields=name")
@@ -139,12 +153,62 @@ class ShiguchiFilterMergeCsvTest {
         verify(mergeDispatcher, never()).toMaps(any(), any(), any());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"application/json", "text/csv"})
+    @DisplayName("GIVEN a body ambiguous only for the second merge source WHEN posted SHOULD answer 400")
+    void given_bodyAmbiguousForSecondSource_when_merged_should_answer400(String accept) throws Exception {
+        Descriptors.Descriptor row = rowDescriptor();
+        var service = row.getFile().findServiceByName("Svc");
+        ServiceDefinition svcDef = new ServiceDefinition();
+        svcDef.setName("rows");
+        svcDef.setBaseUrl("http://rows:8080");
+        ServiceEndpointContext ctx = new ServiceEndpointContext(svcDef, null);
+        ctx.setMethodByKey(
+                Map.of("t.Svc/List", service.findMethodByName("List"), "t.Svc/Find", service.findMethodByName("Find")));
+        for (String method : List.of("List", "Find")) {
+            ctx.addRoute(RouteDefinition.builder("t.Svc", method, MethodDescriptor.MethodType.UNARY, "")
+                    .build());
+        }
+        ctx.addRoute(RouteDefinition.builder("t.Merged", "Search", MethodDescriptor.MethodType.UNARY, "")
+                .httpBinding("POST", "/search")
+                .mergeSpec(new MergeSpec(
+                        List.of(new MergeSource("", "t.Svc", "List", true), new MergeSource("", "t.Svc", "Find", true)),
+                        "",
+                        null,
+                        null,
+                        0))
+                .build());
+        GrpcRouteRegistry registry = new GrpcRouteRegistry();
+        registry.registerContext(ctx);
+        ShiguchiFilter filter = filter(registry, List.of(new CsvRestBodyCodec(true)), new GrpcRequestBuilder());
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/search")
+                .header("Content-Type", "application/json")
+                .header("Accept", accept)
+                .body("{\"user_id\":\"a\",\"userId\":\"b\"}"));
+
+        filter.filter(exchange, ex -> Mono.error(new AssertionError("not a passthrough")))
+                .block();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        verify(mergeDispatcher, never()).dispatch(any(), any(), any());
+    }
+
     private static List<String> lines(MockServerWebExchange exchange) {
         String body = exchange.getResponse().getBodyAsString().block();
         return List.of(body.trim().split("\\r?\\n"));
     }
 
     private ShiguchiFilter filter(GrpcRouteRegistry registry, List<RestBodyCodec> codecs) {
+        requestBuilder = mock(GrpcRequestBuilder.class);
+        try {
+            when(requestBuilder.buildRequestMap(any(), any(), any(), any())).thenReturn(Map.of());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return filter(registry, codecs, requestBuilder);
+    }
+
+    private ShiguchiFilter filter(GrpcRouteRegistry registry, List<RestBodyCodec> codecs, GrpcRequestBuilder builder) {
         GatewayProperties props = new GatewayProperties();
         RestConfig rest = new RestConfig();
         PaginationConfig pagination = new PaginationConfig();
@@ -157,12 +221,6 @@ class ShiguchiFilterMergeCsvTest {
         when(authEnforcer.enforce(any(), any(), any(), any(), any())).thenReturn(Mono.empty());
         GrpcMetadataPopulator metadataPopulator = mock(GrpcMetadataPopulator.class);
         when(metadataPopulator.build(any(), any())).thenReturn(Mono.just(new io.grpc.Metadata()));
-        GrpcRequestBuilder requestBuilder = mock(GrpcRequestBuilder.class);
-        try {
-            when(requestBuilder.buildRequestMap(any(), any(), any(), any())).thenReturn(Map.of());
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
         GatewayErrorRenderer errorRenderer = mock(GatewayErrorRenderer.class);
         when(errorRenderer.render(any(), any(), any())).thenReturn("err".getBytes());
         when(errorRenderer.render(any(), any(), any(GatewayErrorDetails.class), any()))
@@ -175,11 +233,11 @@ class ShiguchiFilterMergeCsvTest {
                 mock(ReactiveGrpcDispatcher.class),
                 metadataPopulator,
                 authEnforcer,
-                mock(GrpcStatusMapper.class),
+                (GrpcStatusMapper) new dev.appiaworks.shiguchi.rest.DefaultGrpcStatusMapper(),
                 mock(GrpcResponsePaginationExtractor.class),
                 errorRenderer,
                 mergeDispatcher,
-                requestBuilder,
+                builder,
                 mock(SerdeSelector.class),
                 props,
                 codecs);
@@ -203,11 +261,22 @@ class ShiguchiFilterMergeCsvTest {
                                 .setNumber(2)
                                 .setType(FieldDescriptorProto.Type.TYPE_STRING)
                                 .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)))
+                .addMessageType(DescriptorProto.newBuilder()
+                        .setName("Query")
+                        .addField(FieldDescriptorProto.newBuilder()
+                                .setName("user_id")
+                                .setNumber(1)
+                                .setType(FieldDescriptorProto.Type.TYPE_STRING)
+                                .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)))
                 .addService(ServiceDescriptorProto.newBuilder()
                         .setName("Svc")
                         .addMethod(MethodDescriptorProto.newBuilder()
                                 .setName("List")
                                 .setInputType(".t.Row")
+                                .setOutputType(".t.Row"))
+                        .addMethod(MethodDescriptorProto.newBuilder()
+                                .setName("Find")
+                                .setInputType(".t.Query")
                                 .setOutputType(".t.Row")))
                 .build();
         return Descriptors.FileDescriptor.buildFrom(file, new Descriptors.FileDescriptor[0])

@@ -108,7 +108,12 @@ public class GatewayDataFetcherRegistrar {
             codeRegistryBuilder.dataFetcher(
                     FieldCoordinates.coordinates(rel.parentType(), rel.fieldName()),
                     new GrpcRelationshipDataFetcher(
-                            rel.idJsonName(), rel.loaderName(), onError, rel.many(), rel.idList()));
+                            rel.idJsonName(),
+                            rel.loaderName(),
+                            onError,
+                            rel.many(),
+                            rel.idList(),
+                            schemaBuilder.relationshipIdType(rel)));
             relCount++;
             log.debug(
                     "Registered relationship resolver: {}.{} -> DataLoader[{}]",

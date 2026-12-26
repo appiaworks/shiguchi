@@ -47,6 +47,10 @@ class ResourceEtagsTest {
         return FileDescriptor.buildFrom(file, new FileDescriptor[0]).findMessageTypeByName("Message");
     }
 
+    private static ResourceEtags.EtagField topLevelEtag() throws Exception {
+        return ResourceEtags.requestField(messageWithField("etag", "string"), null);
+    }
+
     @Test
     @DisplayName("GIVEN a message with a singular string field named etag WHEN hasEtag called SHOULD return true")
     void given_messageWithEtagField_when_hasEtag_should_returnTrue() throws Exception {
@@ -118,7 +122,36 @@ class ResourceEtagsTest {
 
         var result = ResourceEtags.requestField(descriptor, "*");
 
-        assertThat(result).isEqualTo("etag");
+        assertThat(result.body()).isNull();
+        assertThat(result.etag().getName()).isEqualTo("etag");
+    }
+
+    @Test
+    @DisplayName("GIVEN a multi-word body field with an etag WHEN requestField called SHOULD use its JSON name")
+    void given_multiWordBodyField_when_requestField_should_useJsonName() throws Exception {
+        var file = DescriptorProtos.FileDescriptorProto.newBuilder()
+                .setName("test.proto")
+                .setPackage("test")
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder()
+                        .setName("ChatMessage")
+                        .addField(DescriptorProtos.FieldDescriptorProto.newBuilder()
+                                .setName("etag")
+                                .setNumber(1)
+                                .setType(DescriptorProtos.FieldDescriptorProto.Type.TYPE_STRING)))
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder()
+                        .setName("Request")
+                        .addField(DescriptorProtos.FieldDescriptorProto.newBuilder()
+                                .setName("chat_message")
+                                .setNumber(1)
+                                .setType(DescriptorProtos.FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                .setTypeName(".test.ChatMessage")))
+                .build();
+        var request = FileDescriptor.buildFrom(file, new FileDescriptor[0]).findMessageTypeByName("Request");
+
+        var result = ResourceEtags.requestField(request, "chat_message");
+
+        assertThat(result.body().getJsonName()).isEqualTo("chatMessage");
+        assertThat(result.etag().getName()).isEqualTo("etag");
     }
 
     @Test
@@ -180,20 +213,36 @@ class ResourceEtagsTest {
 
     @Test
     @DisplayName("GIVEN applyIfMatch with absent etag field WHEN called SHOULD fill it")
-    void given_absentEtagField_when_applyIfMatch_should_fillIt() {
+    void given_absentEtagField_when_applyIfMatch_should_fillIt() throws Exception {
         var request = new java.util.HashMap<String, Object>();
 
-        ResourceEtags.applyIfMatch(request, "etag", "tag123");
+        ResourceEtags.applyIfMatch(request, topLevelEtag(), "tag123");
 
         assertThat(request.get("etag")).isEqualTo("tag123");
     }
 
     @Test
     @DisplayName("GIVEN applyIfMatch with nested body WHEN called SHOULD create the map if missing")
-    void given_nestedBodyMissing_when_applyIfMatch_should_createMap() {
+    void given_nestedBodyMissing_when_applyIfMatch_should_createMap() throws Exception {
         var request = new java.util.HashMap<String, Object>();
 
-        ResourceEtags.applyIfMatch(request, "body.etag", "tag123");
+        var etag = topLevelEtag().etag();
+        var body = DescriptorProtos.FileDescriptorProto.newBuilder()
+                .setName("body.proto")
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder()
+                        .setName("Resource")
+                        .addField(etag.toProto()))
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder()
+                        .setName("Request")
+                        .addField(DescriptorProtos.FieldDescriptorProto.newBuilder()
+                                .setName("body")
+                                .setNumber(1)
+                                .setType(DescriptorProtos.FieldDescriptorProto.Type.TYPE_MESSAGE)
+                                .setTypeName(".Resource")))
+                .build();
+        var input = FileDescriptor.buildFrom(body, new FileDescriptor[0]).findMessageTypeByName("Request");
+
+        ResourceEtags.applyIfMatch(request, ResourceEtags.requestField(input, "body"), "tag123");
 
         assertThat(request.get("body")).isInstanceOf(java.util.Map.class);
         @SuppressWarnings("unchecked")
@@ -203,11 +252,12 @@ class ResourceEtagsTest {
 
     @Test
     @DisplayName("GIVEN applyIfMatch with conflicting etag WHEN called SHOULD throw INVALID_ARGUMENT")
-    void given_conflictingEtag_when_applyIfMatch_should_throw() {
+    void given_conflictingEtag_when_applyIfMatch_should_throw() throws Exception {
         var request = new java.util.HashMap<String, Object>();
         request.put("etag", "oldTag");
+        var field = topLevelEtag();
 
-        assertThatThrownBy(() -> ResourceEtags.applyIfMatch(request, "etag", "newTag"))
+        assertThatThrownBy(() -> ResourceEtags.applyIfMatch(request, field, "newTag"))
                 .isInstanceOf(io.grpc.StatusRuntimeException.class)
                 .satisfies(ex -> {
                     var status = ((io.grpc.StatusRuntimeException) ex).getStatus();

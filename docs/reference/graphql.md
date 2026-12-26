@@ -19,7 +19,7 @@ fields are listed in [proto-options.md](proto-options.md); config keys in
 | enum | `enum <SimpleName>` with the proto value names |
 | message | `type <SimpleName>` (output), `<SimpleName>Input` (input) |
 | `repeated T` | `[T!]` |
-| `oneof` | fields emitted flat, no union or special handling |
+| `oneof` | fields emitted flat, no union; arguments giving values to two members of one `oneof` are refused |
 | `map<K,V>` | no map-specific handling; appears as repeated `<Name>Entry` message |
 
 Types are named by simple name (package dropped), so two messages with the same simple name in
@@ -258,7 +258,7 @@ up to about one second. See [caching.md](../guides/caching.md#where-the-caches-l
 | Cached | queries whose every root field's method has `cache_ttl_seconds > 0`; TTL = minimum |
 | Not cached | unknown root field, root-level fragments (opaque), subscriptions, WebSocket, requests accepting `multipart/mixed`, responses with errors, responses whose approximate JSON size exceeds `max-entry-size`; multi-operation documents need `operationName` |
 | Key | SHA-256 of document, operationName, canonical variables, caller part, the values of the `vary-headers` |
-| Caller part | principal name (or `anonymous`) and a hash of its sorted granted authorities, when `vary-by-principal` is true, any root method has `auth_scopes` or authz rules, or a custom `GatewayAuthorizer` or a `GatewayPolicy` is active; else empty |
+| Caller part | principal name (or `anonymous`) and a hash of its sorted granted authorities, when `vary-by-principal` is true, any root method or batch loader route has `auth_scopes` or authz rules, or a custom `GatewayAuthorizer` or a `GatewayPolicy` is active; else empty |
 | Mutations | always run, then evict entries built from the services behind their root fields; opaque root evicts all |
 | Stale | within `stale-while-revalidate` past TTL the entry is served and one background refresh runs |
 | Concurrent misses | requests with the same key share one execution per instance; a response with errors or a failure is not shared, and the waiting requests run the query themselves; cancelled only when every caller has cancelled |

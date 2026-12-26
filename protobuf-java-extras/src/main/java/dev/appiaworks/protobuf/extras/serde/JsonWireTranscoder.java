@@ -9,9 +9,11 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.json.JsonFactory;
@@ -31,7 +33,8 @@ import tools.jackson.core.json.JsonFactory;
  * as strings) for a bool; a string for a string; base64 for bytes; a value name or number for an
  * enum; an object for a message or a map; an array for a repeated field. Anything else — a
  * coercion the lenient dialect would perform, a refusal the strict one would raise, a duplicate
- * key, a null where the dialects differ, an unpaired surrogate — makes {@code transcode} return
+ * key anywhere, a field under both its names, two members of a oneof, a null where the dialects
+ * differ, an unpaired surrogate — makes {@code transcode} return
  * -1 and write nothing the caller should keep; the caller then takes the {@code Map} path, which
  * applies the coercion or raises the error. Unknown keys are skipped, as that path ignores them.
  *
@@ -136,6 +139,9 @@ public final class JsonWireTranscoder {
         final Kind kind;
         final boolean repeated;
         final boolean packed;
+        /** One bit per real oneof of the message; 0 for a field outside them. */
+        final long oneofBit;
+
         Program nested; // MESSAGE, or MAP with message values
 
         // MAP only
@@ -150,6 +156,9 @@ public final class JsonWireTranscoder {
             this.kind = kind;
             this.repeated = fd.isRepeated() && !fd.isMapField();
             this.packed = this.repeated && fd.isPacked();
+            this.oneofBit = fd.getRealContainingOneof() == null
+                    ? 0L
+                    : 1L << fd.getRealContainingOneof().getIndex();
             if (kind == Kind.MAP) {
                 Descriptor entry = fd.getMessageType();
                 this.keyFd = entry.findFieldByNumber(1);
@@ -212,16 +221,24 @@ public final class JsonWireTranscoder {
     private static long writeObject(Program p, JsonParser parser, WireBuffer out, int depth, boolean ciEnums) {
         if (depth > MAX_DEPTH) throw Bail.INSTANCE;
         long seen = 0L;
+        long present = 0L; // as seen, explicit nulls included
+        long oneofs = 0L;
+        Set<String> unknown = null;
         JsonToken t;
         while ((t = parser.nextToken()) == JsonToken.PROPERTY_NAME) {
-            Entry e = p.byName.get(parser.currentName());
+            String name = parser.currentName();
+            Entry e = p.byName.get(name);
             JsonToken value = parser.nextToken();
             if (e == null) {
-                parser.skipChildren();
+                if (unknown == null) unknown = new HashSet<>();
+                if (!unknown.add(name)) throw Bail.INSTANCE;
+                skipUniqueKeys(parser, value, depth);
                 continue;
             }
             long bit = 1L << e.index;
-            if ((seen & bit) != 0) throw Bail.INSTANCE; // a second occurrence replaces on the Map path
+            // A field twice, under one name or both: the Map path refuses it.
+            if ((present & bit) != 0) throw Bail.INSTANCE;
+            present |= bit;
             if (value == JsonToken.VALUE_NULL) {
                 // Lenient: an explicit null leaves the field unset. Strict: refused, except on
                 // google.protobuf.Value — let that path decide.
@@ -229,6 +246,10 @@ public final class JsonWireTranscoder {
                 continue;
             }
             seen |= bit;
+            if (e.oneofBit != 0) {
+                if ((oneofs & e.oneofBit) != 0) throw Bail.INSTANCE; // the Map path refuses two members
+                oneofs |= e.oneofBit;
+            }
             if (e.kind == Kind.MAP) {
                 writeMap(e, parser, value, out, depth, ciEnums);
             } else if (e.repeated) {
@@ -271,10 +292,12 @@ public final class JsonWireTranscoder {
     private static void writeMap(
             Entry e, JsonParser parser, JsonToken value, WireBuffer out, int depth, boolean ciEnums) {
         if (value != JsonToken.START_OBJECT) throw Bail.INSTANCE;
+        Set<String> keys = new HashSet<>();
         JsonToken t;
         while ((t = parser.nextToken()) == JsonToken.PROPERTY_NAME) {
             String key = parser.currentName();
             JsonToken v = parser.nextToken();
+            if (!keys.add(key)) throw Bail.INSTANCE;
             if (v == JsonToken.VALUE_NULL) {
                 if (ProtoJsonMapping.strictInput()) throw Bail.INSTANCE;
                 continue;
@@ -290,8 +313,14 @@ public final class JsonWireTranscoder {
 
     /** The entry key as field 1, from its object-key text — the parse {@code mapKeyFromString} does. */
     private static void writeMapKey(FieldDescriptor keyFd, String key, WireBuffer out) {
+        FieldDescriptor.Type keyType = keyFd.getType();
+        if (keyType == FieldDescriptor.Type.BOOL) {
+            if (!"true".equals(key) && !"false".equals(key)) throw Bail.INSTANCE;
+        } else if (keyType != FieldDescriptor.Type.STRING && !ExactScalars.isInteger(keyType, key)) {
+            throw Bail.INSTANCE;
+        }
         try {
-            switch (keyFd.getType()) {
+            switch (keyType) {
                 case STRING -> {
                     out.writeTag(1, WireFormat.WIRETYPE_LENGTH_DELIMITED);
                     if (!out.writeString(key)) throw Bail.INSTANCE;
@@ -367,6 +396,9 @@ public final class JsonWireTranscoder {
             }
             case WKT -> {
                 Object tree = readTree(parser, value, depth);
+                // A mapped type given in its message form has field names of its own.
+                if (AmbiguousJson.find(tree, fd.getMessageType()) != null) throw Bail.INSTANCE;
+                if (ExactScalars.find(tree, fd.getMessageType()) != null) throw Bail.INSTANCE;
                 DynamicMessage wkt;
                 try {
                     wkt = ProtoWkt.fromJava(tree, fd.getMessageType());
@@ -403,8 +435,8 @@ public final class JsonWireTranscoder {
             case UINT64 -> out.writeVarint64(uint64(parser, t));
             case FIXED64 -> out.writeFixed64(uint64(parser, t));
             case BOOL -> out.writeBool(bool(parser, t));
-            case FLOAT -> out.writeFixed32(Float.floatToRawIntBits((float) floating(parser, t)));
-            case DOUBLE -> out.writeFixed64(Double.doubleToRawLongBits(floating(parser, t)));
+            case FLOAT -> out.writeFixed32(Float.floatToRawIntBits((float) floating(fd.getType(), parser, t)));
+            case DOUBLE -> out.writeFixed64(Double.doubleToRawLongBits(floating(fd.getType(), parser, t)));
             case STRING -> {
                 if (t != JsonToken.VALUE_STRING) throw Bail.INSTANCE;
                 if (!out.writeString(
@@ -434,7 +466,7 @@ public final class JsonWireTranscoder {
             if (parser.getNumberType() == JsonParser.NumberType.BIG_INTEGER) throw Bail.INSTANCE;
             return parser.getLongValue();
         }
-        if (t == JsonToken.VALUE_STRING) {
+        if (t == JsonToken.VALUE_STRING && ExactScalars.isPlainDecimal(parser.getString())) {
             try {
                 return Long.parseLong(parser.getString());
             } catch (NumberFormatException e) {
@@ -471,7 +503,7 @@ public final class JsonWireTranscoder {
             if (v < 0) throw Bail.INSTANCE;
             return v;
         }
-        if (t == JsonToken.VALUE_STRING) {
+        if (t == JsonToken.VALUE_STRING && ExactScalars.isPlainDecimal(parser.getString())) {
             try {
                 return Long.parseUnsignedLong(parser.getString());
             } catch (NumberFormatException e) {
@@ -492,9 +524,12 @@ public final class JsonWireTranscoder {
         throw Bail.INSTANCE;
     }
 
-    private static double floating(JsonParser parser, JsonToken t) {
+    private static double floating(FieldDescriptor.Type type, JsonParser parser, JsonToken t) {
         if (t == JsonToken.VALUE_NUMBER_FLOAT || t == JsonToken.VALUE_NUMBER_INT) {
-            return parser.getDoubleValue();
+            double number = parser.getDoubleValue();
+            // One the field cannot hold would reach the backend as infinity.
+            if (!ExactScalars.isFloating(type, number)) throw Bail.INSTANCE;
+            return number;
         }
         if (t == JsonToken.VALUE_STRING) {
             String s = parser.getString();
@@ -509,6 +544,7 @@ public final class JsonWireTranscoder {
                     return Double.NEGATIVE_INFINITY;
                 }
                 default -> {
+                    if (!ExactScalars.isFloating(type, s)) throw Bail.INSTANCE;
                     try {
                         return Double.parseDouble(s);
                     } catch (NumberFormatException e) {
@@ -542,6 +578,26 @@ public final class JsonWireTranscoder {
         return ev.getNumber();
     }
 
+    /** Skips an ignored value, bailing on an object in it that repeats a key. */
+    private static void skipUniqueKeys(JsonParser parser, JsonToken t, int depth) {
+        if (depth > MAX_DEPTH) throw Bail.INSTANCE;
+        if (t == JsonToken.START_OBJECT) {
+            Set<String> keys = new HashSet<>();
+            JsonToken n;
+            while ((n = parser.nextToken()) == JsonToken.PROPERTY_NAME) {
+                if (!keys.add(parser.currentName())) throw Bail.INSTANCE;
+                skipUniqueKeys(parser, parser.nextToken(), depth + 1);
+            }
+            if (n != JsonToken.END_OBJECT) throw Bail.INSTANCE;
+        } else if (t == JsonToken.START_ARRAY) {
+            JsonToken n;
+            while ((n = parser.nextToken()) != JsonToken.END_ARRAY) {
+                if (n == null) throw Bail.INSTANCE;
+                skipUniqueKeys(parser, n, depth + 1);
+            }
+        }
+    }
+
     /** A JSON subtree as the plain Java value {@link ProtoWkt#fromJava} takes. */
     private static Object readTree(JsonParser parser, JsonToken t, int depth) {
         if (depth > MAX_DEPTH) throw Bail.INSTANCE;
@@ -571,6 +627,7 @@ public final class JsonWireTranscoder {
                 JsonToken n;
                 while ((n = parser.nextToken()) == JsonToken.PROPERTY_NAME) {
                     String key = parser.currentName();
+                    if (map.containsKey(key)) throw Bail.INSTANCE;
                     map.put(key, readTree(parser, parser.nextToken(), depth + 1));
                 }
                 if (n != JsonToken.END_OBJECT) throw Bail.INSTANCE;

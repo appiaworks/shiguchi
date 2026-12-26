@@ -219,7 +219,11 @@ public final class StrictScalars {
         }
         if (v instanceof BigInteger b) return b;
         BigDecimal d = decimal(v);
+        // No integer field holds more than 20 digits; expanding 1e999999999 would cost the memory.
+        // So would scaling 1e-999999999 to find out that it is not whole.
         if (d == null) return null;
+        if (d.signum() == 0) return BigInteger.ZERO;
+        if ((long) d.precision() - d.scale() > 20 || d.scale() > d.precision()) return null;
         try {
             return d.toBigIntegerExact();
         } catch (ArithmeticException e) {
@@ -300,6 +304,45 @@ public final class StrictScalars {
                 throw reject(keyFd, key, "takes true or false");
             }
             default -> fieldValue(keyFd, key);
+        };
+    }
+
+    /**
+     * For the lenient paths: a map or repeated field whose values or keys are not strings or
+     * messages refuses anything but an object or an array, rather than dropping it.
+     */
+    public static void requireContainer(FieldDescriptor fd, Object value) {
+        if (value == null) return;
+        if (fd.isMapField()) {
+            Descriptor entry = fd.getMessageType();
+            if (value instanceof Map<?, ?>) return;
+            if (isNumeric(entry.findFieldByNumber(1)) || isNumeric(entry.findFieldByNumber(2))) {
+                throw reject(fd, value, "takes a JSON object");
+            }
+        } else if (fd.isRepeated() && isNumeric(fd) && !(value instanceof List<?>)) {
+            throw reject(fd, value, "takes a JSON array");
+        }
+    }
+
+    /**
+     * For the lenient paths that read a Java map: {@link #fieldValue}, except that an {@code Integer}
+     * in an unsigned 32-bit field, or a {@code Long} in an unsigned 64-bit one, is protobuf's own
+     * signed form of the value and is taken as it is, so that a message's map reads back. A surface
+     * reading client input has to refuse a negative one first ({@link ExactScalars}).
+     */
+    public static Object convertedValue(FieldDescriptor fd, Object value) {
+        return switch (fd.getType()) {
+            case UINT32, FIXED32 -> value instanceof Integer ? value : fieldValue(fd, value);
+            case UINT64, FIXED64 -> value instanceof Long ? value : fieldValue(fd, value);
+            default -> fieldValue(fd, value);
+        };
+    }
+
+    /** An integer, floating point or bool field. */
+    public static boolean isNumeric(FieldDescriptor fd) {
+        return switch (fd.getType()) {
+            case STRING, BYTES, MESSAGE, GROUP, ENUM -> false;
+            default -> true;
         };
     }
 

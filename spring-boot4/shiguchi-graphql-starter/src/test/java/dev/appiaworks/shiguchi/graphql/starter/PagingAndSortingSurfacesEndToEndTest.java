@@ -432,15 +432,14 @@ class PagingAndSortingSurfacesEndToEndTest {
 
     @Test
     @DisplayName(
-            "GIVEN a non-numeric or overflowing ?pageSize WHEN sent on REST SHOULD drop it and let the backend default (documents current behaviour)")
-    void given_unparseablePageSizeOnRest_when_called_should_beDropped() {
+            "GIVEN a non-numeric or overflowing ?pageSize WHEN sent on REST SHOULD answer 400 without reaching the backend")
+    void given_unparseablePageSizeOnRest_when_called_should_beRefused() {
         Reply text = rest("/v1/items?pageSize=abc");
         Reply overflow = rest("/v1/items?pageSize=99999999999");
 
-        assertThat(text.status()).as(text.body()).isEqualTo(200);
-        assertThat(overflow.status()).as(overflow.body()).isEqualTo(200);
-        assertThat(CALLS.get(0).pageSize()).isZero();
-        assertThat(CALLS.get(1).pageSize()).isZero();
+        assertThat(text.status()).as(text.body()).isEqualTo(400);
+        assertThat(overflow.status()).as(overflow.body()).isEqualTo(400);
+        assertThat(CALLS).isEmpty();
     }
 
     @Test

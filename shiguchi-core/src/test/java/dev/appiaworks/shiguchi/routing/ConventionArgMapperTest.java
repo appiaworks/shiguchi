@@ -241,6 +241,49 @@ class ConventionArgMapperTest {
     // ===== applySorting tests =====
 
     @Test
+    @DisplayName("GIVEN a sort_order enum of the service's own WHEN applySorting SHOULD not write a name it lacks")
+    void given_ownSortOrderEnum_when_applySorting_should_omitUndeclaredName() throws Exception {
+        var file = com.google.protobuf.Descriptors.FileDescriptor.buildFrom(
+                com.google.protobuf.DescriptorProtos.FileDescriptorProto.newBuilder()
+                        .setName("own-sort.proto")
+                        .setSyntax("proto3")
+                        .addEnumType(com.google.protobuf.DescriptorProtos.EnumDescriptorProto.newBuilder()
+                                .setName("Direction")
+                                .addValue(com.google.protobuf.DescriptorProtos.EnumValueDescriptorProto.newBuilder()
+                                        .setName("UP")
+                                        .setNumber(0)))
+                        .addMessageType(com.google.protobuf.DescriptorProtos.DescriptorProto.newBuilder()
+                                .setName("Sort")
+                                .addField(com.google.protobuf.DescriptorProtos.FieldDescriptorProto.newBuilder()
+                                        .setName("sort_order")
+                                        .setNumber(1)
+                                        .setType(
+                                                com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Type
+                                                        .TYPE_ENUM)
+                                        .setTypeName(".Direction")))
+                        .addMessageType(com.google.protobuf.DescriptorProtos.DescriptorProto.newBuilder()
+                                .setName("Request")
+                                .addField(com.google.protobuf.DescriptorProtos.FieldDescriptorProto.newBuilder()
+                                        .setName("sort_fields")
+                                        .setNumber(1)
+                                        .setLabel(
+                                                com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Label
+                                                        .LABEL_REPEATED)
+                                        .setType(
+                                                com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Type
+                                                        .TYPE_MESSAGE)
+                                        .setTypeName(".Sort")))
+                        .build(),
+                new com.google.protobuf.Descriptors.FileDescriptor[0]);
+
+        Map<String, Object> result = ConventionArgMapper.applySorting(
+                new java.util.HashMap<>(Map.of("sort", "name:desc")), file.findMessageTypeByName("Request"));
+
+        org.assertj.core.api.Assertions.assertThat(result.get("sortFields"))
+                .isEqualTo(java.util.List.of(Map.of("field", "name")));
+    }
+
+    @Test
     @DisplayName(
             "Given REST sort string form with explicit directions on a descriptor WITH sort_fields, when applySorting, should parse and expand")
     void given_restSortString_when_applySorting_should_parseAndExpand() {

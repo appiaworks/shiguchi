@@ -1,6 +1,8 @@
 package dev.appiaworks.shiguchi.routing;
 
 import com.google.protobuf.Descriptors.Descriptor;
+import com.google.protobuf.Descriptors.FieldDescriptor;
+import dev.appiaworks.protobuf.extras.serde.ExactScalars;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -36,11 +38,11 @@ public final class ConventionArgMapper {
      * fields.
      */
     public static Map<String, Object> applyPaging(Map<String, Object> args, Descriptor inputDescriptor) {
-        Integer pageSize = firstInt(args.get("pageSize"), args.get("first"));
+        Object pageSize = firstInt(args.get("pageSize"), args.get("first"));
         String pageToken = asString(args.get("pageToken"));
         String afterCursor = asString(args.get("after"));
 
-        if (pageSize != null && pageSize < 0) {
+        if (pageSize instanceof Integer size && size < 0) {
             // Rejected here, once, so REST and GraphQL answer the same way instead of each backend
             // deciding what a negative page size means. 0 still passes through (backend default).
             throw io.grpc.Status.INVALID_ARGUMENT
@@ -89,6 +91,7 @@ public final class ConventionArgMapper {
         out.remove("sort");
 
         List<Map<String, String>> sortFields = sort instanceof String s ? parseSortString(s) : normaliseSortList(sort);
+        dropUndeclaredSortOrder(sortFields, inputDescriptor);
         if (!sortFields.isEmpty()) out.put("sortFields", sortFields);
         return out;
     }
@@ -107,6 +110,20 @@ public final class ConventionArgMapper {
             out.remove(name);
         }
         return out == null ? args : out;
+    }
+
+    /**
+     * A {@code sort_order} enum of the service's own may not declare the convention's value names.
+     * The name is left out, as binding would refuse it as the caller's mistake.
+     */
+    private static void dropUndeclaredSortOrder(List<Map<String, String>> sortFields, Descriptor inputDescriptor) {
+        FieldDescriptor list = inputDescriptor.findFieldByName(SORT_FIELDS_FIELD);
+        if (list.getJavaType() != FieldDescriptor.JavaType.MESSAGE) return;
+        FieldDescriptor order = list.getMessageType().findFieldByName("sort_order");
+        if (order == null || order.getJavaType() != FieldDescriptor.JavaType.ENUM) return;
+        sortFields.forEach(field -> {
+            if (order.getEnumType().findValueByName(field.get("sortOrder")) == null) field.remove("sortOrder");
+        });
     }
 
     /** Parses the REST {@code ?sort=field:asc,other:desc} spelling. */
@@ -175,16 +192,15 @@ public final class ConventionArgMapper {
         }
     }
 
-    private static Integer firstInt(Object... candidates) {
+    /**
+     * The first candidate that was sent. One that is not exactly an int32 is passed on as it is, for
+     * binding the request message to refuse; truncating or dropping it here would hide it.
+     */
+    private static Object firstInt(Object... candidates) {
         for (Object c : candidates) {
-            if (c instanceof Number n) return n.intValue();
-            if (c instanceof String s && !s.isBlank()) {
-                try {
-                    return Integer.valueOf(s.trim());
-                } catch (NumberFormatException ignored) {
-                    // fall through to the next candidate
-                }
-            }
+            if (c == null || (c instanceof String s && s.isBlank())) continue;
+            if (ExactScalars.isInteger(FieldDescriptor.Type.INT32, c)) return Integer.parseInt(c.toString());
+            return c;
         }
         return null;
     }

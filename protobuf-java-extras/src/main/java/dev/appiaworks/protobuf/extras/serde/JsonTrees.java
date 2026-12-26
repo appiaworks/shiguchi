@@ -1,6 +1,7 @@
 package dev.appiaworks.protobuf.extras.serde;
 
 import dev.appiaworks.protobuf.extras.api.ApiStatus;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,6 +27,10 @@ public final class JsonTrees {
 
     /** Reads the value the parser is positioned at. */
     public static Object read(JsonParser parser) {
+        return read(parser, false);
+    }
+
+    private static Object read(JsonParser parser, boolean bigNegatives) {
         JsonToken token = parser.currentToken();
         if (token == null) throw new StreamReadException(parser, "No JSON value to read");
         return switch (token) {
@@ -34,17 +39,23 @@ public final class JsonTrees {
                 while (parser.nextToken() != JsonToken.END_OBJECT) {
                     String name = parser.currentName();
                     parser.nextToken();
-                    object.put(name, read(parser));
+                    object.put(name, read(parser, bigNegatives));
                 }
                 yield object;
             }
             case START_ARRAY -> {
                 List<Object> array = new ArrayList<>();
-                while (parser.nextToken() != JsonToken.END_ARRAY) array.add(read(parser));
+                while (parser.nextToken() != JsonToken.END_ARRAY) array.add(read(parser, bigNegatives));
                 yield array;
             }
             case VALUE_STRING -> parser.getString();
-            case VALUE_NUMBER_INT, VALUE_NUMBER_FLOAT -> parser.getNumberValue();
+            case VALUE_NUMBER_INT -> {
+                Number number = parser.getNumberValue();
+                yield bigNegatives && !(number instanceof BigInteger) && number.longValue() < 0
+                        ? BigInteger.valueOf(number.longValue())
+                        : number;
+            }
+            case VALUE_NUMBER_FLOAT -> parser.getNumberValue();
             case VALUE_TRUE -> Boolean.TRUE;
             case VALUE_FALSE -> Boolean.FALSE;
             case VALUE_NULL -> null;
@@ -57,13 +68,26 @@ public final class JsonTrees {
      *
      * @throws StreamReadException when the value is anything else
      */
-    @SuppressWarnings("unchecked")
     public static Map<String, Object> readObject(JsonParser parser) {
+        return readObject(parser, false);
+    }
+
+    /**
+     * {@link #readObject} with every negative integer a {@code BigInteger}, for a tree that goes on to
+     * a converter which takes an {@code Integer} or a {@code Long} in an unsigned field as protobuf's
+     * own signed form ({@link StrictScalars#convertedValue}): in JSON text a negative is out of range.
+     */
+    static Map<String, Object> readObjectKeepingSign(JsonParser parser) {
+        return readObject(parser, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> readObject(JsonParser parser, boolean bigNegatives) {
         JsonToken token = parser.currentToken();
         if (token == JsonToken.VALUE_NULL) return null;
         if (token != JsonToken.START_OBJECT) {
             throw new StreamReadException(parser, "Expected a JSON object, got " + token);
         }
-        return (Map<String, Object>) read(parser);
+        return (Map<String, Object>) read(parser, bigNegatives);
     }
 }

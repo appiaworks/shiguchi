@@ -89,6 +89,8 @@ public class GraphQlSchemaBuilder {
     private final List<Companion> collectingCompanions = new ArrayList<>();
 
     private volatile List<Relationship> relationships = List.of();
+    private final Map<String, FieldDescriptor.Type> collectingIdTypes = new LinkedHashMap<>();
+    private volatile Map<String, FieldDescriptor.Type> relationshipIdTypes = Map.of();
     private final List<RelationshipSource.BatchKey> collectingKeys = new ArrayList<>();
     private volatile List<RelationshipSource.BatchKey> batchKeys = List.of();
 
@@ -222,6 +224,11 @@ public class GraphQlSchemaBuilder {
         return relationships;
     }
 
+    /** The proto type of the id field {@code rel} reads; null when the schema does not have it. */
+    FieldDescriptor.Type relationshipIdType(Relationship rel) {
+        return relationshipIdTypes.get(rel.parentType() + "." + rel.fieldName());
+    }
+
     /** The batch key of each entity type of the current schema that declares one, with its source. */
     public List<RelationshipSource.BatchKey> getBatchKeys() {
         return batchKeys;
@@ -294,6 +301,7 @@ public class GraphQlSchemaBuilder {
         collectingCosts.clear();
         placeholderOnlyTypes.clear();
         collectingRelationships.clear();
+        collectingIdTypes.clear();
         collectingCompanions.clear();
         collectingKeys.clear();
         typeClaims.clear();
@@ -308,6 +316,7 @@ public class GraphQlSchemaBuilder {
                     + " GraphQL type name collision(s) and shiguchi.graphql.fail-on-type-collision is true:\n  - "
                     + String.join("\n  - ", collisions.values()));
         }
+        this.relationshipIdTypes = Map.copyOf(collectingIdTypes);
         return new SdlResult(
                 sdl,
                 federationKeys != null ? Map.copyOf(federationKeys) : Map.of(),
@@ -786,6 +795,7 @@ public class GraphQlSchemaBuilder {
             // instead of failing the parent.
             for (Relationship rel : resolver().relationships(descriptor, field)) {
                 collectingRelationships.add(rel);
+                collectingIdTypes.put(rel.parentType() + "." + rel.fieldName(), field.getType());
                 String line = "  " + rel.fieldName() + ": "
                         + (rel.many() || rel.idList() ? "[" + rel.resolvedType() + "!]" : rel.resolvedType())
                         + "\n";

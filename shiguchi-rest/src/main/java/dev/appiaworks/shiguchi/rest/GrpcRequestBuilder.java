@@ -2,10 +2,12 @@ package dev.appiaworks.shiguchi.rest;
 
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
+import dev.appiaworks.protobuf.extras.serde.AmbiguousJson;
 import dev.appiaworks.protobuf.extras.serde.JsonFactories;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.config.RestConfig;
 import dev.appiaworks.shiguchi.routing.ConventionArgMapper;
+import io.grpc.Status;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -13,6 +15,7 @@ import java.util.Map;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
@@ -39,11 +42,15 @@ public class GrpcRequestBuilder {
 
     // Not sourced from the Spring context: the request parsing must not change with the application's
     // own mapper settings. Thread-safe for all read/write operations.
-    // Jackson 3 sorts properties alphabetically and rejects trailing tokens by default; Jackson 2 did
-    // neither, so both stay off. The factory carries Jackson 2's read limits and number handling.
-    private static final ObjectMapper MAPPER = JsonMapper.builder(JsonFactories.create())
+    // Jackson 3 sorts properties alphabetically by default; Jackson 2 did not, so that stays off.
+    // The factory carries Jackson 2's read limits and number handling. A repeated key or content
+    // after the value is refused: an authorizer reading the body could take the other reading.
+    private static final ObjectMapper MAPPER = JsonMapper.builder(JsonFactories.create()
+                    .rebuild()
+                    .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .build())
             .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
-            .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
     /** Query params carrying paging/sorting conventions, handed to {@link ConventionArgMapper}. */
@@ -119,17 +126,49 @@ public class GrpcRequestBuilder {
             String bodyField)
             throws Exception {
 
-        Map<String, Object> merged = new HashMap<>();
+        Map<String, Object> merged = readBody(inputDescriptor, body, bodyField);
+        return overlay(merged, inputDescriptor, pathVars, queryParams);
+    }
 
-        // 1. Start with body — stream JSON directly into merged, avoiding intermediate Map allocation
+    // 1. Start with body — stream JSON directly into the map, avoiding intermediate Map allocation
+    private static Map<String, Object> readBody(Descriptor inputDescriptor, String body, String bodyField) {
+        Map<String, Object> merged = new HashMap<>();
         if (body != null && !body.isBlank() && !body.equals("{}")) {
             if (isNamedBodyField(bodyField)) {
-                merged.put(bodyField, MAPPER.readValue(body, Object.class));
+                merged.put(bodyKey(inputDescriptor, bodyField), MAPPER.readValue(body, Object.class));
             } else {
                 MAPPER.readerForUpdating(merged).readValue(body);
             }
+            requireUnambiguous(merged, inputDescriptor);
         }
-        return overlay(merged, inputDescriptor, pathVars, queryParams);
+        return merged;
+    }
+
+    /** Refuses a body that can be read two ways, before the overlay folds the spellings together. */
+    private static void requireUnambiguous(Map<String, Object> body, Descriptor descriptor) {
+        String reason = AmbiguousJson.find(body, descriptor);
+        if (reason != null) {
+            throw Status.INVALID_ARGUMENT
+                    .withDescription("Request body: " + reason)
+                    .asRuntimeException();
+        }
+    }
+
+    /** A codec-decoded request as the JSON an authorizer reads; bytes are base64. */
+    public String decodedBodyJson(Map<String, Object> decodedBody) {
+        return MAPPER.writeValueAsString(decodedBody);
+    }
+
+    /**
+     * The request map of a merge: built for the first of {@code sources}, but the body must read one
+     * way for every one of them, as each is sent what it names.
+     */
+    public Map<String, Object> buildMergeRequestMap(
+            List<Descriptor> sources, Map<String, String> pathVars, Map<String, String> queryParams, String body)
+            throws Exception {
+        Map<String, Object> merged = readBody(sources.get(0), body, null);
+        sources.stream().skip(1).forEach(source -> requireUnambiguous(merged, source));
+        return overlay(merged, sources.get(0), pathVars, queryParams);
     }
 
     /** True when the rule maps the body onto one request field rather than the whole message. */
@@ -160,12 +199,93 @@ public class GrpcRequestBuilder {
         Map<String, Object> merged = new HashMap<>();
         if (decodedBody != null) {
             if (isNamedBodyField(bodyField)) {
-                merged.put(bodyField, new HashMap<>(decodedBody));
+                merged.put(bodyKey(inputDescriptor, bodyField), new HashMap<>(decodedBody));
             } else {
                 merged.putAll(decodedBody);
             }
+            requireUnambiguous(merged, inputDescriptor);
         }
         return overlay(merged, inputDescriptor, pathVars, queryParams);
+    }
+
+    /**
+     * Completes a request map built for the first of {@code sources} so that every source of a
+     * merge finds its values. The other sources' query bindings come first; the path variables are
+     * then written for all of them, so no spelling of a query parameter can replace a path value.
+     */
+    public void bindSources(
+            Map<String, Object> merged,
+            List<Descriptor> sources,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams) {
+        sources.stream()
+                .skip(1)
+                .forEach(source -> queryParams.forEach((key, first) -> {
+                    if (isGatewayParam(key) || isUnbindable(source, key) || !startsWithField(source, key)) return;
+                    Object value = takesEveryValue(source, key) ? QueryParameters.all(queryParams, key) : first;
+                    if (hasNoValue(value)) return;
+                    putPath(merged, source, key, value);
+                }));
+        for (Descriptor source : sources) {
+            pathVars.forEach((key, value) -> {
+                // A source may declare {channel_id} as channelId, which the lookup by name misses.
+                for (String name : List.of(key, jsonSpelling(key))) {
+                    if (startsWithField(source, name)) putPath(merged, source, name, value);
+                }
+            });
+            // The values bound above, and fields only a later source declares.
+            if (caseInsensitiveEnums) RequestMapChecks.normalizeEnums(merged, source);
+        }
+    }
+
+    /** {@code channel_id} as {@code channelId}, the way protobuf derives a JSON name. */
+    public static String jsonSpelling(String name) {
+        StringBuilder out = new StringBuilder(name.length());
+        boolean upper = false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c != '_') out.append(upper ? Character.toUpperCase(c) : c);
+            upper = c == '_';
+        }
+        return out.toString();
+    }
+
+    /** Whether a parameter of this name carries every value it was sent with, one element each. */
+    public static boolean takesEveryValue(Descriptor input, String dottedName) {
+        return isRepeatedScalar(RequestMapChecks.resolve(input, dottedName));
+    }
+
+    private static boolean startsWithField(Descriptor input, String dottedName) {
+        return QueryParameterValidator.field(input, dottedName.split("\\.", -1)[0]) != null;
+    }
+
+    /**
+     * A name no field can be read from: one with an empty segment ({@code doc_id.}), or one that
+     * descends into a scalar ({@code doc_id.x}). Binding either would overwrite the field it starts
+     * with, under a name the ambiguity check takes for another one.
+     */
+    private static boolean isUnbindable(Descriptor input, String dottedName) {
+        String[] segments = dottedName.split("\\.", -1);
+        Descriptor type = input;
+        for (int i = 0; i < segments.length; i++) {
+            if (segments[i].isEmpty()) return true;
+            FieldDescriptor field = type == null ? null : QueryParameterValidator.field(type, segments[i]);
+            if (field != null && i < segments.length - 1 && field.getJavaType() != FieldDescriptor.JavaType.MESSAGE) {
+                return true;
+            }
+            type = field != null
+                            && field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
+                            && !QueryParameterValidator.acceptsAnyKey(field)
+                    ? field.getMessageType()
+                    : null;
+        }
+        return false;
+    }
+
+    /** The request-map key of the rule's {@code body} field: its JSON name, like every overlaid key. */
+    private static String bodyKey(Descriptor inputDescriptor, String bodyField) {
+        FieldDescriptor field = inputDescriptor.findFieldByName(bodyField);
+        return field == null ? bodyField : field.getJsonName();
     }
 
     private Map<String, Object> overlay(
@@ -179,18 +299,20 @@ public class GrpcRequestBuilder {
         //    With reject-conflicting-values, a value that contradicts what the body already set is
         //    collected instead of silently winning; the same value twice is fine. A repeated
         //    scalar field takes every value of its name (?tags=a&tags=b), one element each.
+        //    A name matching a field by proto or JSON spelling is written under the JSON name.
         List<RequestMapChecks.Conflict> conflicts = rejectConflictingValues ? new ArrayList<>() : null;
         for (var entry : queryParams.entrySet()) {
             String key = entry.getKey();
-            if (isGatewayParam(key)) continue;
+            if (isGatewayParam(key) || isUnbindable(inputDescriptor, key)) continue;
             Object value = entry.getValue();
             if (isRepeatedScalar(RequestMapChecks.resolve(inputDescriptor, key))) {
                 value = QueryParameters.all(queryParams, key);
             }
+            if (hasNoValue(value)) continue;
             if (conflicts != null && RequestMapChecks.conflicts(merged, inputDescriptor, key, value)) {
                 conflicts.add(new RequestMapChecks.Conflict(key, "query parameter"));
             }
-            putPath(merged, key, value);
+            putPath(merged, inputDescriptor, key, value);
         }
 
         // 3. Overlay path variables (highest precedence); {book.id} nests the same way.
@@ -199,7 +321,7 @@ public class GrpcRequestBuilder {
                     && RequestMapChecks.conflicts(merged, inputDescriptor, entry.getKey(), entry.getValue())) {
                 conflicts.add(new RequestMapChecks.Conflict(entry.getKey(), "path variable"));
             }
-            putPath(merged, entry.getKey(), entry.getValue());
+            putPath(merged, inputDescriptor, entry.getKey(), entry.getValue());
         }
         if (conflicts != null && !conflicts.isEmpty()) {
             throw RequestMapChecks.conflictFailure(conflicts);
@@ -209,7 +331,7 @@ public class GrpcRequestBuilder {
         //      Shared with the GraphQL surface so both produce the same request shape.
         for (String key : CONVENTION_PARAMS) {
             String value = queryParams.get(key);
-            if (value != null) merged.put(key, value);
+            if (value != null && !isSetByPath(pathVars, inputDescriptor, key)) merged.put(key, value);
         }
         merged = ConventionArgMapper.applyPaging(merged, inputDescriptor);
         merged = ConventionArgMapper.applySorting(merged, inputDescriptor);
@@ -232,6 +354,14 @@ public class GrpcRequestBuilder {
         return merged;
     }
 
+    /**
+     * {@code ?id} binds nothing. Writing it would unset the body's {@code id} behind the back of an
+     * authorizer, whose arguments do not have the name.
+     */
+    private static boolean hasNoValue(Object value) {
+        return value == null || value instanceof List<?> list && list.isEmpty();
+    }
+
     /** A repeated field a query string can fill: scalars and enums, not messages or maps. */
     private static boolean isRepeatedScalar(FieldDescriptor field) {
         return field != null
@@ -240,28 +370,46 @@ public class GrpcRequestBuilder {
                 && field.getJavaType() != FieldDescriptor.JavaType.MESSAGE;
     }
 
+    /** Whether a path variable binds the top-level field a convention parameter is also named after. */
+    private static boolean isSetByPath(Map<String, String> pathVars, Descriptor inputDescriptor, String key) {
+        return pathVars.keySet().stream()
+                .map(name -> QueryParameterValidator.field(inputDescriptor, name))
+                .anyMatch(field -> field != null && field.getJsonName().equals(key));
+    }
+
     /**
      * Writes {@code value} at a dotted path, creating (or descending into) nested maps; a
-     * non-map value already sitting at an intermediate segment is replaced.
+     * non-map value already sitting at an intermediate segment is replaced. A segment naming a
+     * field by either spelling is keyed by its JSON name, and what sits under the proto name at
+     * that level moves there (a nested map) or is dropped (the value being replaced). Other
+     * segments, including the keys of a map or {@code Struct} field, are kept as they are.
      */
     @SuppressWarnings("unchecked")
-    static void putPath(Map<String, Object> target, String dottedKey, Object value) {
-        int dot = dottedKey.indexOf('.');
-        if (dot < 0) {
-            target.put(dottedKey, value);
-            return;
-        }
+    private static void putPath(Map<String, Object> target, Descriptor descriptor, String dottedKey, Object value) {
         Map<String, Object> cursor = target;
+        Descriptor type = descriptor;
         String[] segments = dottedKey.split("\\.");
-        for (int i = 0; i < segments.length - 1; i++) {
-            Object existing = cursor.get(segments[i]);
-            if (!(existing instanceof Map<?, ?>)) {
-                existing = new HashMap<String, Object>();
-                cursor.put(segments[i], existing);
+        for (int i = 0; i < segments.length; i++) {
+            FieldDescriptor field = type == null ? null : QueryParameterValidator.field(type, segments[i]);
+            String key = field == null ? segments[i] : field.getJsonName();
+            Object existing = cursor.get(key);
+            if (field != null && !field.getName().equals(key) && cursor.containsKey(field.getName())) {
+                Object underProtoName = cursor.remove(field.getName());
+                if (!(existing instanceof Map<?, ?>)) existing = underProtoName;
             }
+            if (i == segments.length - 1) {
+                cursor.put(key, value);
+                return;
+            }
+            if (!(existing instanceof Map<?, ?>)) existing = new HashMap<String, Object>();
+            cursor.put(key, existing);
             cursor = (Map<String, Object>) existing;
+            type = field != null
+                            && field.getJavaType() == FieldDescriptor.JavaType.MESSAGE
+                            && !QueryParameterValidator.acceptsAnyKey(field)
+                    ? field.getMessageType()
+                    : null;
         }
-        cursor.put(segments[segments.length - 1], value);
     }
 
     /**

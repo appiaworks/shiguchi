@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * A request's query parameters as the single-value map the gateway passes around (the first value
@@ -35,14 +36,18 @@ public final class QueryParameters extends LinkedHashMap<String, String> {
     /**
      * Every value sent for {@code name}, in request order; the single mapped value when
      * {@code params} is a plain map or the entry was replaced after construction; empty when absent.
+     * An occurrence without a value ({@code ?tags}) is left out.
      */
     public static List<String> all(Map<String, String> params, String name) {
         String first = params.get(name);
-        if (first == null) return List.of();
         if (params instanceof QueryParameters q) {
             List<String> list = q.values.get(name);
-            if (list != null && first.equals(list.get(0))) return list;
+            if (list != null && Objects.equals(first, list.get(0))) {
+                return list.contains(null)
+                        ? list.stream().filter(Objects::nonNull).toList()
+                        : list;
+            }
         }
-        return List.of(first);
+        return first == null ? List.of() : List.of(first);
     }
 }

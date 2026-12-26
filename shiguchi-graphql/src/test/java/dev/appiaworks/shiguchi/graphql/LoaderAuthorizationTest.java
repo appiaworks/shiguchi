@@ -1,25 +1,43 @@
 package dev.appiaworks.shiguchi.graphql;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import dev.appiaworks.shiguchi.authz.AuthorizationRequest;
 import dev.appiaworks.shiguchi.authz.GatewayAuthorizer;
+import dev.appiaworks.shiguchi.authz.GatewayPolicy;
+import dev.appiaworks.shiguchi.authz.ScopeGatewayAuthorizer;
 import dev.appiaworks.shiguchi.config.DataLoaderConfig;
+import dev.appiaworks.shiguchi.config.GatewayProperties;
+import dev.appiaworks.shiguchi.config.RestBatchLoaderConfig;
+import dev.appiaworks.shiguchi.config.ServiceDefinition;
 import dev.appiaworks.shiguchi.gateway.GatewayAuthorizationEnforcer;
 import dev.appiaworks.shiguchi.routing.AuthzRuleDefinition;
 import dev.appiaworks.shiguchi.routing.GrpcRouteRegistry;
 import dev.appiaworks.shiguchi.routing.RouteDefinition;
 import dev.appiaworks.shiguchi.routing.ServiceEndpointContext;
+import graphql.GraphQLContext;
+import graphql.execution.ExecutionStepInfo;
+import graphql.execution.ResultPath;
+import graphql.language.Field;
+import graphql.schema.DataFetchingEnvironment;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.security.access.AccessDeniedException;
 import reactor.core.publisher.Mono;
 
@@ -131,17 +149,221 @@ class LoaderAuthorizationTest {
     }
 
     @Test
-    @DisplayName("GIVEN a route without scopes or rules WHEN loaded THEN the enforcer is never asked")
-    void GIVEN_openRoute_WHEN_loaded_SHOULD_notEnforce() {
+    @DisplayName("GIVEN the default authorizer and no policy WHEN an open route is loaded THEN no check is made")
+    void GIVEN_openRouteAndDefaultAuthorizer_WHEN_loaded_SHOULD_notEnforce() {
         EchoLoader loader = new EchoLoader();
-        List<AuthorizationRequest> seen = new CopyOnWriteArrayList<>();
-        BatchLoaderPipeline pipeline = pipeline(route().build(), loader, enforcer(seen, "a"));
+        GatewayAuthorizationEnforcer enforcer = spy(new GatewayAuthorizationEnforcer(new ScopeGatewayAuthorizer()));
+        BatchLoaderPipeline pipeline = pipeline(route().build(), loader, enforcer);
 
         BatchOutcome outcome = asCaller(pipeline.loadOutcome("Book", List.of("a"), new Metadata()))
                 .block();
 
         assertThat(outcome.entities()).containsOnlyKeys("a");
+        verify(enforcer, never()).enforce(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("GIVEN a custom authorizer WHEN it denies an open route THEN the nested load is denied")
+    void GIVEN_customAuthorizer_WHEN_openRouteDenied_SHOULD_failKeysWithoutBackendCall() {
+        EchoLoader loader = new EchoLoader();
+        BatchLoaderPipeline pipeline = pipeline(route().build(), loader, enforcer(new CopyOnWriteArrayList<>(), "a"));
+
+        BatchOutcome outcome = asCaller(pipeline.loadOutcome("Book", List.of("a"), new Metadata()))
+                .block();
+
+        assertThat(outcome.failures()).containsOnlyKeys("a");
+        assertThat(loader.calls).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN only a GatewayPolicy WHEN it denies an open route THEN the nested load is denied")
+    void GIVEN_denyingPolicy_WHEN_openRouteLoaded_SHOULD_failKeysWithoutBackendCall() {
+        EchoLoader loader = new EchoLoader();
+        GatewayPolicy policy = request -> Mono.error(new AccessDeniedException("policy"));
+        @SuppressWarnings("unchecked")
+        ObjectProvider<GatewayPolicy> policies = mock(ObjectProvider.class);
+        when(policies.stream()).thenAnswer(i -> Stream.of(policy));
+        when(policies.orderedStream()).thenAnswer(i -> Stream.of(policy));
+        BatchLoaderPipeline pipeline = pipeline(
+                route().build(), loader, new GatewayAuthorizationEnforcer(new ScopeGatewayAuthorizer(), policies));
+
+        BatchOutcome outcome = asCaller(pipeline.loadOutcome("Book", List.of("a"), new Metadata()))
+                .block();
+
+        assertThat(outcome.failures()).containsOnlyKeys("a");
+        assertThat(loader.calls).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN a custom authorizer WHEN an open route is loaded headless THEN no check is made")
+    void GIVEN_openRouteAndCustomAuthorizer_WHEN_loadedHeadless_SHOULD_notEnforce() {
+        EchoLoader loader = new EchoLoader();
+        List<AuthorizationRequest> seen = new CopyOnWriteArrayList<>();
+        BatchLoaderPipeline pipeline = pipeline(route().build(), loader, enforcer(seen, "a"));
+
+        BatchOutcome outcome =
+                pipeline.loadOutcome("Book", List.of("a"), new Metadata()).block();
+
+        assertThat(outcome.entities()).containsOnlyKeys("a");
         assertThat(seen).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN a repeated ids loader WHEN one id is denied THEN the batch is checked once under the request"
+            + " field and denied")
+    void GIVEN_repeatedIdsLoader_WHEN_oneIdDenied_SHOULD_checkBatchUnderRequestFieldNames() throws Exception {
+        EchoLoader loader = new EchoLoader();
+        RouteDefinition route = route().loaderFor("Book", "book_ids", "books").build();
+        List<AuthorizationRequest> seen = new CopyOnWriteArrayList<>();
+        BatchLoaderPipeline pipeline =
+                pipeline(route, loader, denying(seen, request -> contains(request, "bookIds", "secret")));
+
+        BatchOutcome outcome = asCaller(pipeline.loadOutcome("Book", List.of("a", "secret"), new Metadata()))
+                .block();
+
+        assertThat(outcome.failures()).containsOnlyKeys("a", "secret");
+        assertThat(loader.calls).isEmpty();
+        assertThat(seen).hasSize(1);
+        assertThat(seen.get(0).arguments())
+                .containsEntry("book_ids", List.of("a", "secret"))
+                .containsEntry("bookIds", List.of("a", "secret"))
+                .containsEntry("keys", List.of("a", "secret"));
+    }
+
+    @Test
+    @DisplayName("GIVEN a REST batch loader WHEN loaded THEN the ids are offered under its ids parameter")
+    void GIVEN_restBatchLoader_WHEN_oneIdDenied_SHOULD_checkBatchUnderIdsParam() {
+        RouteDefinition route = route().httpBinding("GET", "/books").build();
+        List<AuthorizationRequest> seen = new CopyOnWriteArrayList<>();
+        LoaderAuthorization auth = restAuthorization(
+                "/books", true, denying(seen, request -> contains(request, "book_ids", "secret")), List.of(route));
+
+        Map<String, Throwable> denied = auth.denied("Book", List.of("a", "secret"))
+                .contextWrite(c -> c.put(LoaderAuthorization.CALLER_HEADERS, HEADERS))
+                .block();
+
+        assertThat(denied).containsOnlyKeys("a", "secret");
+        assertThat(seen).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("GIVEN a single id loader WHEN one id is denied THEN each key is checked and only that key fails")
+    void GIVEN_singleIdLoader_WHEN_oneIdDenied_SHOULD_failOnlyThatKey() {
+        RouteDefinition route = route().httpBinding("GET", "/books/{book_id}").build();
+        List<AuthorizationRequest> seen = new CopyOnWriteArrayList<>();
+        LoaderAuthorization auth = restAuthorization(
+                "/books/{id}",
+                false,
+                denying(seen, request -> "secret".equals(request.arguments().get("bookId"))),
+                List.of(route));
+
+        Map<String, Throwable> denied = auth.denied("Book", List.of("a", "secret"))
+                .contextWrite(c -> c.put(LoaderAuthorization.CALLER_HEADERS, HEADERS))
+                .block();
+
+        assertThat(denied).containsOnlyKeys("secret");
+        assertThat(seen).hasSize(2);
+        assertThat(seen).allSatisfy(r -> assertThat(r.arguments()).containsKeys("id", "book_id", "bookId"));
+    }
+
+    @Test
+    @DisplayName("GIVEN an open literal route WHEN the loader endpoint has a variable THEN the literal route is not"
+            + " checked")
+    void GIVEN_unrelatedOpenRoute_WHEN_wildcardMatches_SHOULD_checkOnlyTheAlignedRoute() {
+        RouteDefinition byId = route().httpBinding("GET", "/books/{bookId}").build();
+        RouteDefinition search = route().httpBinding("GET", "/books/search").build();
+        List<AuthorizationRequest> seen = new CopyOnWriteArrayList<>();
+        LoaderAuthorization auth =
+                restAuthorization("/books/{id}", false, denying(seen, request -> false), List.of(search, byId));
+
+        auth.denied("Book", List.of("a"))
+                .contextWrite(c -> c.put(LoaderAuthorization.CALLER_HEADERS, HEADERS))
+                .block();
+
+        assertThat(seen).extracting(AuthorizationRequest::route).containsExactly(byId);
+    }
+
+    @Test
+    @DisplayName("GIVEN a custom authorizer WHEN _entities asks for a denied id THEN the entity is not loaded")
+    void GIVEN_customAuthorizer_WHEN_entitiesDenied_SHOULD_returnNullWithError() {
+        EchoLoader loader = new EchoLoader();
+        BatchLoaderPipeline pipeline = pipeline(route().build(), loader, enforcer(new CopyOnWriteArrayList<>(), "a"));
+        GraphQlSchemaBuilder schema = mock(GraphQlSchemaBuilder.class);
+        when(schema.getFederationKeys()).thenReturn(Map.of("Book", "id"));
+        DataFetchingEnvironment env = mock(DataFetchingEnvironment.class);
+        when(env.getArgument("representations")).thenReturn(List.of(Map.of("__typename", "Book", "id", "a")));
+        when(env.getGraphQlContext()).thenReturn(GraphQLContext.newContext().build());
+        ExecutionStepInfo step = mock(ExecutionStepInfo.class);
+        when(step.getPath()).thenReturn(ResultPath.rootPath());
+        when(env.getExecutionStepInfo()).thenReturn(step);
+        when(env.getField()).thenReturn(Field.newField("_entities").build());
+
+        var result = new FederationDataFetcher(schema, pipeline, null)
+                .fetchEntities(env)
+                .join();
+
+        assertThat(result.getData()).containsExactly((Object) null);
+        assertThat(result.getErrors()).hasSize(1);
+        assertThat(loader.calls).isEmpty();
+    }
+
+    @Test
+    @DisplayName("GIVEN a shared response cache WHEN only a nested route is scoped THEN entries are keyed per caller")
+    void GIVEN_scopedNestedRoute_WHEN_varyByPrincipalOff_SHOULD_keyTheResponseCachePerCaller() {
+        GrpcBatchDataLoaderRegistrar grpc = mock(GrpcBatchDataLoaderRegistrar.class);
+        when(grpc.loaderRoutes())
+                .thenReturn(List.of(route().authScopes(List.of("books:read")).build()));
+        GatewayAuthorizationEnforcer enforcer = new GatewayAuthorizationEnforcer(new ScopeGatewayAuthorizer());
+        LoaderAuthorization auth =
+                new LoaderAuthorization(provider(enforcer), grpc, (RestBatchDataLoaderRegistrar) null, provider(null));
+        GatewayProperties properties = new GatewayProperties();
+        properties.getGraphql().getResponseCache().setVaryByPrincipal(false);
+        GrpcRouteRegistry registry = mock(GrpcRouteRegistry.class);
+        when(registry.findByGraphQlName("authors"))
+                .thenReturn(List.of(route().cacheTtlSeconds(60).build()));
+        GraphQlResponseCache cache = new GraphQlResponseCacheConfiguration()
+                .graphQlResponseCache(
+                        properties,
+                        registry,
+                        provider(null),
+                        provider(enforcer),
+                        provider(auth),
+                        mock(BeanFactory.class),
+                        new MockEnvironment());
+
+        assertThat(cache.plan("{ authors { book { id } } }", null).perCaller()).isTrue();
+    }
+
+    private static GatewayAuthorizationEnforcer denying(
+            List<AuthorizationRequest> seen, Predicate<AuthorizationRequest> denied) {
+        return new GatewayAuthorizationEnforcer(request -> {
+            seen.add(request);
+            return denied.test(request) ? Mono.error(new AccessDeniedException("no")) : Mono.empty();
+        });
+    }
+
+    private static boolean contains(AuthorizationRequest request, String argument, String id) {
+        return request.arguments().get(argument) instanceof List<?> list && list.contains(id);
+    }
+
+    /** A {@code Book} REST loader on {@code endpoint}, served by a service with {@code routes}. */
+    private static LoaderAuthorization restAuthorization(
+            String endpoint, boolean batch, GatewayAuthorizationEnforcer enforcer, List<RouteDefinition> routes) {
+        ServiceEndpointContext ctx = mock(ServiceEndpointContext.class);
+        ServiceDefinition def = new ServiceDefinition();
+        def.setName("rest-svc");
+        when(ctx.getConfig()).thenReturn(def);
+        when(ctx.isRestDownstream()).thenReturn(true);
+        when(ctx.getRoutes()).thenReturn(routes);
+        GrpcRouteRegistry registry = mock(GrpcRouteRegistry.class);
+        when(registry.contextsInStableOrder()).thenReturn(List.of(ctx));
+        RestBatchDataLoaderRegistrar rest = mock(RestBatchDataLoaderRegistrar.class);
+        when(rest.sourceOf("Book")).thenReturn(new String[] {"rest-svc", endpoint});
+        RestBatchLoaderConfig config = new RestBatchLoaderConfig();
+        config.setIdsParam("book_ids");
+        config.setBatchEndpoint(batch);
+        when(rest.configOf("Book")).thenReturn(config);
+        return new LoaderAuthorization(provider(enforcer), null, rest, provider(registry));
     }
 
     @Test

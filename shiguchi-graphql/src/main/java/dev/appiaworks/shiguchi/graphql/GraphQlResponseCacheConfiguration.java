@@ -47,6 +47,7 @@ public class GraphQlResponseCacheConfiguration {
             GrpcRouteRegistry registry,
             ObjectProvider<MeterRegistry> meters,
             ObjectProvider<GatewayAuthorizationEnforcer> enforcer,
+            ObjectProvider<LoaderAuthorization> loaders,
             BeanFactory beanFactory,
             Environment environment) {
         GraphQlConfig.ResponseCacheConfig config = properties.getGraphql().getResponseCache();
@@ -84,7 +85,10 @@ public class GraphQlResponseCacheConfiguration {
                 clock,
                 () -> {
                     GatewayAuthorizationEnforcer e = enforcer.getIfAvailable();
-                    return e != null && e.decidesPerCaller();
+                    if (e != null && e.decidesPerCaller()) return true;
+                    // a nested load is authorized apart from the root fields, and a hit skips that too
+                    LoaderAuthorization nested = loaders.getIfAvailable();
+                    return nested != null && nested.protectsLoads();
                 },
                 remote,
                 null);

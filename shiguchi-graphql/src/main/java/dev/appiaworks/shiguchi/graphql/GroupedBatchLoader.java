@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import reactor.core.publisher.Mono;
 
 /**
@@ -42,6 +43,11 @@ public class GroupedBatchLoader implements GroupedOutcome.Loader {
         this.maxChildrenPerKey = maxChildrenPerKey;
     }
 
+    /** How the parent key an entity holds is written, to match it with the requested keys. */
+    Function<Object, String> parentKeys() {
+        return String::valueOf;
+    }
+
     @Override
     public Mono<GroupedOutcome> loadGrouped(List<String> keys, Metadata metadata) {
         return source.loadItems(keys, metadata).map(items -> group(keys, items));
@@ -50,10 +56,11 @@ public class GroupedBatchLoader implements GroupedOutcome.Loader {
     private GroupedOutcome group(List<String> keys, List<Map<String, Object>> items) {
         Map<String, List<Map<String, Object>>> groups = new LinkedHashMap<>(keys.size() * 4 / 3 + 1);
         for (String key : keys) groups.put(key, new ArrayList<>());
+        Function<Object, String> keyOf = parentKeys();
         for (Map<String, Object> item : items) {
             Object parent = item.get(groupByJsonName);
             if (parent == null) continue;
-            List<Map<String, Object>> children = groups.get(String.valueOf(parent));
+            List<Map<String, Object>> children = groups.get(keyOf.apply(parent));
             // An entity of a parent nobody asked for is not ours to return
             if (children != null) children.add(item);
         }

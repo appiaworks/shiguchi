@@ -1,5 +1,6 @@
 package dev.appiaworks.shiguchi.gateway;
 
+import com.google.protobuf.Descriptors.Descriptor;
 import dev.appiaworks.shiguchi.authz.ThrottledException;
 import dev.appiaworks.shiguchi.rest.ClientInput;
 import dev.appiaworks.shiguchi.rest.GrpcPathMatcher;
@@ -19,6 +20,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -296,6 +299,15 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             queryParams.putIfAbsent("fields", fieldsHeader);
         }
 
+        // Checked before the authorizer, so it never sees two values where the backend gets one.
+        // A passthrough request is forwarded as sent, so its parameters are the backend's to read.
+        if (!route.isPassthrough()) {
+            Mono<Void> ambiguous = rejectAmbiguousQueryParameters(exchange, route, ctx, pathVars, queryParams);
+            if (ambiguous != null) {
+                return ambiguous;
+            }
+        }
+
         // HTTP passthrough (REST_DOWNSTREAM): authorize on the route's scopes, then hand the
         // untouched request to SCG, whose routing filter proxies it to the backend. The body is
         // not read here — consuming it would leave nothing for the proxy to forward.
@@ -303,7 +315,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             return authEnforcer
                     .enforce(
                             route,
-                            authArguments(pathVars, queryParams),
+                            authArguments(route, ctx, pathVars, queryParams),
                             null,
                             exchange.getRequest().getHeaders().asMultiValueMap(),
                             dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
@@ -472,7 +484,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .flatMap(body -> authEnforcer
                         .enforce(
                                 route,
-                                authArguments(pathVars, queryParams),
+                                authArguments(route, ctx, pathVars, queryParams),
                                 body,
                                 exchange.getRequest().getHeaders().asMultiValueMap(),
                                 dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
@@ -532,7 +544,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         return authEnforcer
                 .enforce(
                         route,
-                        authArguments(pathVars, queryParams),
+                        authArguments(route, ctx, pathVars, queryParams),
                         null,
                         exchange.getRequest().getHeaders().asMultiValueMap(),
                         dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
@@ -817,7 +829,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     io.grpc.Status.INVALID_ARGUMENT.withDescription(
                             "If-Match names more than one entity tag; the request's etag field holds one"));
         }
-        String etagField = ifMatch == null || ifMatch.tag() == null
+        ResourceEtags.EtagField etagField = ifMatch == null || ifMatch.tag() == null
                 ? null
                 : ResourceEtags.requestField(md.getInputType(), route.getHttpBody());
 
@@ -825,19 +837,25 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .flatMap(bytes -> {
                     Map<String, Object> requestMap;
                     String bodyForAuth;
+                    // What keys a cached answer; null for codec bytes, which are not cached.
+                    String bodyForCache;
                     try {
                         if (negotiated.requestCodec() != null) {
                             Map<String, Object> decoded = bytes.length == 0
                                     ? Map.of()
                                     : negotiated.requestCodec().decode(bytes, md.getInputType());
+                            // The authorizer sees what was decoded, not opaque bytes. Written before
+                            // the overlay, which changes nested maps in place.
+                            bodyForAuth = bytes.length == 0 ? "" : requestBuilder.decodedBodyJson(decoded);
+                            bodyForCache = bytes.length == 0 ? "" : null;
                             requestMap = requestBuilder.buildRequestMapFromDecoded(
                                     md.getInputType(), pathVars, queryParams, decoded, route.getHttpBody());
-                            bodyForAuth = null; // the authorizer sees arguments, not opaque bytes
                         } else {
                             String body = new String(bytes, StandardCharsets.UTF_8);
                             requestMap = requestBuilder.buildRequestMap(
                                     md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
                             bodyForAuth = body;
+                            bodyForCache = body;
                         }
                         if (etagField != null) ResourceEtags.applyIfMatch(requestMap, etagField, ifMatch.tag());
                     } catch (StatusRuntimeException e) {
@@ -853,7 +871,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     return authEnforcer
                             .enforce(
                                     route,
-                                    authArguments(pathVars, queryParams),
+                                    authArguments(route, ctx, pathVars, queryParams),
                                     bodyForAuth,
                                     exchange.getRequest().getHeaders().asMultiValueMap(),
                                     dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
@@ -864,7 +882,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                                     ctx,
                                     metadata,
                                     responseCodec == null ? "application/json" : responseCodec.mediaType(),
-                                    bodyForAuth != null ? bodyForAuth : bytes.length == 0 ? "" : null,
+                                    bodyForCache,
                                     dispatcher
                                             .dispatchMessage(route, ctx, requestMap, metadata)
                                             .handle((message, sink) -> {
@@ -954,7 +972,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     return authEnforcer
                             .enforce(
                                     route,
-                                    authArguments(pathVars, queryParams),
+                                    authArguments(route, ctx, pathVars, queryParams),
                                     bodyForAuth,
                                     exchange.getRequest().getHeaders().asMultiValueMap(),
                                     dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
@@ -1041,7 +1059,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     return authEnforcer
                             .enforce(
                                     route,
-                                    authArguments(pathVars, queryParams),
+                                    authArguments(route, ctx, pathVars, queryParams),
                                     bodyForAuth,
                                     exchange.getRequest().getHeaders().asMultiValueMap(),
                                     dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
@@ -1139,7 +1157,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
         return authEnforcer
                 .enforce(
                         route,
-                        authArguments(pathVars, queryParams),
+                        authArguments(route, ctx, pathVars, queryParams),
                         null,
                         exchange.getRequest().getHeaders().asMultiValueMap(),
                         dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
@@ -1283,15 +1301,108 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
     }
 
     /**
-     * Normalised request inputs handed to the {@code GatewayAuthorizer}: path variables merged
-     * with query parameters. Path variables win on key collision — they are structural to the
-     * route, whereas a query parameter is caller-supplied and must not be able to shadow the
-     * object id a per-object authorizer is about to check.
+     * HTTP 400 when two query parameters give one request field different values; {@code null}
+     * lets the request through. A merge route sends its parameters to every source, so each is checked.
      */
-    private static Map<String, Object> authArguments(Map<String, String> pathVars, Map<String, String> queryParams) {
-        Map<String, Object> args = new java.util.HashMap<>(queryParams);
-        args.putAll(pathVars);
+    private Mono<Void> rejectAmbiguousQueryParameters(
+            ServerWebExchange exchange,
+            RouteDefinition route,
+            ServiceEndpointContext ctx,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams) {
+        if (queryParams.size() < 2) return null;
+        List<String> ambiguous = inputTypes(route, ctx).stream()
+                .flatMap(input ->
+                        QueryParameterValidator.ambiguousParameters(input, queryParams, pathVars.keySet()).stream())
+                .distinct()
+                .toList();
+        if (ambiguous.isEmpty()) return null;
+        var failure = QueryParameterValidator.ambiguityFailure(ambiguous);
+        return writeRenderedError(
+                exchange, HttpStatus.BAD_REQUEST, failure.status(), GatewayErrorDetails.of(List.of(failure.detail())));
+    }
+
+    /** The request messages the route's parameters are bound to: one, or one per merge source. */
+    private List<Descriptor> inputTypes(RouteDefinition route, ServiceEndpointContext ctx) {
+        if (!route.isMerge()) {
+            return ctx.lookupMethod(route.getFullServiceName(), route.getMethodName())
+                    .map(md -> List.of(md.getInputType()))
+                    .orElse(List.of());
+        }
+        return route.getMergeSpec().sources().stream()
+                .flatMap(source -> registry
+                        .findBySourceMethod(source.endpoint(), source.fullServiceName(), source.methodName())
+                        .map(registry::contextFor)
+                        .flatMap(c -> c.lookupMethod(source.fullServiceName(), source.methodName()))
+                        .stream())
+                .<Descriptor>map(md -> md.getInputType())
+                .toList();
+    }
+
+    private Map<String, Object> authArguments(
+            RouteDefinition route,
+            ServiceEndpointContext ctx,
+            Map<String, String> pathVars,
+            Map<String, String> queryParams) {
+        // A passthrough request is forwarded as sent, so its names are the backend's to read.
+        return authArguments(pathVars, queryParams, route.isPassthrough() ? List.of() : inputTypes(route, ctx));
+    }
+
+    /**
+     * Normalised request inputs handed to the {@code GatewayAuthorizer}: path variables merged
+     * with query parameters. A name that is a request field appears under both its proto and its
+     * JSON spelling, as the backend accepts either. Path variables win on collision: they are
+     * structural to the route, whereas a query parameter is caller-supplied and must not be able to
+     * shadow the object id a per-object authorizer is about to check.
+     */
+    static Map<String, Object> authArguments(
+            Map<String, String> pathVars, Map<String, String> queryParams, List<Descriptor> inputs) {
+        Set<String> bound = pathVars.keySet().stream()
+                .flatMap(name -> spellings(name, inputs).stream())
+                .map(GrpcRequestBuilder::jsonSpelling)
+                .collect(Collectors.toSet());
+        Map<String, Object> args = new java.util.HashMap<>();
+        queryParams.forEach((name, first) -> args.put(name, argumentValue(queryParams, name, inputs)));
+        args.keySet().removeIf(name -> isLookalike(name, inputs));
+        // ?channelId= must not sit beside {channel_id}: the request map gives the path's value to both.
+        args.keySet()
+                .removeIf(name -> spellings(name, inputs).stream()
+                        .anyMatch(spelling -> bound.contains(GrpcRequestBuilder.jsonSpelling(spelling))));
+        List.copyOf(args.keySet())
+                .forEach(name ->
+                        spellings(name, inputs).forEach(spelling -> args.putIfAbsent(spelling, args.get(name))));
+        pathVars.forEach((name, value) -> spellings(name, inputs).forEach(spelling -> args.put(spelling, value)));
         return args;
+    }
+
+    /**
+     * Every value of a parameter the backend receives more than one of: a repeated field, or any
+     * name on a request whose type is unknown here, since the whole query is then forwarded.
+     */
+    private static Object argumentValue(Map<String, String> queryParams, String name, List<Descriptor> inputs) {
+        List<String> all = dev.appiaworks.shiguchi.rest.QueryParameters.all(queryParams, name);
+        boolean everyValue =
+                inputs.isEmpty() || inputs.stream().anyMatch(i -> GrpcRequestBuilder.takesEveryValue(i, name));
+        if (!everyValue || all.isEmpty()) return queryParams.get(name);
+        return all.size() > 1 ? all : all.get(0);
+    }
+
+    /**
+     * A name that binds nothing but reads like a field: {@code ?docId=} where {@code doc_id} has
+     * another JSON name. Passed on, an authorizer would take it for the field's value.
+     */
+    private static boolean isLookalike(String name, List<Descriptor> inputs) {
+        var fields =
+                inputs.stream().flatMap(input -> input.getFields().stream()).toList();
+        return fields.stream().noneMatch(f -> name.equals(f.getName()) || name.equals(f.getJsonName()))
+                && fields.stream().anyMatch(f -> name.equals(GrpcRequestBuilder.jsonSpelling(f.getName())));
+    }
+
+    private static Set<String> spellings(String name, List<Descriptor> inputs) {
+        Set<String> names = new java.util.LinkedHashSet<>();
+        names.add(name);
+        inputs.forEach(input -> names.addAll(QueryParameterValidator.spellings(input, name)));
+        return names;
     }
 
     /** A JSON answer from the dispatcher, indented when the service prints pretty. */
@@ -1903,7 +2014,20 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .orElseThrow(() -> new IllegalStateException("merge source method not found: " + first.label()));
 
         try {
-            return requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
+            List<Descriptor> inputs = new java.util.ArrayList<>(inputTypes(route, ctx));
+            inputs.add(0, md.getInputType());
+            Map<String, Object> args = requestBuilder.buildMergeRequestMap(inputs, pathVars, queryParams, body);
+            requestBuilder.bindSources(args, inputTypes(route, ctx), pathVars, queryParams);
+            // Before any source is called: one refusing its input mid-merge would be too late.
+            route.getMergeSpec()
+                    .sources()
+                    .forEach(source -> registry.findBySourceMethod(
+                                    source.endpoint(), source.fullServiceName(), source.methodName())
+                            .map(registry::contextFor)
+                            .ifPresent(c -> c.lookupMethod(source.fullServiceName(), source.methodName())
+                                    .ifPresent(m -> ClientInput.requireExactScalars(
+                                            args, m.getInputType(), c.getEnumValueOriginals()))));
+            return args;
         } catch (tools.jackson.core.JacksonException e) {
             throw io.grpc.Status.INVALID_ARGUMENT
                     .withDescription("Request body: " + e.getMessage())
@@ -2052,7 +2176,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     return authEnforcer
                             .enforce(
                                     route,
-                                    authArguments(pathVars, queryParams),
+                                    authArguments(route, ctx, pathVars, queryParams),
                                     body,
                                     exchange.getRequest().getHeaders().asMultiValueMap(),
                                     dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)
@@ -2153,7 +2277,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     return authEnforcer
                             .enforce(
                                     route,
-                                    authArguments(pathVars, queryParams),
+                                    authArguments(route, ctx, pathVars, queryParams),
                                     body,
                                     exchange.getRequest().getHeaders().asMultiValueMap(),
                                     dev.appiaworks.shiguchi.authz.AuthorizationRequest.Surface.REST)

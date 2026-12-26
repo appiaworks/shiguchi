@@ -13,6 +13,8 @@ import dev.openfga.sdk.api.client.model.ClientCheckResponse;
 import dev.openfga.sdk.api.client.model.ClientTupleKey;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
@@ -153,11 +155,14 @@ public class OpenFgaGatewayAuthorizer implements GatewayAuthorizer {
                 return Mono.empty(); // no object-level rule declared for this route
             }
             Object rawId = request.arguments().get(permission.idArgument());
-            if (rawId == null || rawId.toString().isBlank()) {
+            // A repeated field sent twice arrives as a list: every element needs the relation.
+            Collection<?> ids = rawId instanceof Collection<?> many ? many : Collections.singletonList(rawId);
+            if (ids.isEmpty()
+                    || ids.stream().anyMatch(id -> id == null || id.toString().isBlank())) {
                 return Mono.error(new AccessDeniedException(
                         "Cannot authorize: no value for '" + permission.idArgument() + "' in request"));
             }
-            checks.add(new Check(permission.relation(), permission.objectRef(rawId.toString())));
+            ids.forEach(id -> checks.add(new Check(permission.relation(), permission.objectRef(id.toString()))));
         }
 
         Authentication auth = request.authentication();

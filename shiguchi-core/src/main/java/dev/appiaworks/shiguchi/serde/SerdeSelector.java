@@ -4,6 +4,8 @@ import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.util.JsonFormat;
 import dev.appiaworks.protobuf.extras.serde.AbstractDynamicSerializer;
+import dev.appiaworks.protobuf.extras.serde.AmbiguousJson;
+import dev.appiaworks.protobuf.extras.serde.ExactScalars;
 import dev.appiaworks.protobuf.extras.serde.JsonFactories;
 import dev.appiaworks.protobuf.extras.serde.JsonPrintOptions;
 import dev.appiaworks.protobuf.extras.serde.ProjectionNode;
@@ -16,8 +18,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonEncoding;
 import tools.jackson.core.JsonGenerator;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.core.util.ByteArrayBuilder;
 import tools.jackson.databind.DeserializationFeature;
@@ -40,9 +44,16 @@ import tools.jackson.databind.json.JsonMapper;
 public class SerdeSelector {
 
     private static final JsonFactory JSON_FACTORY = JsonFactories.create();
-    // Reads a request body into a Map. Jackson 3 rejects trailing tokens by default; Jackson 2 did
-    // not, and the Tier 2 parser does not either, so the tiers keep agreeing on what they accept.
-    private static final JsonMapper MAPPER = JsonMapper.builder(JSON_FACTORY)
+    // Reads a request body into a Map. A repeated key or content after the value is refused, as on
+    // the REST surface.
+    private static final JsonMapper MAPPER = JsonMapper.builder(JSON_FACTORY
+                    .rebuild()
+                    .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
+
+    private static final JsonMapper LENIENT_MAPPER = JsonMapper.builder(JSON_FACTORY)
             .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
@@ -179,12 +190,47 @@ public class SerdeSelector {
         return tier1.defaultInstanceFor(descriptor);
     }
 
+    private static io.grpc.StatusRuntimeException invalidRequest(String reason) {
+        return io.grpc.Status.INVALID_ARGUMENT
+                .withDescription("Request body: " + reason)
+                .asRuntimeException();
+    }
+
     public DynamicMessage deserialize(
             String json, Descriptor descriptor, ServiceEndpointContext ctx, JsonFormat.TypeRegistry typeRegistry)
             throws Exception {
 
+        // None of the readers below refuses every ambiguous document, so the text is read once
+        // first. Only direct calls take this method; proxied requests are bound from a Map.
+        Object parsed;
+        try {
+            parsed = MAPPER.readValue(json, Object.class);
+        } catch (JacksonException e) {
+            // Text that is not JSON at all keeps failing as it did; only what a lenient reader
+            // would have accepted is reported as ambiguous.
+            try {
+                LENIENT_MAPPER.readValue(json, Object.class);
+            } catch (JacksonException malformed) {
+                throw e;
+            }
+            throw invalidRequest("a repeated key or content after the JSON value");
+        }
+        String ambiguity = AmbiguousJson.find(parsed, descriptor);
+        if (ambiguity != null) throw invalidRequest(ambiguity);
+        // None of them refuses every number the backend would receive as another value either.
+        String inexact = ExactScalars.find(parsed, descriptor);
+        if (inexact != null) throw invalidRequest(inexact);
+
         // Tier 2 and 3 both use DynamicMessage — skip Tier 1 (requires concrete class)
         Optional<AbstractDynamicSerializer> tier2 = ctx.serializerFor(descriptor);
+        // The compiled and reflective readers drop a number an open enum does not declare
+        // (JsonFormat keeps it), so a document holding one is bound from the parsed map.
+        if ((tier2.isPresent() || tier3NeedsMapping(descriptor)) && parsed instanceof Map<?, ?>) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> map = (Map<String, Object>) parsed;
+            Map<String, Object> kept = ExactScalars.keepUnknownEnumNumbers(map, descriptor);
+            if (kept != map) return deserializeFromMap(kept, descriptor, ctx);
+        }
         if (tier2.isPresent()) {
             DynamicMessage.Builder builder = DynamicMessage.newBuilder(descriptor);
             try (var parser = JSON_FACTORY.createParser(json)) {
@@ -195,8 +241,11 @@ public class SerdeSelector {
 
         // Tier 3
         if (tier3NeedsMapping(descriptor)) {
+            if (parsed != null && !(parsed instanceof Map<?, ?>)) {
+                throw invalidRequest("a JSON object is required");
+            }
             @SuppressWarnings("unchecked")
-            Map<String, Object> map = MAPPER.readValue(json, Map.class);
+            Map<String, Object> map = (Map<String, Object>) parsed;
             return ProtoMapConverter.dynamicFromMap(map, descriptor);
         }
         return tier3.jsonToRequest(descriptor, typeRegistry, json);

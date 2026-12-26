@@ -19,6 +19,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -234,6 +235,11 @@ public class GrpcBatchDataLoaderRegistrar {
     /** The route behind the gRPC loader {@code name} (a type, or {@code Type#by:field}); null when there is none. */
     RouteDefinition routeOf(String name) {
         return routesByType.get(name);
+    }
+
+    /** The routes of every gRPC loader, by-id and one-to-many: one snapshot, safe to read during a rescan. */
+    Collection<RouteDefinition> loaderRoutes() {
+        return routesByType.values();
     }
 
     /**

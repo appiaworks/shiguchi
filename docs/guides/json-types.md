@@ -198,9 +198,46 @@ Server logs and the `cursus` CLI are not client output and are not covered here.
   Duration of `"ninety minutes"`, an `Int32Value` of `"abc"`. Timestamps are strict RFC 3339,
   so `2026-13-01T00:00:00Z` is rejected rather than rolled over into the next year. JSON `null`
   means the field is unset.
-- **Plain fields are coerced unless you ask for strict input.** By default the gateway's fast
-  parser turns a value that does not fit a plain field into the field's default: `"abc"` for an
-  `int32` becomes `0`. Set `shiguchi.json.strict-input: true` to refuse it instead, as below.
+- **Integers are never changed on the way through.** One the field cannot hold is refused
+  in every mode, as [below](#numbers-are-always-checked).
+- **Text is never made up from another JSON type.** A number, a bool, an array or an object in a
+  `string` or `bytes` field is refused in every mode, as [below](#numbers-are-always-checked).
+
+### Numbers are always checked
+
+A `GatewayAuthorizer` or `GatewayPolicy` is shown the request as the client wrote it, so the
+gateway must not send the backend a different number. Whatever `strict-input` says, these answer
+HTTP 400 (`INVALID_ARGUMENT`), for every integer type, in a field, an array, a map key or value
+or a wrapper, from the body, an NDJSON line, a path variable, a query parameter or a GraphQL
+argument:
+
+- a value out of range (`4294967301` for an `int32`, `-1` for a `uint32`), with a fraction
+  (`1.5`), not a number (`"abc"`), or of another JSON type (`true`, or a single value where an
+  array or an object belongs);
+- another spelling of a whole number that proto3 JSON would accept: `1.0`, `1e1`, `"007"`,
+  `"+7"`, `"-0"`, and the same in map keys. Send plain decimal, as a number or a string: `7`,
+  `"7"`, `-7`.
+
+A `string` or `bytes` field, element, map value or wrapper takes a JSON string only: `{"id": 1e1}`,
+`{"id": 42}` and `{"id": true}` answer `400`, and so does text holding half of a surrogate pair,
+which has no UTF-8 form. Send `"42"`. A `FieldMask` takes a string, or its object form, and an enum
+does not take a bool.
+
+#### Enum values
+
+A request's enum takes a declared value name, or a number as a JSON number. Anything else written as
+text answers `400` and never reaches the backend: `"all"` or `""` where the value is `ALL`, and a
+number in quotes (`"1"`, `?status=1`), so a query parameter or path variable takes names only. This
+holds for bodies, query parameters, path variables, GraphQL arguments and merge routes. For a
+`REST_DOWNSTREAM` backend the OpenAPI document's own spelling (`active`) is declared too. There is
+no setting to turn it off. With `case-insensitive-enums`, a name in another case is declared.
+
+A number an open (proto3) enum does not declare is sent on as that number. A closed enum refuses it.
+Responses are unaffected: a value a backend adds later does not fail the call.
+
+`float` and `double` take numbers and numeric text the field can hold (plus `"NaN"`, `"Infinity"`, `"-Infinity"`) and `bool`
+takes `true`, `false`, `"true"` or `"false"`. The standalone `ProtoJson` library keeps proto3
+JSON's spellings. Raw `HttpBody` requests and passthrough routes are forwarded as sent.
 
 ### Strict input
 
@@ -217,23 +254,25 @@ the field, its type and the value, on REST bodies and GraphQL arguments alike:
 Invalid int32 value 'abc': acme.Order.quantity takes a whole number from -2147483648 to 2147483647
 ```
 
-The rules are proto3 JSON's:
+The rules are proto3 JSON's, with the checks above on top:
 
 | Field | Accepted | Refused |
 | --- | --- | --- |
-| integers | a number or a numeric string, whole and in range: `7`, `"7"`, `1e2` | `1.5`, `"abc"`, `2147483648` for an `int32`, `-1` for a `uint32`, `true` |
+| integers | a number or a string in plain decimal, whole and in range: `7`, `"7"` | `1.5`, `"abc"`, `2147483648` for an `int32`, `-1` for a `uint32`, `true` |
 | `float`, `double` | a number, a numeric string, `"NaN"`, `"Infinity"`, `"-Infinity"` | `"one"`, `1e39` for a `float` |
 | `bool` | `true`, `false`, `"true"`, `"false"` | `1`, `"yes"` |
 | `string` | a JSON string | `12`, `{}` |
 | `bytes` | base64, standard or URL-safe | anything else |
-| enum | a value name or number; an unknown one is ignored | `true`, `1.5` |
+| enum | a declared value name, or a number | an unknown name, a number in quotes, `true`, `1.5`, an undeclared number for a closed enum |
 | message, `repeated`, `map` | an object, an array, an object | anything else; `null` inside an array or as a map value |
 
-Unknown fields and unknown enum names are ignored either way, and well-known and mapped types
+Unknown fields are ignored either way, unknown enum names are refused either way (see
+[Enum values](#enum-values)), and well-known and mapped types
 follow the rules above this section in both modes. The fast compiled parser and the reflective
 one read through the same rules, so which one serves a type makes no difference to what is
-accepted. Types that reach `google.protobuf.Any` are parsed by `JsonFormat`, which applies its
-own proto3 rules in both modes.
+accepted. A `google.protobuf.Any` in a request is read by its own two fields, `typeUrl` and `value`
+(base64). The packed form, `{"@type": ..., ...}`, is not unpacked: the backend receives an empty
+`Any`, although an authorizer sees the content in the body.
 
 It is off by default because it can start refusing requests the gateway has been accepting:
 turn it on, watch the 400s, and fix the clients that relied on the coercion.
@@ -448,7 +487,7 @@ shiguchi:
     timestamp:
       accept-epoch-millis: false  # also read a JSON number of epoch millis on input
     int64-as: STRING        # STRING ("42", proto3) | NUMBER (42; exact only below 2^53 in JS)
-    strict-input: false     # true: refuse "abc" for an int32 with a 400 instead of reading 0
+    strict-input: false     # true: refuse any value that does not fit its field with a 400
 ```
 
 Switching a type off restores the plain proto3 object form on every surface, which is what
