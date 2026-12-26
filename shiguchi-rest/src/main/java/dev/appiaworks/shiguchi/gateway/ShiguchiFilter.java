@@ -829,7 +829,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                     io.grpc.Status.INVALID_ARGUMENT.withDescription(
                             "If-Match names more than one entity tag; the request's etag field holds one"));
         }
-        String etagField = ifMatch == null || ifMatch.tag() == null
+        ResourceEtags.EtagField etagField = ifMatch == null || ifMatch.tag() == null
                 ? null
                 : ResourceEtags.requestField(md.getInputType(), route.getHttpBody());
 
