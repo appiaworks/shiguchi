@@ -183,13 +183,30 @@ operation in the OpenAPI document — see [configuration.md](../reference/config
 Scopes are a property of the caller alone; they cannot say "may this caller read **order 42**".
 For that the annotation carries `authz` rules naming the request field that holds the object id,
 and your own `GatewayAuthorizer` bean asks a policy engine. `AuthorizationRequest` hands it the
-matched route, the `Authentication`, the request arguments and, on REST, the raw body. The
+matched route, the `Authentication`, the request arguments and, on REST, the body. The
 contract, the non-blocking rule, and a composed example are in
 [configuration.md](../reference/configuration.md#per-object-authorization); the annotation is in
 [graphql-annotations.md](graphql-annotations.md#authz--object-level-authorization);
 [`sample-openfga-authz`](../../samples/sample-openfga-authz) and
 [`sample-opa-authz`](../../samples/sample-opa-authz) are the two shapes a policy engine usually
 takes.
+
+#### What the authorizer sees of a REST request
+
+- `arguments` holds the path variables and query parameters. A query parameter or path variable
+  overrides the same field of the body before the request is sent, so a rule about a field must
+  look in `arguments` first and in `body` only when the field is not there.
+- `body` is the request as sent for JSON, and the decoded request as JSON (bytes in base64) for a
+  body a `RestBodyCodec` reads, such as Avro.
+- `body` is `null` for a raw `google.api.HttpBody` request and for a client-streaming request
+  (NDJSON or upload), which are not collected before the check, and on passthrough
+  (`REST_DOWNSTREAM`) routes. An authorizer that needs a value from it should deny when it is
+  missing.
+- Read field names under both spellings (`user_id` and `userId`): the body may use either, never
+  both. A body that could be read two ways is answered `400` and never reaches the backend: a
+  repeated key, both spellings of one field, two members of one `oneof`, or content after the
+  JSON value. The check runs when the request is decoded, which may be after the authorizer, so
+  an authorizer can be shown a body that is then refused.
 
 Methods can also carry `tags` (`(shiguchi.method).tags`, or `operation-tags` for `REST_DOWNSTREAM`): free-form labels such as `pii`. They are facts on the route (`RouteDefinition.getTags()`, listed in the routes report) and do nothing unless your `GatewayAuthorizer` or another hook reads them.
 

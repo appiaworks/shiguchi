@@ -550,8 +550,13 @@ inputs, which is what the SPI hands you.
 
 `AuthorizationRequest` carries the matched `route`, the `authentication`, the request
 `arguments` (REST: path variables merged with query parameters, path variables winning on
-collision; GraphQL: the resolved field arguments) and, on REST only, the raw `body`. An argument
+collision; GraphQL: the resolved field arguments) and, on REST only, the `body`. An argument
 sent as `null` is left out of `arguments`, the same as one the client did not send.
+
+`body` is the JSON as sent, or for a codec request (Avro) the decoded request as JSON. It is
+`null` for a raw `google.api.HttpBody` request, a client-streaming request and a passthrough
+route, and a query parameter or path variable overrides the same field of the body
+([security.md](../guides/security.md#what-the-authorizer-sees-of-a-rest-request)).
 
 The route also carries any `authz` rules declared on the proto annotation (see
 [graphql-annotations.md](../guides/graphql-annotations.md#authz--object-level-authorization)), which is the

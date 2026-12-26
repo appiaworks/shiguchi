@@ -2,10 +2,12 @@ package dev.appiaworks.shiguchi.rest;
 
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
+import dev.appiaworks.protobuf.extras.serde.AmbiguousJson;
 import dev.appiaworks.protobuf.extras.serde.JsonFactories;
 import dev.appiaworks.shiguchi.config.GatewayProperties;
 import dev.appiaworks.shiguchi.config.RestConfig;
 import dev.appiaworks.shiguchi.routing.ConventionArgMapper;
+import io.grpc.Status;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -13,6 +15,7 @@ import java.util.Map;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
@@ -39,11 +42,15 @@ public class GrpcRequestBuilder {
 
     // Not sourced from the Spring context: the request parsing must not change with the application's
     // own mapper settings. Thread-safe for all read/write operations.
-    // Jackson 3 sorts properties alphabetically and rejects trailing tokens by default; Jackson 2 did
-    // neither, so both stay off. The factory carries Jackson 2's read limits and number handling.
-    private static final ObjectMapper MAPPER = JsonMapper.builder(JsonFactories.create())
+    // Jackson 3 sorts properties alphabetically by default; Jackson 2 did not, so that stays off.
+    // The factory carries Jackson 2's read limits and number handling. A repeated key or content
+    // after the value is refused: an authorizer reading the body could take the other reading.
+    private static final ObjectMapper MAPPER = JsonMapper.builder(JsonFactories.create()
+                    .rebuild()
+                    .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .build())
             .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
-            .disable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
     /** Query params carrying paging/sorting conventions, handed to {@link ConventionArgMapper}. */
@@ -119,17 +126,49 @@ public class GrpcRequestBuilder {
             String bodyField)
             throws Exception {
 
-        Map<String, Object> merged = new HashMap<>();
+        Map<String, Object> merged = readBody(inputDescriptor, body, bodyField);
+        return overlay(merged, inputDescriptor, pathVars, queryParams);
+    }
 
-        // 1. Start with body — stream JSON directly into merged, avoiding intermediate Map allocation
+    // 1. Start with body — stream JSON directly into the map, avoiding intermediate Map allocation
+    private static Map<String, Object> readBody(Descriptor inputDescriptor, String body, String bodyField) {
+        Map<String, Object> merged = new HashMap<>();
         if (body != null && !body.isBlank() && !body.equals("{}")) {
             if (isNamedBodyField(bodyField)) {
                 merged.put(bodyKey(inputDescriptor, bodyField), MAPPER.readValue(body, Object.class));
             } else {
                 MAPPER.readerForUpdating(merged).readValue(body);
             }
+            requireUnambiguous(merged, inputDescriptor);
         }
-        return overlay(merged, inputDescriptor, pathVars, queryParams);
+        return merged;
+    }
+
+    /** Refuses a body that can be read two ways, before the overlay folds the spellings together. */
+    private static void requireUnambiguous(Map<String, Object> body, Descriptor descriptor) {
+        String reason = AmbiguousJson.find(body, descriptor);
+        if (reason != null) {
+            throw Status.INVALID_ARGUMENT
+                    .withDescription("Request body: " + reason)
+                    .asRuntimeException();
+        }
+    }
+
+    /** A codec-decoded request as the JSON an authorizer reads; bytes are base64. */
+    public String decodedBodyJson(Map<String, Object> decodedBody) {
+        return MAPPER.writeValueAsString(decodedBody);
+    }
+
+    /**
+     * The request map of a merge: built for the first of {@code sources}, but the body must read one
+     * way for every one of them, as each is sent what it names.
+     */
+    public Map<String, Object> buildMergeRequestMap(
+            List<Descriptor> sources, Map<String, String> pathVars, Map<String, String> queryParams, String body)
+            throws Exception {
+        Map<String, Object> merged = readBody(sources.get(0), body, null);
+        sources.stream().skip(1).forEach(source -> requireUnambiguous(merged, source));
+        return overlay(merged, sources.get(0), pathVars, queryParams);
     }
 
     /** True when the rule maps the body onto one request field rather than the whole message. */
@@ -164,6 +203,7 @@ public class GrpcRequestBuilder {
             } else {
                 merged.putAll(decodedBody);
             }
+            requireUnambiguous(merged, inputDescriptor);
         }
         return overlay(merged, inputDescriptor, pathVars, queryParams);
     }
@@ -344,6 +384,15 @@ public class GrpcRequestBuilder {
             if (field != null && !field.getName().equals(key) && cursor.containsKey(field.getName())) {
                 Object underProtoName = cursor.remove(field.getName());
                 if (!(existing instanceof Map<?, ?>)) existing = underProtoName;
+            }
+            // Query and path values override the body, so they replace another member of their
+            // oneof: left in the map, the field order would decide which one the backend gets.
+            if (field != null && field.getRealContainingOneof() != null) {
+                for (FieldDescriptor other : field.getRealContainingOneof().getFields()) {
+                    if (other == field) continue;
+                    cursor.remove(other.getJsonName());
+                    cursor.remove(other.getName());
+                }
             }
             if (i == segments.length - 1) {
                 cursor.put(key, value);

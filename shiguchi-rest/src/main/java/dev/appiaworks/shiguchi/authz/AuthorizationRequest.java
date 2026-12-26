@@ -33,16 +33,19 @@ import org.springframework.security.core.Authentication;
  * whose value is {@code null} (a GraphQL client may send one explicitly) is left out, so it looks the
  * same as one the client did not send. Nulls nested inside a list or map value are kept.
  *
- * <p>{@code body} is the raw request payload and is only populated for REST. It is
- * {@code null} on the GraphQL surface, where the equivalent data is already in
- * {@code arguments}. Authorizers that need it must null-check.
+ * <p>{@code body} is the request payload and is only populated for REST: the JSON as sent, or the
+ * decoded request as JSON for a body a {@code RestBodyCodec} reads. A query parameter or path
+ * variable overrides the same field of the body. It is {@code null} for a raw
+ * {@code google.api.HttpBody} request, a client-streaming request, a passthrough route and on the
+ * GraphQL surface, where the equivalent data is already in {@code arguments}. Authorizers that
+ * need it must null-check, and should deny when they need a value they cannot see.
  *
  * @param route the matched route being authorized
  * @param authentication the caller, never null — an unauthenticated caller is represented
  *     by a token whose {@code isAuthenticated()} returns false rather than by null
  * @param arguments normalised request inputs, never null (empty when there are none), with
  *     null-valued entries omitted
- * @param body raw REST request body, or null on non-REST surfaces
+ * @param body REST request body as JSON or as sent, or null (see above)
  * @param headers the request headers, case-insensitive and read-only, with {@code authorization}
  *     and {@code cookie} removed; empty when the surface supplies none
  * @param surface the surface the request arrived on, or null when the caller did not say

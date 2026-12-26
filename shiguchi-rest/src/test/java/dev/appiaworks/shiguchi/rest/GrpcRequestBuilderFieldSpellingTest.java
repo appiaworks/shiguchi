@@ -137,11 +137,9 @@ class GrpcRequestBuilderFieldSpellingTest {
     }
 
     @Test
-    @DisplayName("GIVEN a body using either or both spellings WHEN built SHOULD keep only the path value")
+    @DisplayName("GIVEN a body using either spelling WHEN built SHOULD keep only the path value")
     void given_bodySpellings_when_built_should_preferPath() throws Exception {
-        for (String body : new String[] {
-            "{\"channel_id\":\"B\"}", "{\"channelId\":\"B\"}", "{\"channel_id\":\"B\",\"channelId\":\"C\"}"
-        }) {
+        for (String body : new String[] {"{\"channel_id\":\"B\"}", "{\"channelId\":\"B\"}"}) {
             assertThat(builder.buildRequestMap(listInput, Map.of("channel_id", "A"), Map.of(), body))
                     .as(body)
                     .isEqualTo(Map.of("channelId", "A"));

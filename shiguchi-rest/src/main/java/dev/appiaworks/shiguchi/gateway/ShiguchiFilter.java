@@ -837,19 +837,25 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .flatMap(bytes -> {
                     Map<String, Object> requestMap;
                     String bodyForAuth;
+                    // What keys a cached answer; null for codec bytes, which are not cached.
+                    String bodyForCache;
                     try {
                         if (negotiated.requestCodec() != null) {
                             Map<String, Object> decoded = bytes.length == 0
                                     ? Map.of()
                                     : negotiated.requestCodec().decode(bytes, md.getInputType());
+                            // The authorizer sees what was decoded, not opaque bytes. Written before
+                            // the overlay, which changes nested maps in place.
+                            bodyForAuth = bytes.length == 0 ? "" : requestBuilder.decodedBodyJson(decoded);
+                            bodyForCache = bytes.length == 0 ? "" : null;
                             requestMap = requestBuilder.buildRequestMapFromDecoded(
                                     md.getInputType(), pathVars, queryParams, decoded, route.getHttpBody());
-                            bodyForAuth = null; // the authorizer sees arguments, not opaque bytes
                         } else {
                             String body = new String(bytes, StandardCharsets.UTF_8);
                             requestMap = requestBuilder.buildRequestMap(
                                     md.getInputType(), pathVars, queryParams, body, route.getHttpBody());
                             bodyForAuth = body;
+                            bodyForCache = body;
                         }
                         if (etagField != null) ResourceEtags.applyIfMatch(requestMap, etagField, ifMatch.tag());
                     } catch (StatusRuntimeException e) {
@@ -876,7 +882,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                                     ctx,
                                     metadata,
                                     responseCodec == null ? "application/json" : responseCodec.mediaType(),
-                                    bodyForAuth != null ? bodyForAuth : bytes.length == 0 ? "" : null,
+                                    bodyForCache,
                                     dispatcher
                                             .dispatchMessage(route, ctx, requestMap, metadata)
                                             .handle((message, sink) -> {
@@ -2007,7 +2013,9 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
                 .orElseThrow(() -> new IllegalStateException("merge source method not found: " + first.label()));
 
         try {
-            Map<String, Object> args = requestBuilder.buildRequestMap(md.getInputType(), pathVars, queryParams, body);
+            List<Descriptor> inputs = new java.util.ArrayList<>(inputTypes(route, ctx));
+            inputs.add(0, md.getInputType());
+            Map<String, Object> args = requestBuilder.buildMergeRequestMap(inputs, pathVars, queryParams, body);
             requestBuilder.bindSources(args, inputTypes(route, ctx), pathVars, queryParams);
             return args;
         } catch (tools.jackson.core.JacksonException e) {
