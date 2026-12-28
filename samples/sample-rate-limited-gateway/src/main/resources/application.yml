@@ -5,6 +5,8 @@ spring:
   grpc:
     server:
       port: 9090   # the in-process catalog backend; the service entry below points at it
+      reflection:
+        enabled: true # the gateway discovers routes through it; off by default since Boot 4.2.1
 
 shiguchi:
   services:

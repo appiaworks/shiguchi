@@ -9,6 +9,8 @@ spring:
     server:
       # The in-process Author backend (AuthorBackend). In production it is a separate service.
       port: 9095
+      reflection:
+        enabled: true # the gateway discovers routes through it; off by default since Boot 4.2.1
 
 shiguchi:
   ui:

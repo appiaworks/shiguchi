@@ -16,7 +16,7 @@ val gatewayVersion = providers.gradleProperty("gatewayVersion").get()
 val flinkVersion = "2.3.0"
 
 dependencyManagement {
-    imports { mavenBom("org.springframework.boot:spring-boot-dependencies:4.2.0") }
+    imports { mavenBom("org.springframework.boot:spring-boot-dependencies:4.2.1") }
 }
 
 // Flink and Spring Boot both bring a logging backend. Spring Boot's (Logback, with log4j-to-slf4j

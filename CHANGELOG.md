@@ -15,11 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Spring Boot 4.2.1 (from 4.2.0), which manages Tomcat 11.0.30 and so fixes GHSA-hjgg-fgrg-v37h (`RewriteValve`) for the servlet UI starter. Nothing here configures that valve.
 - The `samples/` Gradle build now verifies third-party dependency checksums (`samples/gradle/verification-metadata.xml`), like the root build and `buildSrc`; this project's own `io.github.appiaworks` artifacts are trusted, not pinned.
 - With `shiguchi.cursus.admin.role` empty, the `gateway-push` endpoint's writes now answer `401` to an anonymous caller on their own, instead of relying on the security chain; reads are unchanged.
 
 ### Changed
 
+- **Upgrade note:** Spring Boot 4.2.1 no longer enables gRPC server reflection by default. A Spring gRPC backend that relies on it (route discovery does) needs `spring.grpc.server.reflection.enabled=true`; the samples set it.
 - Less allocation per request: GraphQL responses and arguments of map-free types are no longer copied for map conversion, boxed integers are range-checked without `BigInteger`, and the REST authorizer arguments spell each name once. Behaviour is unchanged.
 - The `GatewayPolicy` beans are looked up once after startup instead of on every request (about 2% of gateway CPU on REST). Prototype-scoped policies are still looked up per request.
 - Request-path logging does no work when its level is off: the outbound gRPC logging interceptor no longer wraps calls without DEBUG or TRACE, the access log builds no line when `dev.appiaworks.shiguchi.access` is below INFO, and the gRPC proxy builds its DEBUG caller hint only when DEBUG is on.
