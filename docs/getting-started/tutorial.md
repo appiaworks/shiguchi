@@ -303,7 +303,9 @@ not need a binding.
 UNIMPLEMENTED: Method not found: grpc.reflection.v1.ServerReflection/ServerReflectionInfo
 ```
 
-Either enable reflection on the backend (`ProtoReflectionServiceV1` for Java) or switch to a mode
+Either enable reflection on the backend (`ProtoReflectionServiceV1` for Java; with Spring gRPC on
+Spring Boot 4.2.1 or later, set `spring.grpc.server.reflection.enabled=true`, which is no longer the
+default) or switch to a mode
 that does not need it: `STATIC` reads compiled stubs off the gateway's classpath, `PB_FILE` reads
 a `FileDescriptorSet` you build with `protoc`. See [configuration.md](../reference/configuration.md).
 
