@@ -12,6 +12,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -36,7 +37,7 @@ import reactor.core.publisher.Mono;
  * Spring Security's {@code ServerAccessDeniedHandler} translates to HTTP 403.
  */
 @Component
-public class GatewayAuthorizationEnforcer {
+public class GatewayAuthorizationEnforcer implements SmartInitializingSingleton {
 
     /** Sentinel for "no security context present" — isAuthenticated() returns false. */
     private static final Authentication NO_AUTH = new UsernamePasswordAuthenticationToken("anon", null);
@@ -47,6 +48,10 @@ public class GatewayAuthorizationEnforcer {
     private final GatewayAuthorizer authorizer;
     private final ObjectProvider<GatewayPolicy> policies;
 
+    private volatile boolean startupComplete;
+    private volatile boolean prototypePolicies;
+    private volatile List<GatewayPolicy> resolvedChain;
+
     public GatewayAuthorizationEnforcer(GatewayAuthorizer authorizer) {
         this(authorizer, null);
     }
@@ -55,6 +60,11 @@ public class GatewayAuthorizationEnforcer {
     public GatewayAuthorizationEnforcer(GatewayAuthorizer authorizer, ObjectProvider<GatewayPolicy> policies) {
         this.authorizer = authorizer;
         this.policies = policies;
+    }
+
+    @Override
+    public void afterSingletonsInstantiated() {
+        startupComplete = true;
     }
 
     /**
@@ -111,16 +121,43 @@ public class GatewayAuthorizationEnforcer {
      */
     public boolean decidesPerCaller() {
         if (authorizer != null && authorizer.getClass() != ScopeGatewayAuthorizer.class) return true;
-        return policies != null && policies.stream().findAny().isPresent();
+        return !chain().isEmpty();
     }
 
     private Mono<Void> runPolicies(AuthorizationRequest request) {
-        if (policies == null) return Mono.empty();
-        List<GatewayPolicy> chain = policies.orderedStream().toList();
+        List<GatewayPolicy> chain = chain();
         if (chain.isEmpty()) return Mono.empty();
         return Flux.fromIterable(chain)
                 .concatMap(policy -> check(policy, request))
                 .then();
+    }
+
+    /**
+     * The policy beans in order. Looking them up costs reflection and a bean-name scan, so the list is
+     * kept, but only once startup has finished (before that a bean still in creation is left out) and
+     * only if a second lookup returns the same instances, which prototype beans do not.
+     */
+    private List<GatewayPolicy> chain() {
+        if (policies == null) return List.of();
+        List<GatewayPolicy> resolved = resolvedChain;
+        if (resolved != null) return resolved;
+        List<GatewayPolicy> found = policies.orderedStream().toList();
+        if (startupComplete && !prototypePolicies) {
+            if (sameInstances(found, policies.orderedStream().toList())) {
+                resolvedChain = found;
+            } else {
+                prototypePolicies = true;
+            }
+        }
+        return found;
+    }
+
+    private static boolean sameInstances(List<GatewayPolicy> first, List<GatewayPolicy> second) {
+        if (first.size() != second.size()) return false;
+        for (int i = 0; i < first.size(); i++) {
+            if (first.get(i) != second.get(i)) return false;
+        }
+        return true;
     }
 
     private static Mono<Void> check(GatewayPolicy policy, AuthorizationRequest request) {
