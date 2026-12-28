@@ -165,11 +165,9 @@ public final class StrictScalars {
             throw reject(fd, null, "does not take null here");
         }
         return switch (fd.getType()) {
-            case INT32, SINT32, SFIXED32 ->
-                integer(fd, v, -2147483648L, 2147483647L).intValue();
-            case UINT32, FIXED32 -> (int) integer(fd, v, 0, UINT32_MAX).longValue();
-            case INT64, SINT64, SFIXED64 ->
-                integer(fd, v, Long.MIN_VALUE, Long.MAX_VALUE).longValue();
+            case INT32, SINT32, SFIXED32 -> (int) integer(fd, v, -2147483648L, 2147483647L);
+            case UINT32, FIXED32 -> (int) integer(fd, v, 0, UINT32_MAX);
+            case INT64, SINT64, SFIXED64 -> integer(fd, v, Long.MIN_VALUE, Long.MAX_VALUE);
             case UINT64, FIXED64 -> uint64(fd, v);
             case FLOAT -> floating(fd, v, true);
             case DOUBLE -> floating(fd, v, false);
@@ -196,15 +194,28 @@ public final class StrictScalars {
 
     // ── Rules per kind ───────────────────────────────────────────────────────────────
 
-    private static BigInteger integer(FieldDescriptor fd, Object v, long min, long max) {
-        BigInteger n = whole(v);
-        if (n == null || n.compareTo(BigInteger.valueOf(min)) < 0 || n.compareTo(BigInteger.valueOf(max)) > 0) {
-            throw reject(fd, v, "takes a whole number from " + min + " to " + max);
+    private static long integer(FieldDescriptor fd, Object v, long min, long max) {
+        if (isBoxedIntegral(v)) {
+            long l = ((Number) v).longValue();
+            if (l >= min && l <= max) return l;
+        } else {
+            BigInteger n = whole(v);
+            if (n != null && n.compareTo(BigInteger.valueOf(min)) >= 0 && n.compareTo(BigInteger.valueOf(max)) <= 0) {
+                return n.longValue();
+            }
         }
-        return n;
+        throw reject(fd, v, "takes a whole number from " + min + " to " + max);
+    }
+
+    private static boolean isBoxedIntegral(Object v) {
+        return v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte;
     }
 
     private static long uint64(FieldDescriptor fd, Object v) {
+        if (isBoxedIntegral(v)) {
+            long l = ((Number) v).longValue();
+            if (l >= 0) return l; // a negative one is refused below
+        }
         BigInteger n = whole(v);
         if (n == null || n.signum() < 0 || n.compareTo(UINT64_MAX) > 0) {
             throw reject(fd, v, "takes a whole number from 0 to " + UINT64_MAX);
@@ -214,7 +225,7 @@ public final class StrictScalars {
 
     /** A whole number from a JSON number or a numeric string, or null; 1e2 and 100.0 count, 1.5 does not. */
     private static BigInteger whole(Object v) {
-        if (v instanceof Integer || v instanceof Long || v instanceof Short || v instanceof Byte) {
+        if (isBoxedIntegral(v)) {
             return BigInteger.valueOf(((Number) v).longValue());
         }
         if (v instanceof BigInteger b) return b;

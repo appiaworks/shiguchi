@@ -118,6 +118,11 @@ public final class QueryParameterValidator {
 
     private static String path(Descriptor input, String dottedName, Function<FieldDescriptor, String> spelling) {
         Descriptor type = input;
+        if (dottedName.indexOf('.') < 0) {
+            // the common case, without splitting and joining
+            FieldDescriptor field = type == null ? null : field(type, dottedName);
+            return field == null ? dottedName : spelling.apply(field);
+        }
         String[] segments = dottedName.split("\\.", -1);
         for (int i = 0; i < segments.length && type != null; i++) {
             FieldDescriptor field = field(type, segments[i]);
