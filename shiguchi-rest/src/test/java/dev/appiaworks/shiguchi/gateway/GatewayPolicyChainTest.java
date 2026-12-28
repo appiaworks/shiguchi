@@ -17,8 +17,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.BeanCreationException;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.support.BeanDefinitionBuilder;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.annotation.Order;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -208,5 +212,105 @@ class GatewayPolicyChainTest {
                 .verify();
         assertThat(seen.get().surface()).isEqualTo(AuthorizationRequest.Surface.GRAPHQL);
         assertThat(seen.get().headers()).containsKey("x-tenant").doesNotContainKeys("authorization", "cookie");
+    }
+
+    @Test
+    @DisplayName("GIVEN startup finished WHEN enforce repeats SHOULD stop looking the policies up")
+    void given_startupFinished_when_enforceRepeats_should_reuseTheChain() {
+        List<String> calls = new ArrayList<>();
+        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
+        factory.registerSingleton("first", new First(calls));
+        GatewayAuthorizationEnforcer enforcer =
+                new GatewayAuthorizationEnforcer(ALLOW, factory.getBeanProvider(GatewayPolicy.class));
+        enforcer.afterSingletonsInstantiated();
+
+        StepVerifier.create(enforcer.enforce(route())).expectComplete().verify();
+        factory.registerSingleton("late", new Second(calls));
+        StepVerifier.create(enforcer.enforce(route())).expectComplete().verify();
+
+        assertThat(calls).containsExactly("first", "first");
+    }
+
+    @Test
+    @DisplayName("GIVEN a Spring context WHEN refreshed SHOULD keep the chain without being told")
+    void given_springContext_when_refreshed_should_keepTheChain() {
+        List<String> calls = new ArrayList<>();
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(GatewayAuthorizer.class, () -> ALLOW);
+            context.registerBean("first", First.class, () -> new First(calls));
+            context.register(GatewayAuthorizationEnforcer.class);
+            context.refresh();
+            GatewayAuthorizationEnforcer enforcer = context.getBean(GatewayAuthorizationEnforcer.class);
+
+            StepVerifier.create(enforcer.enforce(route())).expectComplete().verify();
+            context.getBeanFactory().registerSingleton("late", new Second(calls));
+            StepVerifier.create(enforcer.enforce(route())).expectComplete().verify();
+        }
+
+        assertThat(calls).containsExactly("first", "first");
+    }
+
+    @Test
+    @DisplayName("GIVEN startup not finished WHEN a policy appears later SHOULD run it")
+    void given_startupNotFinished_when_policyAppearsLater_should_runIt() {
+        List<String> calls = new ArrayList<>();
+        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
+        GatewayAuthorizationEnforcer enforcer =
+                new GatewayAuthorizationEnforcer(ALLOW, factory.getBeanProvider(GatewayPolicy.class));
+
+        StepVerifier.create(enforcer.enforce(route())).expectComplete().verify();
+        factory.registerSingleton("late", new First(calls));
+        StepVerifier.create(enforcer.enforce(route())).expectComplete().verify();
+
+        assertThat(calls).containsExactly("first");
+    }
+
+    @Test
+    @DisplayName("GIVEN a prototype policy WHEN enforce repeats SHOULD still get a new instance each time")
+    void given_prototypePolicy_when_enforceRepeats_should_notReuseIt() {
+        List<GatewayPolicy> used = new ArrayList<>();
+        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
+        factory.registerBeanDefinition(
+                "prototype",
+                BeanDefinitionBuilder.genericBeanDefinition(GatewayPolicy.class, () -> new GatewayPolicy() {
+                            @Override
+                            public Mono<Void> check(AuthorizationRequest request) {
+                                used.add(this);
+                                return Mono.empty();
+                            }
+                        })
+                        .setScope(BeanDefinition.SCOPE_PROTOTYPE)
+                        .getBeanDefinition());
+        GatewayAuthorizationEnforcer enforcer =
+                new GatewayAuthorizationEnforcer(ALLOW, factory.getBeanProvider(GatewayPolicy.class));
+        enforcer.afterSingletonsInstantiated();
+
+        StepVerifier.create(enforcer.enforce(route())).expectComplete().verify();
+        StepVerifier.create(enforcer.enforce(route())).expectComplete().verify();
+
+        assertThat(used).hasSize(2);
+        assertThat(used.get(0)).isNotSameAs(used.get(1));
+    }
+
+    @Test
+    @DisplayName("GIVEN a failed lookup WHEN enforce repeats SHOULD look up again, not allow")
+    void given_failedLookup_when_enforceRepeats_should_lookUpAgain() {
+        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
+        factory.registerBeanDefinition(
+                "broken",
+                BeanDefinitionBuilder.genericBeanDefinition(GatewayPolicy.class, () -> {
+                            throw new IllegalStateException("boom");
+                        })
+                        .getBeanDefinition());
+        GatewayAuthorizationEnforcer enforcer =
+                new GatewayAuthorizationEnforcer(ALLOW, factory.getBeanProvider(GatewayPolicy.class));
+        enforcer.afterSingletonsInstantiated();
+
+        StepVerifier.create(enforcer.enforce(route()))
+                .expectError(BeanCreationException.class)
+                .verify();
+        StepVerifier.create(enforcer.enforce(route()))
+                .expectError(BeanCreationException.class)
+                .verify();
     }
 }
