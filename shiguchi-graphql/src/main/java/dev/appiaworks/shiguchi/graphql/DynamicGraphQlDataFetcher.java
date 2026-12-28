@@ -182,7 +182,10 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
         if (md != null) {
             args = (Map<String, Object>) stripEmptyPlaceholder(args, md.getInputType());
             // Map fields arrive as {key,value} entry lists; the request JSON needs a JSON object.
-            args = (Map<String, Object>) ProtoMapFieldConverter.entriesToMaps(args, md.getInputType());
+            // With no map field to find, the conversion would only copy what was just copied above.
+            if (!ctx.isMapFree(md.getInputType())) {
+                args = (Map<String, Object>) ProtoMapFieldConverter.entriesToMaps(args, md.getInputType());
+            }
         }
         // applyPaging folds `after` into page_request and strips it; keep the original cursor so the
         // Relay transformer can derive hasPreviousPage/startCursor from it.
@@ -200,9 +203,12 @@ public class DynamicGraphQlDataFetcher implements DataFetcher<Object> {
         final MethodDescriptor finalMd = md;
         final Map<String, Object> finalArgs = args;
         // Responses carry map fields as JSON objects; the schema exposes them as {key,value} lists.
-        final java.util.function.UnaryOperator<Map<String, Object>> mapsToEntries = finalMd == null
-                ? java.util.function.UnaryOperator.identity()
-                : m -> castMap(ProtoMapFieldConverter.mapsToEntries(m, finalMd.getOutputType()));
+        // A response type that reaches no map field is passed through: the dispatchers build a new map
+        // per response, so nothing relies on the converter's copy.
+        final java.util.function.UnaryOperator<Map<String, Object>> mapsToEntries =
+                finalMd == null || ctx.isMapFree(finalMd.getOutputType())
+                        ? java.util.function.UnaryOperator.identity()
+                        : m -> castMap(ProtoMapFieldConverter.mapsToEntries(m, finalMd.getOutputType()));
 
         // Convert only the composite subtrees the query selected (scalars always convert).
         final dev.appiaworks.protobuf.extras.serde.ProjectionNode projection =

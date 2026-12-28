@@ -21,7 +21,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -1344,6 +1343,7 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
             ServiceEndpointContext ctx,
             Map<String, String> pathVars,
             Map<String, String> queryParams) {
+        if (pathVars.isEmpty() && queryParams.isEmpty()) return new java.util.HashMap<>();
         // A passthrough request is forwarded as sent, so its names are the backend's to read.
         return authArguments(pathVars, queryParams, route.isPassthrough() ? List.of() : inputTypes(route, ctx));
     }
@@ -1357,22 +1357,41 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
      */
     static Map<String, Object> authArguments(
             Map<String, String> pathVars, Map<String, String> queryParams, List<Descriptor> inputs) {
-        Set<String> bound = pathVars.keySet().stream()
-                .flatMap(name -> spellings(name, inputs).stream())
-                .map(GrpcRequestBuilder::jsonSpelling)
-                .collect(Collectors.toSet());
         Map<String, Object> args = new java.util.HashMap<>();
+        if (pathVars.isEmpty() && queryParams.isEmpty()) return args;
+        // Each name is spelled once; both memos live only as long as this call.
+        Map<String, Set<String>> pathSpellings = new java.util.HashMap<>();
+        Set<String> bound = new java.util.HashSet<>();
+        for (String name : pathVars.keySet()) {
+            Set<String> spelled = spellings(name, inputs);
+            pathSpellings.put(name, spelled);
+            for (String spelling : spelled) bound.add(GrpcRequestBuilder.jsonSpelling(spelling));
+        }
         queryParams.forEach((name, first) -> args.put(name, argumentValue(queryParams, name, inputs)));
         args.keySet().removeIf(name -> isLookalike(name, inputs));
+        Map<String, Set<String>> querySpellings = new java.util.HashMap<>();
         // ?channelId= must not sit beside {channel_id}: the request map gives the path's value to both.
-        args.keySet()
-                .removeIf(name -> spellings(name, inputs).stream()
-                        .anyMatch(spelling -> bound.contains(GrpcRequestBuilder.jsonSpelling(spelling))));
-        List.copyOf(args.keySet())
-                .forEach(name ->
-                        spellings(name, inputs).forEach(spelling -> args.putIfAbsent(spelling, args.get(name))));
-        pathVars.forEach((name, value) -> spellings(name, inputs).forEach(spelling -> args.put(spelling, value)));
+        if (!bound.isEmpty()) {
+            args.keySet()
+                    .removeIf(name -> isBound(querySpellings.computeIfAbsent(name, n -> spellings(n, inputs)), bound));
+        }
+        for (String name : List.copyOf(args.keySet())) {
+            Object value = args.get(name);
+            for (String spelling : querySpellings.computeIfAbsent(name, n -> spellings(n, inputs))) {
+                args.putIfAbsent(spelling, value);
+            }
+        }
+        pathVars.forEach((name, value) -> {
+            for (String spelling : pathSpellings.get(name)) args.put(spelling, value);
+        });
         return args;
+    }
+
+    private static boolean isBound(Set<String> spellings, Set<String> bound) {
+        for (String spelling : spellings) {
+            if (bound.contains(GrpcRequestBuilder.jsonSpelling(spelling))) return true;
+        }
+        return false;
     }
 
     /**
@@ -1381,8 +1400,10 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
      */
     private static Object argumentValue(Map<String, String> queryParams, String name, List<Descriptor> inputs) {
         List<String> all = dev.appiaworks.shiguchi.rest.QueryParameters.all(queryParams, name);
-        boolean everyValue =
-                inputs.isEmpty() || inputs.stream().anyMatch(i -> GrpcRequestBuilder.takesEveryValue(i, name));
+        boolean everyValue = inputs.isEmpty();
+        for (int i = 0; !everyValue && i < inputs.size(); i++) {
+            everyValue = GrpcRequestBuilder.takesEveryValue(inputs.get(i), name);
+        }
         if (!everyValue || all.isEmpty()) return queryParams.get(name);
         return all.size() > 1 ? all : all.get(0);
     }
@@ -1392,16 +1413,22 @@ public class ShiguchiFilter implements GlobalFilter, Ordered, org.springframewor
      * another JSON name. Passed on, an authorizer would take it for the field's value.
      */
     private static boolean isLookalike(String name, List<Descriptor> inputs) {
-        var fields =
-                inputs.stream().flatMap(input -> input.getFields().stream()).toList();
-        return fields.stream().noneMatch(f -> name.equals(f.getName()) || name.equals(f.getJsonName()))
-                && fields.stream().anyMatch(f -> name.equals(GrpcRequestBuilder.jsonSpelling(f.getName())));
+        boolean looksAlike = false;
+        for (Descriptor input : inputs) {
+            for (var f : input.getFields()) {
+                if (name.equals(f.getName()) || name.equals(f.getJsonName())) return false;
+                looksAlike = looksAlike || name.equals(GrpcRequestBuilder.jsonSpelling(f.getName()));
+            }
+        }
+        return looksAlike;
     }
 
     private static Set<String> spellings(String name, List<Descriptor> inputs) {
+        // the validator's set already starts with the name
+        if (inputs.size() == 1) return QueryParameterValidator.spellings(inputs.get(0), name);
         Set<String> names = new java.util.LinkedHashSet<>();
         names.add(name);
-        inputs.forEach(input -> names.addAll(QueryParameterValidator.spellings(input, name)));
+        for (Descriptor input : inputs) names.addAll(QueryParameterValidator.spellings(input, name));
         return names;
     }
 

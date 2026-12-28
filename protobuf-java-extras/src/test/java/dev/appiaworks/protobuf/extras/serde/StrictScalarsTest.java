@@ -324,4 +324,38 @@ class StrictScalarsTest {
         assertThat(ex.typeName()).isEqualTo("int32");
         assertThat(ex.value()).isEqualTo("abc");
     }
+
+    @Test
+    @DisplayName("GIVEN every boxed integer type at its limits WHEN read SHOULD accept in range and refuse outside")
+    void GIVEN_boxedIntegers_WHEN_read_SHOULD_checkTheRange() {
+        FieldDescriptor int32 = com.google.protobuf.Int32Value.getDescriptor().findFieldByName("value");
+        FieldDescriptor uint32 = UInt32Value.getDescriptor().findFieldByName("value");
+        FieldDescriptor int64 = Int64Value.getDescriptor().findFieldByName("value");
+        FieldDescriptor uint64 = UInt64Value.getDescriptor().findFieldByName("value");
+
+        for (Number n : new Number[] {(byte) -128, (short) -128, -128, -128L}) {
+            assertThat(StrictScalars.fieldValue(int32, n)).isEqualTo(-128);
+            assertThat(StrictScalars.fieldValue(int64, n)).isEqualTo(-128L);
+            assertThatThrownBy(() -> StrictScalars.fieldValue(uint32, n))
+                    .hasMessageContaining("takes a whole number from 0 to 4294967295");
+            assertThatThrownBy(() -> StrictScalars.fieldValue(uint64, n))
+                    .hasMessageContaining("takes a whole number from 0 to 18446744073709551615");
+        }
+        for (Number n : new Number[] {(byte) 127, (short) 127, 127, 127L}) {
+            assertThat(StrictScalars.fieldValue(int32, n)).isEqualTo(127);
+            assertThat(StrictScalars.fieldValue(uint32, n)).isEqualTo(127);
+            assertThat(StrictScalars.fieldValue(int64, n)).isEqualTo(127L);
+            assertThat(StrictScalars.fieldValue(uint64, n)).isEqualTo(127L);
+        }
+        assertThat(StrictScalars.fieldValue(int32, (long) Integer.MIN_VALUE)).isEqualTo(Integer.MIN_VALUE);
+        assertThat(StrictScalars.fieldValue(int32, (long) Integer.MAX_VALUE)).isEqualTo(Integer.MAX_VALUE);
+        for (long outside : new long[] {Integer.MIN_VALUE - 1L, Integer.MAX_VALUE + 1L}) {
+            assertThatThrownBy(() -> StrictScalars.fieldValue(int32, outside))
+                    .hasMessageContaining("takes a whole number from -2147483648 to 2147483647");
+        }
+        assertThatThrownBy(() -> StrictScalars.fieldValue(uint32, 4294967296L))
+                .hasMessageContaining("takes a whole number from 0 to 4294967295");
+        assertThat(StrictScalars.fieldValue(int64, Long.MIN_VALUE)).isEqualTo(Long.MIN_VALUE);
+        assertThat(StrictScalars.fieldValue(uint64, Long.MAX_VALUE)).isEqualTo(Long.MAX_VALUE);
+    }
 }

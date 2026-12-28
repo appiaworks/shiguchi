@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Less allocation per request: GraphQL responses and arguments of map-free types are no longer copied for map conversion, boxed integers are range-checked without `BigInteger`, and the REST authorizer arguments spell each name once. Behaviour is unchanged.
 - Request-path logging does no work when its level is off: the outbound gRPC logging interceptor no longer wraps calls without DEBUG or TRACE, the access log builds no line when `dev.appiaworks.shiguchi.access` is below INFO, and the gRPC proxy builds its DEBUG caller hint only when DEBUG is on.
 - Cursus JDBC engine: a consumer-group claim sends its claim inserts and its reclaim updates as JDBC batches instead of one statement per event, which cuts the round trips of a large claim on a remote database. Behaviour is unchanged on H2 and PostgreSQL.
 - Cursus JDBC engine: the schema adds indexes for the trim, the sweep and the group claim (history, tombstones, lapsed claims, claim keys, session, connection and trim-watermark expiry, and with the archive on `archived_until`). They are created at startup with `IF NOT EXISTS` where the database has it, so existing installs get them on their next start. **Upgrade note:** with `create-schema: false`, run the new `CREATE INDEX` statements from `JdbcPushSchema` yourself.

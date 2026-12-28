@@ -99,6 +99,106 @@ class DynamicGraphQlDataFetcherTest {
     }
 
     @Test
+    @DisplayName("GIVEN types with a map field WHEN fetched SHOULD still convert the arguments and the response")
+    void GIVEN_mapTypes_WHEN_fetched_SHOULD_convertBothWays() throws Exception {
+        var file = com.google.protobuf.Descriptors.FileDescriptor.buildFrom(
+                com.google.protobuf.DescriptorProtos.FileDescriptorProto.newBuilder()
+                        .setName("map-fetch-test.proto")
+                        .setSyntax("proto3")
+                        .setPackage("t")
+                        .addMessageType(com.google.protobuf.DescriptorProtos.DescriptorProto.newBuilder()
+                                .setName("Item")
+                                .addField(field("tags", 1, Type.TYPE_MESSAGE).toBuilder()
+                                        .setLabel(
+                                                com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Label
+                                                        .LABEL_REPEATED)
+                                        .setTypeName(".t.Item.TagsEntry"))
+                                .addNestedType(com.google.protobuf.DescriptorProtos.DescriptorProto.newBuilder()
+                                        .setName("TagsEntry")
+                                        .addField(field("key", 1, Type.TYPE_STRING))
+                                        .addField(field("value", 2, Type.TYPE_STRING))
+                                        .setOptions(com.google.protobuf.DescriptorProtos.MessageOptions.newBuilder()
+                                                .setMapEntry(true))))
+                        .addService(com.google.protobuf.DescriptorProtos.ServiceDescriptorProto.newBuilder()
+                                .setName("Items")
+                                .addMethod(com.google.protobuf.DescriptorProtos.MethodDescriptorProto.newBuilder()
+                                        .setName("GetItem")
+                                        .setInputType(".t.Item")
+                                        .setOutputType(".t.Item")))
+                        .build(),
+                new com.google.protobuf.Descriptors.FileDescriptor[0]);
+        ctx.setMethodByKey(Map.of(
+                "rest.inventory.Inventory/GetItem",
+                file.findServiceByName("Items").findMethodByName("GetItem")));
+        RouteDefinition r = route("getItem", "localhost:9090").build();
+        register(r);
+        var sent = org.mockito.ArgumentCaptor.<Map<String, Object>>captor();
+        when(grpcDispatcher.dispatchToMap(eq(r), eq(ctx), sent.capture(), any(), any()))
+                .thenReturn(Mono.just(Map.of("tags", Map.of("a", "b"))));
+        GraphQlFieldMaskInjector masks = mock(GraphQlFieldMaskInjector.class);
+        when(masks.inject(any(), any(), any(), any())).thenAnswer(call -> call.getArgument(0));
+
+        Object result = await(new DynamicGraphQlDataFetcher(
+                        registry,
+                        grpcDispatcher,
+                        mock(RelayConnectionTransformer.class),
+                        masks,
+                        mock(GraphQlSelectionProjector.class),
+                        mock(GrpcMetadataPopulator.class),
+                        authEnforcer,
+                        mock(MergeDispatcher.class),
+                        httpDispatcher)
+                .get(env("getItem", Map.of("tags", List.of(Map.of("key", "x", "value", "y"))))));
+
+        assertThat(sent.getValue()).isEqualTo(Map.of("tags", Map.of("x", "y")));
+        assertThat(result).isEqualTo(Map.of("tags", List.of(Map.of("key", "a", "value", "b"))));
+    }
+
+    @Test
+    @DisplayName("GIVEN a response type with no map field WHEN fetched SHOULD pass the dispatcher's map through")
+    void GIVEN_mapFreeOutput_WHEN_fetched_SHOULD_returnTheSameMap() throws Exception {
+        var file = com.google.protobuf.Descriptors.FileDescriptor.buildFrom(
+                com.google.protobuf.DescriptorProtos.FileDescriptorProto.newBuilder()
+                        .setName("map-free-fetch-test.proto")
+                        .setSyntax("proto3")
+                        .setPackage("t")
+                        .addMessageType(com.google.protobuf.DescriptorProtos.DescriptorProto.newBuilder()
+                                .setName("Item")
+                                .addField(field("sku", 1, Type.TYPE_STRING)))
+                        .addService(com.google.protobuf.DescriptorProtos.ServiceDescriptorProto.newBuilder()
+                                .setName("Items")
+                                .addMethod(com.google.protobuf.DescriptorProtos.MethodDescriptorProto.newBuilder()
+                                        .setName("GetItem")
+                                        .setInputType(".t.Item")
+                                        .setOutputType(".t.Item")))
+                        .build(),
+                new com.google.protobuf.Descriptors.FileDescriptor[0]);
+        ctx.setMethodByKey(Map.of(
+                "rest.inventory.Inventory/GetItem",
+                file.findServiceByName("Items").findMethodByName("GetItem")));
+        RouteDefinition r = route("getItem", "localhost:9090").build();
+        register(r);
+        Map<String, Object> response = Map.of("sku", "42");
+        when(grpcDispatcher.dispatchToMap(eq(r), eq(ctx), any(), any(), any())).thenReturn(Mono.just(response));
+        GraphQlFieldMaskInjector masks = mock(GraphQlFieldMaskInjector.class);
+        when(masks.inject(any(), any(), any(), any())).thenAnswer(call -> call.getArgument(0));
+
+        Object result = await(new DynamicGraphQlDataFetcher(
+                        registry,
+                        grpcDispatcher,
+                        mock(RelayConnectionTransformer.class),
+                        masks,
+                        mock(GraphQlSelectionProjector.class),
+                        mock(GrpcMetadataPopulator.class),
+                        authEnforcer,
+                        mock(MergeDispatcher.class),
+                        httpDispatcher)
+                .get(env("getItem", Map.of("sku", "42"))));
+
+        assertThat(result).isSameAs(response);
+    }
+
+    @Test
     @DisplayName("Given a route marked as an HTTP passthrough, when the field is fetched, "
             + "should dispatch through the HTTP dispatcher and never touch the gRPC one")
     void given_passthroughRoute_when_fetched_should_dispatchOverHttp() throws Exception {
