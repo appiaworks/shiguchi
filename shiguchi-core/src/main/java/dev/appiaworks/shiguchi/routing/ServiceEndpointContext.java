@@ -224,6 +224,39 @@ public class ServiceEndpointContext {
         return Optional.ofNullable(serializerCache.get(descriptor));
     }
 
+    // Answers of isMapFree, held here so they go with this schema generation
+    private final Map<com.google.protobuf.Descriptors.Descriptor, Boolean> mapFreeCache = new ConcurrentHashMap<>();
+
+    /**
+     * True when no {@code map} field can be reached from {@code type}, however deeply nested. Worked
+     * out on first use and remembered for the life of this context.
+     */
+    public boolean isMapFree(com.google.protobuf.Descriptors.Descriptor type) {
+        Boolean known = mapFreeCache.get(type);
+        if (known == null) {
+            known = reachesNoMapField(type);
+            mapFreeCache.put(type, known);
+        }
+        return known;
+    }
+
+    private static boolean reachesNoMapField(com.google.protobuf.Descriptors.Descriptor root) {
+        var seen = new java.util.HashSet<com.google.protobuf.Descriptors.Descriptor>();
+        var pending = new java.util.ArrayDeque<com.google.protobuf.Descriptors.Descriptor>();
+        seen.add(root);
+        pending.add(root);
+        while (!pending.isEmpty()) {
+            for (var field : pending.pop().getFields()) {
+                if (field.isMapField()) return false;
+                if (field.getJavaType() == com.google.protobuf.Descriptors.FieldDescriptor.JavaType.MESSAGE
+                        && seen.add(field.getMessageType())) {
+                    pending.add(field.getMessageType());
+                }
+            }
+        }
+        return true;
+    }
+
     public String target() {
         return config.getTarget();
     }
