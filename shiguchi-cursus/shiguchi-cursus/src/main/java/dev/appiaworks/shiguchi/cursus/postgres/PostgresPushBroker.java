@@ -60,7 +60,7 @@ public final class PostgresPushBroker implements PushBroker, DisposableBean {
     private final String channel;
     private final int inlineMax;
     private final Supplier<PostgresPushStore> store;
-    private final ConcurrentHashMap<Topic, Sinks.Many<PushEvent>> sinks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Topic, TopicSink> sinks = new ConcurrentHashMap<>();
     private final AtomicReference<Disposable> listener = new AtomicReference<>();
     private final AtomicReference<Connection> listening = new AtomicReference<>();
     private final Sinks.Empty<Void> ready = Sinks.empty();
@@ -100,12 +100,17 @@ public final class PostgresPushBroker implements PushBroker, DisposableBean {
     public Flux<PushEvent> subscribe(Topic topic) {
         return Flux.defer(() -> {
             ensureListening();
-            Sinks.Many<PushEvent> sink =
-                    sinks.computeIfAbsent(topic, t -> Sinks.many().multicast().directBestEffort());
-            return sink.asFlux()
-                    .doFinally(signal -> sinks.computeIfPresent(topic, (t, s) -> {
-                        return s == sink && s.currentSubscriberCount() == 0 ? null : s;
-                    }));
+            // Claimed before the subscriber attaches, so the last subscriber leaving at this moment
+            // cannot drop the sink the new one is about to join.
+            TopicSink entry = sinks.compute(topic, (t, current) -> {
+                TopicSink claimed = current == null ? new TopicSink() : current;
+                claimed.claims++;
+                return claimed;
+            });
+            return entry.sink
+                    .asFlux()
+                    .doFinally(signal ->
+                            sinks.computeIfPresent(topic, (t, current) -> --current.claims == 0 ? null : current));
         });
     }
 
@@ -194,8 +199,8 @@ public final class PostgresPushBroker implements PushBroker, DisposableBean {
     }
 
     private void dispatch(PushEvent event) {
-        Sinks.Many<PushEvent> sink = sinks.get(event.topic());
-        if (sink != null) sink.tryEmitNext(event);
+        TopicSink entry = sinks.get(event.topic());
+        if (entry != null) entry.sink.tryEmitNext(event);
     }
 
     private static PostgresqlConnection unwrap(Connection connection) {
@@ -208,15 +213,15 @@ public final class PostgresPushBroker implements PushBroker, DisposableBean {
 
     @Override
     public long subscriberCount(Topic topic) {
-        Sinks.Many<PushEvent> sink = sinks.get(topic);
-        return sink == null ? 0 : sink.currentSubscriberCount();
+        TopicSink entry = sinks.get(topic);
+        return entry == null ? 0 : entry.sink.currentSubscriberCount();
     }
 
     @Override
     public Map<Topic, Long> subscriptions() {
         Map<Topic, Long> out = new HashMap<>();
-        sinks.forEach((t, s) -> {
-            long n = s.currentSubscriberCount();
+        sinks.forEach((t, entry) -> {
+            long n = entry.sink.currentSubscriberCount();
             if (n > 0) out.put(t, n);
         });
         return out;
@@ -228,5 +233,11 @@ public final class PostgresPushBroker implements PushBroker, DisposableBean {
         if (d != null) d.dispose();
         Connection c = listening.getAndSet(null);
         if (c != null) Mono.from(c.close()).subscribe(v -> {}, e -> {});
+    }
+
+    /** A topic's sink and how many subscriptions hold it; {@code claims} changes only inside the map's compute. */
+    private static final class TopicSink {
+        final Sinks.Many<PushEvent> sink = Sinks.many().multicast().directBestEffort();
+        int claims;
     }
 }

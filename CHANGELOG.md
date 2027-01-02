@@ -38,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Cursus `POSTGRES` broker: a subscriber that joined a topic while its last subscriber was leaving
+  could be left on a dropped sink and receive no events.
 - **Upgrade note:** REST requests with an unknown enum name now answer `400` `INVALID_ARGUMENT`, whatever `shiguchi.json.strict-input` says; there is no setting to turn this off. The name was dropped, so the backend received the default value while a `GatewayAuthorizer` had seen the text. This includes a name in the wrong case (unless `case-insensitive-enums` is on), an empty value (`?status=`), a number in quotes (`"1"`, `?status=1`; send a JSON number in the body). A `REST_DOWNSTREAM` backend's own spelling is still accepted. A number an open enum does not declare is now sent to the backend instead of the default value, and a closed enum refuses it. Responses still tolerate unknown values. See [Enum values](docs/guides/json-types.md#enum-values).
 - REST: with `shiguchi.rest.resource-etags`, `If-Match` could be ignored when the `etag` field, or the field the route's `body` names, had a custom `json_name`. The tag now reaches the backend, and a request carrying a different etag under either spelling answers `400`.
 - Authorization: GraphQL nested loads (relationships, `_entities`) now run a custom `GatewayAuthorizer` and every `GatewayPolicy`, throttling ones included, on loaders whose route has no `auth_scopes` or `authz` rules. The authorizer sees the ids under the request field the backend receives, per batch for a list field and per key for a one-id-per-call REST loader. With `response-cache.vary-by-principal: false`, a scoped or ruled loader route now keys entries per caller.

@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.r2dbc.core.DatabaseClient;
 import reactor.core.Disposable;
+import reactor.core.publisher.Hooks;
 
 @DisplayName("PostgresPushBroker (real Postgres LISTEN/NOTIFY)")
 @Tag(TestPostgres.TAG)
@@ -88,6 +89,37 @@ class PostgresPushBrokerTest {
         subs.add(broker.subscribe(t).subscribe(received::add));
         broker.listening().block(Duration.ofSeconds(10));
         return received;
+    }
+
+    @Test
+    @DisplayName("GIVEN the last subscriber leaving WHEN another is joining SHOULD still deliver to the new one")
+    void given_lastSubscriberLeaving_when_anotherJoins_should_deliverToTheNewOne() throws InterruptedException {
+        List<Disposable> subs = new CopyOnWriteArrayList<>();
+        listen(brokerA, topic, subs);
+        Disposable leaving = subs.get(0);
+        List<PushEvent> received = new CopyOnWriteArrayList<>();
+        var joining = brokerA.subscribe(topic);
+        Thread self = Thread.currentThread();
+        // The first operator assembled after this is the one the joiner builds between taking the topic's sink
+        // and subscribing to it: the other subscriber leaves exactly there.
+        Hooks.onEachOperator("leave", p -> {
+            if (Thread.currentThread() == self && !leaving.isDisposed()) leaving.dispose();
+            return p;
+        });
+        try {
+            subs.add(joining.subscribe(received::add));
+        } finally {
+            Hooks.resetOnEachOperator("leave");
+        }
+        assertThat(leaving.isDisposed()).isTrue();
+
+        brokerB.publish(event(topic, "1", "{\"n\":1}")).block(Duration.ofSeconds(10));
+        awaitSize(received, 1);
+
+        assertThat(brokerA.subscriberCount(topic)).isEqualTo(1);
+        assertThat(received).hasSize(1);
+        subs.forEach(Disposable::dispose);
+        assertThat(brokerA.subscriptions()).isEmpty();
     }
 
     @Test
